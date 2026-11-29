@@ -333,10 +333,20 @@ for the build modes.
 Launch Jupyter notebooks
 ************************
 
-The notebooks are in the checkout. Without Docker, in the environment of
-`Install from a checkout`_, run this in the checkout::
+The notebooks are in the checkout. They need FINN's ``notebooks`` extra: JupyterLab,
+Netron and the packages the notebooks import. The environment of
+`Install from a checkout`_ includes it. In a pip environment of your own, install it in
+the checkout with::
 
-  jupyter notebook notebooks
+  pip install --extra-index-url https://download.pytorch.org/whl/cpu ".[notebooks]"
+
+The extra index gives pip the CPU build of PyTorch, as ``--torch-backend cpu`` does for
+uv. Then, without Docker, run this in the checkout::
+
+  jupyter lab notebooks
+
+The notebooks that build hardware need the AMD tools set up in the shell you start
+Jupyter from.
 
 In the container, which serves them with token authentication, run::
 

@@ -47,4 +47,4 @@ services:
     ports:
       - "${JUPYTER_PORT:-8888}:${JUPYTER_PORT:-8888}"
       - "${NETRON_PORT:-8081}:${NETRON_PORT:-8081}"
-    command: [jupyter, notebook, --no-browser, --ip=0.0.0.0, --port, "${JUPYTER_PORT:-8888}", notebooks]
+    command: [jupyter, lab, --no-browser, --ip=0.0.0.0, --port, "${JUPYTER_PORT:-8888}", notebooks]

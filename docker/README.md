@@ -142,8 +142,9 @@ install's metadata.
 
 Use `uv add`, `uv lock --upgrade-package NAME` and `uv sync --locked` for Python
 updates. QONNX is pinned to a Git commit in `pyproject.toml`; Brevitas comes from
-PyPI. The groups
-`test`, `ci`, `notebooks`, `docs` and `dev` resolve together.
+PyPI. The extras
+`brevitas` and `notebooks` are for users; the groups `test`, `ci`, `docs` and `dev`
+are the repository's own and resolve together.
 
 PyTorch is the CPU build by default (the `cpu` group). FINN does not use CUDA;
 for a GPU environment, `uv sync --locked --no-group cpu --group cuda` selects the

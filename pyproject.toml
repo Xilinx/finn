@@ -43,6 +43,18 @@ brevitas = [
     "torch>=2.8.0",
     "torchvision>=0.23.0",
 ]
+# Running the example notebooks: Jupyter, Netron (finn.util.visualization) and
+# what the notebooks import
+notebooks = [
+    "finn[brevitas]",
+    "jupyterlab>=4",
+    "ipykernel>=6.29",
+    "netron",
+    "matplotlib>=3.9",  # numpy 2
+    "pandas>=2.2.2,<3",  # numpy 2
+    "scikit-learn>=1.5",  # numpy 2
+    "tqdm>=4.66",
+]
 
 [project.urls]
 Homepage = "https://xilinx.github.io/finn/"
@@ -90,7 +102,9 @@ test = [
 ]
 ci = [
     {"include-group" = "test"},
-    {"include-group" = "notebooks"},
+    "finn[notebooks]",
+    "nbconvert>=7.16",  # tests/notebooks/test_jupyter_notebooks runs them
+    "nbformat>=5.10",
     # these versions of pytest plugins allow for stable collection of test reports and
     # code coverage reports in HTML.
     # pytest-html 4.x is required on Python 3.12: 3.0.0 imports the removed py.xml (from
@@ -100,20 +114,6 @@ ci = [
     "pytest-html>=4.1.1",
     "pytest-html-merger>=0.1",
     "pytest-cov>=7",
-]
-notebooks = [
-    "ipykernel>=6.29",
-    "ipython>=8.18",
-    "jupyter>=1.1",
-    "matplotlib>=3.9",  # numpy 2
-    "nbconvert>=7.16",  # test_jupyter_notebooks runs them
-    "nbformat>=5.10",
-    # Beyond version 8.5.0, subsequent Netron calls in a Jupyter notebook cause "Address
-    # already in use" errors
-    "netron",
-    "pandas>=2.2.2,<3",  # numpy 2
-    "scikit-learn>=1.5",  # numpy 2
-    "tqdm>=4.66",
 ]
 # Sphinx and FINN's runtime: conf.py mocks the front end's imports for autodoc.
 docs = [

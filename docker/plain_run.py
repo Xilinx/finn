@@ -106,7 +106,7 @@ def definition(env, service="finn", tools=False):
         jupyter, netron = _value(env, "JUPYTER_PORT", "8888"), _value(env, "NETRON_PORT", "8081")
         rendered["command"] = [
             "jupyter",
-            "notebook",
+            "lab",
             "--no-browser",
             "--ip=0.0.0.0",
             "--port",

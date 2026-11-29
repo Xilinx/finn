@@ -893,27 +893,37 @@ brevitas = [
     { name = "torchvision", version = "0.29.2+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'group-4-finn-cpu') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "torchvision", version = "0.29.2+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'group-4-finn-cuda') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
 ]
+notebooks = [
+    { name = "brevitas", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
+    { name = "ipykernel", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
+    { name = "jupyterlab", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
+    { name = "matplotlib", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
+    { name = "netron", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
+    { name = "onnxoptimizer", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
+    { name = "pandas", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
+    { name = "pillow", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
+    { name = "scikit-learn", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-4-finn-cpu' and extra != 'group-4-finn-cuda') or (extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
+    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'group-4-finn-cpu') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'group-4-finn-cuda') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
+    { name = "torchvision", version = "0.29.2", source = { registry = "https://pypi.org/simple" }, marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-4-finn-cpu' and extra != 'group-4-finn-cuda') or (extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
+    { name = "torchvision", version = "0.29.2+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'group-4-finn-cpu') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
+    { name = "torchvision", version = "0.29.2+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'group-4-finn-cuda') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
+    { name = "tqdm", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
+]
 
 [package.dev-dependencies]
 ci = [
-    { name = "finn", extra = ["brevitas"], marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "ipykernel", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "ipython", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "jupyter", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "matplotlib", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
+    { name = "finn", extra = ["brevitas", "notebooks"], marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "nbconvert", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "nbformat", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "netron", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "pandas", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "pytest", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "pytest-cov", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "pytest-html", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "pytest-html-merger", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "pytest-xdist", extra = ["setproctitle"], marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "scikit-learn", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "setuptools", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "setuptools-scm", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "tqdm", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
 ]
 cpu = [
     { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
@@ -924,43 +934,23 @@ cuda = [
     { name = "torchvision", version = "0.29.2+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
 ]
 dev = [
-    { name = "finn", extra = ["brevitas"], marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "ipykernel", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "ipython", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "jupyter", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "matplotlib", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
+    { name = "finn", extra = ["brevitas", "notebooks"], marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "nbconvert", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "nbformat", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "netron", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "pandas", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "pre-commit", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "pytest", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "pytest-cov", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "pytest-html", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "pytest-html-merger", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "pytest-xdist", extra = ["setproctitle"], marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "scikit-learn", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "setuptools", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "setuptools-scm", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "sphinx", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "sphinx-rtd-theme", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "tqdm", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
 ]
 docs = [
     { name = "sphinx", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
     { name = "sphinx-rtd-theme", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-]
-notebooks = [
-    { name = "ipykernel", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "ipython", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "jupyter", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "matplotlib", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "nbconvert", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "nbformat", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "netron", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "pandas", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "scikit-learn", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "tqdm", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
 ]
 test = [
     { name = "finn", extra = ["brevitas"], marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
@@ -976,39 +966,40 @@ requires-dist = [
     { name = "brevitas", marker = "extra == 'brevitas'", specifier = ">=0.13.4" },
     { name = "clize", specifier = ">=5.0.1" },
     { name = "dataclasses-json", specifier = ">=0.5.7" },
+    { name = "finn", extras = ["brevitas"], marker = "extra == 'notebooks'" },
+    { name = "ipykernel", marker = "extra == 'notebooks'", specifier = ">=6.29" },
+    { name = "jupyterlab", marker = "extra == 'notebooks'", specifier = ">=4" },
+    { name = "matplotlib", marker = "extra == 'notebooks'", specifier = ">=3.9" },
+    { name = "netron", marker = "extra == 'notebooks'" },
     { name = "numpy", specifier = ">=1.26.4,<2.4" },
     { name = "onnx", specifier = ">=1.22.0" },
     { name = "onnxoptimizer", marker = "extra == 'brevitas'", specifier = ">=0.4.2" },
     { name = "onnxruntime", specifier = ">=1.32.0" },
     { name = "onnxscript", specifier = ">=0.6.2,<0.7" },
+    { name = "pandas", marker = "extra == 'notebooks'", specifier = ">=2.2.2,<3" },
     { name = "pillow", marker = "extra == 'brevitas'", specifier = ">=10" },
     { name = "pybind11", specifier = ">=2.11.1" },
     { name = "qonnx", git = "https://github.com/fastmachinelearning/qonnx.git?rev=4c1f9b4452bb90e743f3bd7e182603fa5096af06" },
+    { name = "scikit-learn", marker = "extra == 'notebooks'", specifier = ">=1.5" },
     { name = "torch", marker = "extra == 'brevitas'", specifier = ">=2.8.0" },
     { name = "torchvision", marker = "extra == 'brevitas'", specifier = ">=0.23.0" },
+    { name = "tqdm", marker = "extra == 'notebooks'", specifier = ">=4.66" },
 ]
-provides-extras = ["brevitas"]
+provides-extras = ["brevitas", "notebooks"]
 
 [package.metadata.requires-dev]
 ci = [
     { name = "finn", extras = ["brevitas"] },
-    { name = "ipykernel", specifier = ">=6.29" },
-    { name = "ipython", specifier = ">=8.18" },
-    { name = "jupyter", specifier = ">=1.1" },
-    { name = "matplotlib", specifier = ">=3.9" },
+    { name = "finn", extras = ["notebooks"] },
     { name = "nbconvert", specifier = ">=7.16" },
     { name = "nbformat", specifier = ">=5.10" },
-    { name = "netron" },
-    { name = "pandas", specifier = ">=2.2.2,<3" },
     { name = "pytest", specifier = ">=9,<9.2" },
     { name = "pytest-cov", specifier = ">=7" },
     { name = "pytest-html", specifier = ">=4.1.1" },
     { name = "pytest-html-merger", specifier = ">=0.1" },
     { name = "pytest-xdist", extras = ["setproctitle"], specifier = ">=3.8" },
-    { name = "scikit-learn", specifier = ">=1.5" },
     { name = "setuptools", specifier = ">=77" },
     { name = "setuptools-scm", specifier = ">=8" },
-    { name = "tqdm", specifier = ">=4.66" },
 ]
 cpu = [
     { name = "torch", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "finn", group = "cpu" } },
@@ -1020,42 +1011,23 @@ cuda = [
 ]
 dev = [
     { name = "finn", extras = ["brevitas"] },
-    { name = "ipykernel", specifier = ">=6.29" },
-    { name = "ipython", specifier = ">=8.18" },
-    { name = "jupyter", specifier = ">=1.1" },
-    { name = "matplotlib", specifier = ">=3.9" },
+    { name = "finn", extras = ["notebooks"] },
     { name = "nbconvert", specifier = ">=7.16" },
     { name = "nbformat", specifier = ">=5.10" },
-    { name = "netron" },
-    { name = "pandas", specifier = ">=2.2.2,<3" },
     { name = "pre-commit", specifier = ">=4" },
     { name = "pytest", specifier = ">=9,<9.2" },
     { name = "pytest-cov", specifier = ">=7" },
     { name = "pytest-html", specifier = ">=4.1.1" },
     { name = "pytest-html-merger", specifier = ">=0.1" },
     { name = "pytest-xdist", extras = ["setproctitle"], specifier = ">=3.8" },
-    { name = "scikit-learn", specifier = ">=1.5" },
     { name = "setuptools", specifier = ">=77" },
     { name = "setuptools-scm", specifier = ">=8" },
     { name = "sphinx", specifier = ">=8.2" },
     { name = "sphinx-rtd-theme", specifier = ">=3" },
-    { name = "tqdm", specifier = ">=4.66" },
 ]
 docs = [
     { name = "sphinx", specifier = ">=8.2" },
     { name = "sphinx-rtd-theme", specifier = ">=3" },
-]
-notebooks = [
-    { name = "ipykernel", specifier = ">=6.29" },
-    { name = "ipython", specifier = ">=8.18" },
-    { name = "jupyter", specifier = ">=1.1" },
-    { name = "matplotlib", specifier = ">=3.9" },
-    { name = "nbconvert", specifier = ">=7.16" },
-    { name = "nbformat", specifier = ">=5.10" },
-    { name = "netron" },
-    { name = "pandas", specifier = ">=2.2.2,<3" },
-    { name = "scikit-learn", specifier = ">=1.5" },
-    { name = "tqdm", specifier = ">=4.66" },
 ]
 test = [
     { name = "finn", extras = ["brevitas"] },
@@ -1276,22 +1248,6 @@ wheels = [
 ]
 
 [[package]]
-name = "ipywidgets"
-version = "8.1.9"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "comm", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "ipython", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "jupyterlab-widgets", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "traitlets", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "widgetsnbextension", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/c9/7c/6db60eddf38547353b06d57941f5eee22a990640ce30479fd71a810507f2/ipywidgets-8.1.9.tar.gz", hash = "sha256:bcccba38a6ec3253f7a39c943cea5b9ad01999ce071396171adbc51c6a6a8613", size = 117252, upload-time = "2026-08-18T08:54:24.123Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/c3/55/298e9b3b864a198234997e87a1471c1b17d7f3546ace6d18fb5cf1ce24b2/ipywidgets-8.1.9-py3-none-any.whl", hash = "sha256:f2b8cbcaae10252b809fbe4d7470db75c09b769a32cbf816d20e5ca6d3c5a79d", size = 140101, upload-time = "2026-08-18T08:54:22.339Z" },
-]
-
-[[package]]
 name = "isoduration"
 version = "20.11.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1398,23 +1354,6 @@ wheels = [
 ]
 
 [[package]]
-name = "jupyter"
-version = "1.1.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "ipykernel", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "ipywidgets", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "jupyter-console", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "jupyterlab", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "nbconvert", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "notebook", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/58/f3/af28ea964ab8bc1e472dba2e82627d36d470c51f5cd38c37502eeffaa25e/jupyter-1.1.1.tar.gz", hash = "sha256:d55467bceabdea49d7e3624af7e33d59c37fff53ed3a350e1ac957bed731de7a", size = 5714959, upload-time = "2024-08-30T07:15:48.299Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/38/64/285f20a31679bf547b75602702f7800e74dbabae36ef324f716c02804753/jupyter-1.1.1-py2.py3-none-any.whl", hash = "sha256:7a59533c22af65439b24bbe60373a4e95af8f16ac65a6c00820ad378e3f7cc83", size = 2657, upload-time = "2024-08-30T07:15:47.045Z" },
-]
-
-[[package]]
 name = "jupyter-builder"
 version = "1.2.3"
 source = { registry = "https://pypi.org/simple" }
@@ -1442,25 +1381,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/c5/2a/906772148a06e48885039e0250c340b770a55bbf37b08d6ee0449df369c3/jupyter_client-8.10.0.tar.gz", hash = "sha256:9f7116294dca55f1785be880057d44544db9b1567718d92cb33c58886afb9497", size = 360653, upload-time = "2026-08-28T12:17:10.854Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/0f/88/7c548de1f6c2ade7c931a3282da73f9274fa6a1531091be682f89c85efb9/jupyter_client-8.10.0-py3-none-any.whl", hash = "sha256:5f73f24f22fa25192cfff6b23c051932a2473a797b05734aff495b392103e14e", size = 110184, upload-time = "2026-08-28T12:17:09.028Z" },
-]
-
-[[package]]
-name = "jupyter-console"
-version = "6.6.3"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "ipykernel", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "ipython", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "jupyter-client", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "jupyter-core", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "prompt-toolkit", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "pygments", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "pyzmq", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "traitlets", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/bd/2d/e2fd31e2fc41c14e2bcb6c976ab732597e907523f6b2420305f9fc7fdbdb/jupyter_console-6.6.3.tar.gz", hash = "sha256:566a4bf31c87adbfadf22cdf846e3069b59a71ed5da71d6ba4d8aaad14a53539", size = 34363, upload-time = "2023-03-06T14:13:31.02Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/ca/77/71d78d58f15c22db16328a476426f7ac4a60d3a5a7ba3b9627ee2f7903d4/jupyter_console-6.6.3-py3-none-any.whl", hash = "sha256:309d33409fcc92ffdad25f0bcdf9a4a9daa61b6f341177570fdac03de5352485", size = 24510, upload-time = "2023-03-06T14:13:28.229Z" },
 ]
 
 [[package]]
@@ -1596,15 +1516,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/16/c5/08946a10b81bd64408d8b78cb352e17fe52d3ee11c2aef00a0f06e506938/jupyterlab_server-2.28.1.tar.gz", hash = "sha256:0c3c2418d51021ce280916e63dfe4cba8386b4e2787be5c25433c98f560ddb31", size = 78141, upload-time = "2026-09-15T19:22:09.935Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/23/d3/996332fe24f3c2458b9c353b998570dfa2631763e9a8674ba3f94c0877d0/jupyterlab_server-2.28.1-py3-none-any.whl", hash = "sha256:4bd36c7c11d872e15cefa4951e12380a47e6901687165332dd50a007cb367ad9", size = 60197, upload-time = "2026-09-15T19:22:08.201Z" },
-]
-
-[[package]]
-name = "jupyterlab-widgets"
-version = "3.0.17"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/21/8b/e739cf9066ad5037a2d4b0a403f06da374fdccb9748221661c8b492d3dbc/jupyterlab_widgets-3.0.17.tar.gz", hash = "sha256:6e61fe21ca8a66039180a5cc52a433e07279d2fee79c8be963e00d55193f17a8", size = 213919, upload-time = "2026-08-18T08:52:17.511Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/33/ef/6d27fc118f58cb24886da413545a7efb0853d405fddbfd8b2d9ac09fbed4/jupyterlab_widgets-3.0.17-py3-none-any.whl", hash = "sha256:40ac1e9955acf116c4d995d9bfa082d86ad9ec6d91c4f134827cf5e0a5eb75e0", size = 217292, upload-time = "2026-08-18T08:52:15.47Z" },
 ]
 
 [[package]]
@@ -2001,23 +1912,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/9a/8e/105de02c1322cfada6d9710d9146ef8026419d433c9d08359a2d35805811/nodeenv-1.11.0.tar.gz", hash = "sha256:3ce8fe5b71d16e8af7039ca65257354100bc772965d6bc549070649e53b1b146", size = 99301, upload-time = "2026-09-26T11:29:21.367Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/54/c8/12811c9b48fde162bb72b6f2e78fada9a247a09d7bb5be2050a5d099c77b/nodeenv-1.11.0-py2.py3-none-any.whl", hash = "sha256:edaa16e6c14d7cf395d75d4bbd5a26390f4dc06501a33b4e76282b02cc688a25", size = 34277, upload-time = "2026-09-26T11:29:19.933Z" },
-]
-
-[[package]]
-name = "notebook"
-version = "7.6.3"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "jupyter-builder", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "jupyter-server", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "jupyterlab", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "jupyterlab-server", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "notebook-shim", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-    { name = "tornado", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda') or (sys_platform != 'linux' and extra == 'group-4-finn-cpu' and extra == 'group-4-finn-cuda')" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/42/ac/aedb759dc683dcd129f6c75271bab5eb23020b0f7969163c726343718e1e/notebook-7.6.3.tar.gz", hash = "sha256:e2c08e469c0ae20bb0b3214f0ab77e79653317a2f8e5b34c10361c66874a5b50", size = 5501618, upload-time = "2026-09-21T18:07:24.261Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/a1/f7/907b98438cf00bdc4e296570058f29a347214bb42338a48e3b7eae58ae2a/notebook-7.6.3-py3-none-any.whl", hash = "sha256:ad7e0eb765fba836cd4a2ab0c7a3a26cde1d91665fbf6f533b6ae7b2de6d88d2", size = 5548452, upload-time = "2026-09-21T18:07:21.563Z" },
 ]
 
 [[package]]
@@ -3994,15 +3888,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/d8/cb/a5abcc2891249f393827c650c6296660ce40374ac22d99ab9aea41f9d2a2/websocket_client-1.9.2.tar.gz", hash = "sha256:0fcb57545848be86992e128218fd96dd87a6769ffdb1a968dff79632b85604d0", size = 84110, upload-time = "2026-08-31T14:08:40.964Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d5/d2/cc4dc1271e464942db7ee278baae2daa99ee77cb2af744025c04da585a3e/websocket_client-1.9.2-py3-none-any.whl", hash = "sha256:e1a673830a9c7bfa47b1cd3d5e4178f4c9651d80a4eab02c9c23a1c3ec6250ce", size = 95786, upload-time = "2026-08-31T14:08:39.899Z" },
-]
-
-[[package]]
-name = "widgetsnbextension"
-version = "4.0.16"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/bf/60/bc7a980fc78837d6ef8f5940cca4cadc433364503a4c4d42e2a7a0de3231/widgetsnbextension-4.0.16.tar.gz", hash = "sha256:adeea0ae78f0856ee4945f413299801b82a0a01416303301f39a704282a37b73", size = 1111094, upload-time = "2026-08-18T08:52:55.859Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/34/95/40e17e20046b7bc820d29d09ae84ec157ec8dd6e6f6cd722626292c31b2e/widgetsnbextension-4.0.16-py3-none-any.whl", hash = "sha256:a31a8774885b96fe825462f5d6496166f0c7cae111195b6465c801d230eb5a4e", size = 2225148, upload-time = "2026-08-18T08:52:53.736Z" },
 ]
 
 [[package]]

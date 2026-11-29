@@ -213,7 +213,7 @@ def test_docker_run_on_a_terminal_and_with_the_services_command():
     notebook = plain_run.definition(ENV, "notebook")
     argv = plain_run.docker_run(notebook, ["--gpus", "all"], [], [], [], terminal=True)
     assert "--tty" in argv and argv[-8:] == ["finn:ci-0123-xrt"] + notebook["command"]
-    assert notebook["command"][:2] == ["jupyter", "notebook"]
+    assert notebook["command"][:2] == ["jupyter", "lab"]
     assert [argv[i + 1] for i, a in enumerate(argv) if a == "--publish"] == [
         "8888:8888",
         "8081:8081",
