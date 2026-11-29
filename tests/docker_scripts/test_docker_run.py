@@ -299,7 +299,7 @@ def test_without_compose_the_same_container_starts_with_plain_docker_run(tmp_pat
     assert not [a for a in argv if a.startswith("PLATFORM_REPO_PATHS")]
     _, argv = dry_run(tmp_path, "--notebook", compose=False)
     assert argv[argv.index("--publish") + 1] == "8888:8888"
-    assert argv[argv.index("finn:dev") + 1 :][:2] == ["jupyter", "lab"]
+    assert argv[argv.index("finn:dev") + 1 :][3:5] == ["jupyter", "lab"]
 
 
 def test_compose_file_needs_compose(tmp_path):

@@ -46,5 +46,6 @@ services:
     profiles: [notebook]
     ports:
       - "${JUPYTER_PORT:-8888}:${JUPYTER_PORT:-8888}"
-      - "${NETRON_PORT:-8081}:${NETRON_PORT:-8081}"
-    command: [jupyter, lab, --no-browser, --ip=0.0.0.0, --port, "${JUPYTER_PORT:-8888}", notebooks]
+      - "127.0.0.1:${NETRON_PORT:-8081}:${NETRON_PORT:-8081}"
+    # Netron binds all interfaces inside the container, on the port published above
+    command: [env, NETRON_ADDRESS=0.0.0.0, "NETRON_PORT=${NETRON_PORT:-8081}", jupyter, lab, --no-browser, --ip=0.0.0.0, --port, "${JUPYTER_PORT:-8888}", notebooks]

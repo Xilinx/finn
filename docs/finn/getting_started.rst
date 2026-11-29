@@ -353,7 +353,11 @@ In the container, which serves them with token authentication, run::
   ./docker/run --fpga --notebook
 
 Open the token URL printed by Jupyter. ``JUPYTER_PORT`` defaults to 8888 and
-``NETRON_PORT``, the port of the model views in the notebooks, to 8081.
+``NETRON_PORT``, the port of the model views in the notebooks, to 8081. FINN serves
+those views itself, to this machine only and without Netron's telemetry. On a remote
+machine, forward both ports over SSH::
+
+  ssh -L 8888:localhost:8888 -L 8081:localhost:8081 HOST
 
 Where FINN keeps files
 **********************

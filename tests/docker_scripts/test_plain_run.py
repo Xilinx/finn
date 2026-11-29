@@ -212,11 +212,13 @@ def test_docker_runs_own_network_and_mounts_yield_to_the_extras():
 def test_docker_run_on_a_terminal_and_with_the_services_command():
     notebook = plain_run.definition(ENV, "notebook")
     argv = plain_run.docker_run(notebook, ["--gpus", "all"], [], [], [], terminal=True)
-    assert "--tty" in argv and argv[-8:] == ["finn:ci-0123-xrt"] + notebook["command"]
-    assert notebook["command"][:2] == ["jupyter", "lab"]
+    command = notebook["command"]
+    assert "--tty" in argv and argv[-len(command) - 1 :] == ["finn:ci-0123-xrt"] + command
+    assert command[:5] == ["env", "NETRON_ADDRESS=0.0.0.0", "NETRON_PORT=8081", "jupyter", "lab"]
+    # Netron's port is published on the host's loopback only
     assert [argv[i + 1] for i, a in enumerate(argv) if a == "--publish"] == [
         "8888:8888",
-        "8081:8081",
+        "127.0.0.1:8081:8081",
     ]
 
 

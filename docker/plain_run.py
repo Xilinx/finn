@@ -105,6 +105,9 @@ def definition(env, service="finn", tools=False):
     if service == "notebook":
         jupyter, netron = _value(env, "JUPYTER_PORT", "8888"), _value(env, "NETRON_PORT", "8081")
         rendered["command"] = [
+            "env",
+            "NETRON_ADDRESS=0.0.0.0",
+            f"NETRON_PORT={netron}",
             "jupyter",
             "lab",
             "--no-browser",
@@ -114,8 +117,14 @@ def definition(env, service="finn", tools=False):
             "notebooks",
         ]
         rendered["ports"] = [
-            {"mode": "ingress", "protocol": "tcp", "published": port, "target": int(port)}
-            for port in (jupyter, netron)
+            {"mode": "ingress", "protocol": "tcp", "published": jupyter, "target": int(jupyter)},
+            {
+                "mode": "ingress",
+                "host_ip": "127.0.0.1",
+                "protocol": "tcp",
+                "published": netron,
+                "target": int(netron),
+            },
         ]
         rendered["profiles"] = ["notebook"]
     return rendered
