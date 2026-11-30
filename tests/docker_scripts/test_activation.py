@@ -60,6 +60,12 @@ def profile(tmp_path, probe, **env):
     return proc.stdout
 
 
+def without_xrt(path):
+    """PATH without the image's XRT, which the profile sets up after the release
+    (as dev's entrypoint did) when the image has it."""
+    return ":".join(entry for entry in path.split(":") if not entry.startswith("/opt/xilinx/xrt"))
+
+
 def test_the_container_sources_the_release_it_is_given(tmp_path):
     vivado = tmp_path / "2025.2/Vivado"
     vivado.mkdir(parents=True)
@@ -69,7 +75,7 @@ def test_the_container_sources_the_release_it_is_given(tmp_path):
     )
     out = profile(tmp_path, 'echo "$XILINX_HLS|$PATH|$FINN_PROFILE"', XILINX_VIVADO=str(vivado))
     hls, path, marker = out.strip().split("|")
-    assert hls == f"{tmp_path}/2025.2/Vitis" and path.startswith(f"{vivado}/bin:")
+    assert hls == f"{tmp_path}/2025.2/Vitis" and without_xrt(path).startswith(f"{vivado}/bin:")
     assert marker == "1"
     # Once per process tree: a child shell inherits, it does not source again.
     again = profile(tmp_path, f'. {PROFILE_SH}; echo "$PATH"', XILINX_VIVADO=str(vivado))
@@ -92,7 +98,7 @@ def test_a_jobs_install_root_and_release_select_the_release(tmp_path, layout):
     job = {"FINN_XILINX_PATH": str(tmp_path / "Xilinx"), "FINN_XILINX_VERSION": "2024.2"}
     out = profile(tmp_path, 'echo "$XILINX_VIVADO|$PATH|${finn_vivado-unset}"', **job)
     selected, path, scratch = out.strip().split("|")
-    assert selected == str(vivado) and path.startswith(f"{vivado}/bin:")
+    assert selected == str(vivado) and without_xrt(path).startswith(f"{vivado}/bin:")
     assert scratch == "unset"
     # XILINX_VIVADO, when the launcher passes it, wins.
     other = tmp_path / "other/Vivado"
@@ -190,7 +196,7 @@ def test_a_callers_bash_env_runs_after_finns_and_its_tools_come_first(tmp_path):
     assert bash_env == "/etc/profile.d/finn.sh" and caller == str(kit / "enable.sh")
     assert proc.stderr.count("enable.sh") >= 2
     # The kit's tools ahead of the release's, once.
-    assert path.split(":")[:2] == [str(kit / "shim"), f"{vivado}/bin"]
+    assert without_xrt(path).split(":")[:2] == [str(kit / "shim"), f"{vivado}/bin"]
     assert path.split(":").count(str(kit / "shim")) == 1
 
 
