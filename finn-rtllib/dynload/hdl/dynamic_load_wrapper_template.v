@@ -38,10 +38,13 @@ module $MODULE_NAME$_dynamic_load_wrapper #(
 
 	parameter	WEIGHT_WIDTH = $WEIGHT_WIDTH$,
 	parameter   N_REPS = $N_REPS$,
+	parameter	WSIMD = $WSIMD$,
 
 	// Safely deducible parameters
+	parameter	TILE_WIDTH = PE*SIMD*WEIGHT_WIDTH,
+	parameter	TILE_WIDTH_BA = (TILE_WIDTH+7)/8 * 8,
 	parameter	INPUT_STREAM_WIDTH_BA = (PE*WEIGHT_WIDTH+7)/8 * 8,
-	parameter 	OUTPUT_STREAM_WIDTH_BA = (PE*SIMD*WEIGHT_WIDTH+7)/8 * 8
+	parameter 	OUTPUT_STREAM_WIDTH_BA = (WSIMD*WEIGHT_WIDTH+7)/8 * 8
 )(
 	// Global Control
 	(* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axis_0:m_axis_0, ASSOCIATED_RESET ap_rst_n" *)
@@ -62,6 +65,11 @@ module $MODULE_NAME$_dynamic_load_wrapper #(
 	input	m_axis_0_TREADY
 );
 
+// dynamic_load always assembles and replays whole PE*SIMD weight tiles.
+wire  tile_vld;
+wire  tile_rdy;
+wire [TILE_WIDTH-1:0]  tile_dat;
+
 dynamic_load #(
 	.PE(PE),
 	.SIMD(SIMD),
@@ -75,9 +83,36 @@ dynamic_load #(
 	.ivld(s_axis_0_TVALID),
 	.irdy(s_axis_0_TREADY),
 	.idat(s_axis_0_TDATA),
-	.ovld(m_axis_0_TVALID),
-	.ordy(m_axis_0_TREADY),
-	.odat(m_axis_0_TDATA)
+	.ovld(tile_vld),
+	.ordy(tile_rdy),
+	.odat(tile_dat)
 );
+
+generate
+if(WSIMD == PE*SIMD) begin : genWhole
+	// Untiled core: 1 tile = 1 beat.
+	assign  m_axis_0_TVALID = tile_vld;
+	assign  tile_rdy = m_axis_0_TREADY;
+	assign  m_axis_0_TDATA = tile_dat;
+end
+else begin : genSplit
+	// Tiled core: 1 beat = (PE * SIMD) / WSIMD.
+        // Needs DWC.
+	wire [TILE_WIDTH_BA-1:0]  tile_dat_ba = tile_dat;
+	dwc_axi #(
+		.IBITS(TILE_WIDTH),
+		.OBITS(WSIMD*WEIGHT_WIDTH)
+	) inst_dwc (
+		.ap_clk(ap_clk),
+		.ap_rst_n(ap_rst_n),
+		.s_axis_tready(tile_rdy),
+		.s_axis_tvalid(tile_vld),
+		.s_axis_tdata(tile_dat_ba),
+		.m_axis_tready(m_axis_0_TREADY),
+		.m_axis_tvalid(m_axis_0_TVALID),
+		.m_axis_tdata(m_axis_0_TDATA)
+	);
+end
+endgenerate
 
 endmodule // $MODULE_NAME$_dynamic_load_wrapper

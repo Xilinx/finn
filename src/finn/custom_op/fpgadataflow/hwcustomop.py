@@ -546,7 +546,18 @@ class HWCustomOp(CustomOp):
         simd = self.get_nodeattr("SIMD")
         mh = self.get_nodeattr("MH")
         mw = self.get_nodeattr("MW")
+        theight = self.get_nodeattr("TH")
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
+
+        # WSIMD can change depending on TH.
+        wsimd = self.get_weight_stream_simd()
+        # Tiled core replays each weight tile across TH input vectors.
+        n_inp_vecs = self.get_nodeattr("numInputVectors")[-1]
+        assert n_inp_vecs % theight == 0, (
+            "%s: TH=%d does not divide numInputVectors[-1]=%d; the dynamic weight "
+            "loader cannot be replayed a whole number of times."
+            % (self.onnx_node.name, theight, n_inp_vecs)
+        )
 
         code_gen_dict = {
             "$MODULE_NAME$": [mname],
@@ -554,8 +565,9 @@ class HWCustomOp(CustomOp):
             "$SIMD$": [str(simd)],
             "$MH$": [str(mh)],
             "$MW$": [str(mw)],
+            "$WSIMD$": [str(wsimd)],
             "$WEIGHT_WIDTH$": [str(self.get_input_datatype(1).bitwidth())],
-            "$N_REPS$": [str(self.get_nodeattr("numInputVectors")[-1])],
+            "$N_REPS$": [str(n_inp_vecs // theight)],
         }
         # apply code generation to template
         with open(template_path, "r") as f:

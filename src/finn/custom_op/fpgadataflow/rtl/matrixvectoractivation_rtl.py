@@ -121,7 +121,7 @@ class MVAU_rtl(MVAU, RTLBackend):
             if mem_mode in ["external", "dynamic", "internal_decoupled", "external_mem"]:
                 wnbits = self.get_instream_width(1)
                 if mem_mode == "dynamic":
-                    wnbits = wnbits * self.get_nodeattr("SIMD")
+                    wnbits = self.get_weight_stream_simd() * self.get_input_datatype(1).bitwidth()
                 export_wdt = self.get_input_datatype(1)
 
                 wei = npy_to_rtlsim_input("{}/input_1.npy".format(code_gen_dir), export_wdt, wnbits)
