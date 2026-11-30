@@ -531,6 +531,8 @@ def test_amd_tools_run_with_the_concurrent_user_data_setting(tmp_path, monkeypat
     tools it starts, unless the environment chose a value."""
     for name in ("XILINX_VIVADO", "XILINX_HLS", "XILINX_VITIS", "XILINX_LOCAL_USER_DATA"):
         monkeypatch.delenv(name, raising=False)
+    # A site's tool directory would take vivado ahead of PATH: the real one, as a GUI.
+    monkeypatch.delenv("FINN_TOOL_DIR_OVERRIDE", raising=False)
     tools = tmp_path / "tools"
     make_tool(tools, "vivado", "import os; print(os.environ.get('XILINX_LOCAL_USER_DATA'))\n")
     monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
