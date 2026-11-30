@@ -2,24 +2,23 @@
  * Copyright (C) Advanced Micro Devices, Inc.
  * SPDX-License-Identifier: BSD-3-Clause
  ****************************************************************************
- * @brief	Self-checking testbench of taps_gen and, on the same
- *		specification, the dedicated generators it replaces.
+ * @brief	Self-checking testbench of input_gen with parallel taps.
  * @author	Thomas B. Preußer <thomas.preusser@amd.com>
  *
  * @description
  *  The specification is a generic nest (MODE 0: NEST_*, PAR_*), the
  *  InnerShuffle transpose (MODE 1: R x J, S elements per beat) or the
  *  depthwise pixel lanes (MODE 2: H, W, CF, KH, KW, SH, SW, DH, DW, L).
- *  DUT 0 is taps_gen, DUT 1 the dedicated module of the mode (input_gen,
- *  inner_shuffle, input_gen_lanes). Atom values are their global input
- *  index. Every output beat (all taps), and for taps_gen/input_gen the
- *  olst/odone flags, are checked against the nest; FULL_RATE checks the
+ *  DUT 0 is input_gen, DUT 1 (MODE 1 only) the dedicated inner_shuffle on
+ *  the same specification. Atom values are their global input index. Every
+ *  output beat (all taps), and for input_gen the olst/odone flags, are
+ *  checked against the nest; FULL_RATE checks the
  *  stall-free schedule (read k at max(read k-1 + 1, arrival of its last
  *  atom's input beat) plus a constant), otherwise both handshakes are
  *  randomized (~70% active).
  *****************************************************************************/
 
-module taps_gen_tb #(
+module input_gen_taps_tb #(
 	int unsigned  MODE = 0,
 	int unsigned  DUT  = 0,
 	int unsigned  FRAMES = 3,
@@ -45,7 +44,7 @@ module taps_gen_tb #(
 	int unsigned  H = 6, W = 6, CF = 1, KH = 3, KW = 3,
 	int unsigned  SH = 1, SW = 1, DH = 1, DW = 1, L = 2,
 
-	// bank mapping and capacity of taps_gen
+	// bank mapping and capacity of input_gen
 	int unsigned  NB = 1, K = 1, SKEW = 0, Q = 1,
 	int unsigned  CAP = 0
 );
@@ -136,10 +135,16 @@ module taps_gen_tb #(
 	uwire [D-1:0]  olst;
 	uwire [D-1:0]  odone;
 	logic  ordy;
-	localparam bit  CHECK_FLAGS = (DUT == 0) || (MODE == 0);
+	localparam bit  CHECK_FLAGS = DUT == 0;
+	initial begin
+		if((DUT == 1) && (MODE != 1)) begin
+			$error("DUT 1 (inner_shuffle) only exists for MODE 1.");
+			$finish;
+		end
+	end
 
-	if(DUT == 0) begin : genTaps
-		taps_gen #(
+	if(DUT == 0) begin : genInputGen
+		input_gen #(
 			.DATA_WIDTH(ATOM_BITS), .I(I), .FM_SIZE(FM_SIZE),
 			.D(D), .DIMS(DIMS), .COEFS(COEFS),
 			.P(P), .PDIMS(PDIMS), .PCOEFS(PCOEFS), .B(B),
@@ -149,18 +154,8 @@ module taps_gen_tb #(
 			.idat, .ivld, .irdy,
 			.odat, .ovld, .olst, .odone, .ordy
 		);
-	end : genTaps
-	else if(MODE == 0) begin : genInputGen
-		input_gen #(
-			.DATA_WIDTH(ATOM_BITS), .FM_SIZE(FM_SIZE),
-			.D(D), .DIMS(DIMS), .COEFS(COEFS)
-		) dut (
-			.clk, .rst,
-			.idat, .ivld, .irdy,
-			.odat, .ovld, .olst, .odone, .ordy
-		);
 	end : genInputGen
-	else if(MODE == 1) begin : genShuffle
+	else begin : genShuffle
 		inner_shuffle #(.BITS(ATOM_BITS), .I(R), .J(J), .SIMD(S)) dut (
 			.clk, .rst,
 			.idat, .ivld, .irdy,
@@ -169,19 +164,6 @@ module taps_gen_tb #(
 		assign	olst  = 'x;
 		assign	odone = 'x;
 	end : genShuffle
-	else begin : genLanes
-		uwire  olast;
-		input_gen_lanes #(
-			.H(H), .W(W), .CF(CF), .PE(1), .KH(KH), .KW(KW), .SH(SH), .SW(SW), .DH(DH), .DW(DW),
-			.L(L), .ELEM_BITS(ATOM_BITS)
-		) dut (
-			.clk, .rst,
-			.idat, .ivld, .irdy,
-			.odat, .olast, .ovld, .ordy
-		);
-		assign	olst  = { 1'bx, olast, 3'bx };
-		assign	odone = 'x;
-	end : genLanes
 
 	//=== Expected Output ===================================================
 	typedef struct {
@@ -266,7 +248,6 @@ module taps_gen_tb #(
 						if(e.base + OFS[t] > last)  last = e.base + OFS[t];
 					end
 					if(CHECK_FLAGS && ((olst !== e.lst) || (odone !== e.done)))  bad = 1;
-					if((DUT == 1) && (MODE == 2) && (olst[3] !== e.lst[3]))  bad = 1;
 					if(bad) begin
 						if(Errors < 5) begin
 							$write("Output #%0d: got", OutCnt);
@@ -303,4 +284,4 @@ module taps_gen_tb #(
 		$finish;
 	end
 
-endmodule : taps_gen_tb
+endmodule : input_gen_taps_tb
