@@ -309,8 +309,13 @@ module window #(
 			if(rst)  ODat <= 'x;
 			else if(load) begin
 				for(int unsigned  l = 0; l < L; l++) begin
-					// sub-beat j = S-2-jj
-					for(int unsigned  g = 0; g < G; g++)  ODat[l][g] <= tap[l*SW + ((int'(S)-2-int'(jj))*G + g)*DW];
+					// sub-beat j = S-2-jj, selected with constant tap indices:
+					// Vivado (2026.1) mis-synthesizes the index computed from jj
+					for(int unsigned  g = 0; g < G; g++) begin
+						for(int unsigned  j = 0; j < S; j++) begin
+							if(jj == int'(S)-2-int'(j))  ODat[l][g] <= tap[l*SW + (j*G + g)*DW];
+						end
+					end
 				end
 			end
 		end
