@@ -69,9 +69,7 @@ RUN apt-get update && \
     rsync \
     git \
     openssh-client \
-    sshpass \
     wget \
-    sudo \
     unzip \
     zip \
     locales \
