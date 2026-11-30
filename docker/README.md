@@ -72,10 +72,8 @@ AMD tools follow the shell, as natively: with `XILINX_VIVADO` set (a sourced
 `settings64.sh`, a site module, a CI job), the install root is mounted and the
 container sources that release's `settings64.sh` at start, in login shells and,
 through `BASH_ENV`, in every bash, so `docker exec` sessions have the tools too.
-A caller's own `BASH_ENV` (`-e BASH_ENV=...`, such
-as an LSF kit's `enable.sh`) runs after FINN's in every bash instead of replacing it,
-and `FINN_TOOL_DIR_OVERRIDE`'s directory comes first on `PATH`, ahead of the
-release's tools.
+`FINN_TOOL_DIR_OVERRIDE`'s directory comes first on `PATH`, ahead of the release's
+tools.
 `--fpga` requires the tools, `--no-tools` leaves them out. Licences and platforms
 use AMD's names: `XILINXD_LICENSE_FILE` and `LM_LICENSE_FILE` (licence files among
 them are mounted read-only; `port@host` servers need nothing) and
@@ -89,6 +87,37 @@ throwaway; persistent state lives in `FINN_HOME`. The development image installs
 the mounted checkout at start, editable and without dependencies, after checking
 that its `uv.lock` matches the image's; the release image has FINN installed.
 `ssh_keys/` in the checkout, when present, becomes the container's `~/.ssh`.
+
+### Site settings
+
+A site's additions to the container, such as a compute-farm kit's mounts, variables,
+network and tool wrappers, go in a site file that `FINN_SITE` names. The kit ships
+it, so a job names one file instead of repeating the kit's requirements. It is INI,
+which any host Python reads:
+
+```ini
+[container]
+network = host
+mounts =                     # SOURCE[:TARGET][:ro|rw], one per line
+    {site}:/opt/finn-lsf:ro  # {site}: this file's directory, symlinks resolved once
+    /proj/licences:ro
+pass = LSF_QUEUE             # host variables passed on when set, over [env]'s
+
+[env]
+LSF_QUEUE = bigmem
+
+[tools]                      # applies when the AMD tools come in
+dir = /opt/finn-lsf/shim     # wrappers first on PATH (FINN_TOOL_DIR_OVERRIDE)
+remote = nfs nfs4            # the wrapped tools run on hosts that see only these
+```
+
+The site's network replaces FINN's, and FINN's mounts give way to the site's on the
+same target; `docker/run`'s own `--hostname`, `-v` and `-e` come after the site's.
+Because `{site}` is resolved when the container starts, a build keeps one kit for
+its life even if a `current` link moves under it. A mount source that does not
+exist, an unknown key, or a `BASH_ENV` (which would replace the container's own)
+stops `docker/run` before anything starts. `docker/run --explain-site` summarizes
+the settings without their values.
 
 FINN's test inputs cross when set, with or without the tools: `VERIFICATION_EN`,
 and `VERIFICATION_IO` and `IMAGENET_VAL_PATH`, whose directories are mounted
@@ -249,7 +278,7 @@ Vivado; the pinned Tcl declares Vivado 2025.2.
 | `FINN_DOCKER_TAG`, `FINN_DOCKER_NO_CACHE` | `FINN_IMAGE`; `docker/run --build` |
 | `FINN_SKIP_XRT_DOWNLOAD`, `XRT_DEB_VERSION` | `--runtime xrt` with the pinned manifest; `SOURCE=supply` for site packages |
 | `FINN_SKIP_DEP_REPOS`, `FINN_SKIP_BOARD_FILES` | resources on first use; `FINN_RESOURCES_OFFLINE=1` with a prepared cache |
-| `FINN_DOCKER_EXTRA` | still read: appended to `docker run` as given; or `-v`/`-e`/`--hostname` |
+| `FINN_DOCKER_EXTRA` | a site file in `FINN_SITE`, or `-v`/`-e`/`--hostname`; still read, deprecated, while `FINN_SITE` is unset |
 | `DOCKER_INTERACTIVE`, `FINN_INST_NAME` | terminals are detected |
 | `FINN_SINGULARITY` | `apptainer build finn.sif docker-daemon://finn:release` |
 
@@ -265,13 +294,14 @@ What `docker/run` still reads from a `run-docker.sh` setup:
   also sets `run-docker.sh`'s names for it,
   `VIVADO_PATH`, `VITIS_PATH` and `HLS_PATH` (Vitis's tree from 2024.2), which a site's
   LSF wrapper forwards to the farm.
-- `FINN_DOCKER_EXTRA`, `run-docker.sh`'s extra
-  `docker run` arguments, is still read, in `run-docker.sh`'s order: FINN's
-  definition, then the arguments as given (split as shell words), then `docker/run`'s
-  `--hostname`, `-v` and `-e`. FINN's own network and mounts give way to the ones the
-  extra names, since `docker run` would join both networks and refuses two mounts on
-  one target. `docker/run --explain-extra` counts the extra arguments without showing
-  them.
+- `FINN_DOCKER_EXTRA`, `run-docker.sh`'s extra `docker run` arguments, is still
+  read while `FINN_SITE` is unset, with a deprecation note, in `run-docker.sh`'s
+  order: FINN's definition, then the arguments as given (split as shell words), then
+  `docker/run`'s `--hostname`, `-v` and `-e`. FINN's own network and mounts give way
+  to the ones the extra names, since `docker run` would join both networks and
+  refuses two mounts on one target. A `-e BASH_ENV=...` in it runs after the
+  container's own, in every bash. When `FINN_SITE` is set, `FINN_DOCKER_EXTRA` is
+  ignored, so a job can set both while branches with `run-docker.sh` still run.
 - `VERIFICATION_EN`, `VERIFICATION_IO` and `IMAGENET_VAL_PATH` reach the container
   as `run-docker.sh` passed them, the two directories mounted, now read-only.
 - `FINN_ROOT`, the checkout, is still read: FINN finds its checkout from where it is

@@ -11,8 +11,10 @@
 # release (VIVADO_PATH, VITIS_PATH, HLS_PATH), which a site's LSF wrapper forwards:
 # scripts/xilinx-release.sh, which CI's native stage sources as well.
 #
-# A caller's BASH_ENV (a site's, such as an LSF kit's enable.sh) replaces the image's
-# one: this keeps its own and sources the caller's after it, on every bash.
+# A BASH_ENV in FINN_DOCKER_EXTRA (an LSF kit's enable.sh, in jobs written for
+# run-docker.sh) replaces the image's one: this keeps its own and sources the
+# caller's after it, on every bash. A site file cannot set one; this goes with
+# FINN_DOCKER_EXTRA.
 if [ -n "${BASH_ENV:-}" ] && [ "$BASH_ENV" != /etc/profile.d/finn.sh ]; then
     export FINN_CALLER_BASH_ENV="$BASH_ENV" BASH_ENV=/etc/profile.d/finn.sh
 fi

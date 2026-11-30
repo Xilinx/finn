@@ -291,7 +291,8 @@ These are the other env vars a job DSL typically sets for a build-pipeline job, 
 | `XILINX_VIVADO`        | The Vivado release, e.g. `/tools/Xilinx/2025.2/Vivado` (`<root>/Vivado/<release>` before 2025.1). `docker/run` mounts its install root read-only and the container sources its `settings64.sh`; `--fpga` (as in compiler test shards and `ci/scripts/run.sh`) requires it. |
 | `XILINXD_LICENSE_FILE` | AMD's licence (`port@host` or a file, which `docker/run` mounts); `LM_LICENSE_FILE` works as well.                                                  |
 | `PLATFORM_REPO_PATHS`  | Vitis platform (DSA) files, required for Vitis-based Alveo cards.                                                                                  |
-| `COMPOSE_FILE`         | Compose files with site additions to the container (bind mounts, network, variables the tool-dispatch layer needs). They need Docker Compose on the agent and `FINN_DOCKER_EXTRA` unset; `docker/run` stops otherwise. The pipeline's own additions, the agent's caches and the container's host name (the agent's: bsub fails on a generated one), are `docker/run` options (`agentDockerRunOptions` in [common.groovy](./common.groovy)), so they apply either way. |
+| `FINN_SITE`            | The site file with the site's additions to the container: its mounts, variables, network and tool wrappers, such as a compute-farm kit's (`docker/README.md`, "Site settings"). A kit ships its own, so the job names it and nothing else. The pipeline's own additions, the agent's caches and the container's host name (the agent's: bsub fails on a generated one), are `docker/run` options (`agentDockerRunOptions` in [common.groovy](./common.groovy)), and come after the site's. Validate summarizes it without its values (`docker/run --explain-site`). |
+| `VERIFICATION_EN`, `VERIFICATION_IO`, `IMAGENET_VAL_PATH` | FINN's test inputs: the benchmark suite's verification switch and golden directory, and the ImageNet validation set. `docker/run` passes them on and mounts the two directories read-only. |
 | `FINN_BUILD_DIR`       | The build directory root for `Jenkinsfile_Brevitas` (the build pipeline sets one per shard).                                                       |
 | `NUM_DEFAULT_WORKERS`  | Default xdist worker count for ad-hoc runs. Per-shard worker counts come from `STAGES`, not this.                                                  |
 
@@ -300,20 +301,11 @@ A job configured for upstream's `run-docker.sh` runs unchanged; `docker/run` rea
 | Env var               | What it sets                                                                                                                                                  |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `FINN_XILINX_PATH`, `FINN_XILINX_VERSION` | The install root and release, in place of `XILINX_VIVADO`, which wins when set. `docker/run` mounts the root read-only and the container sources `settings64.sh` from `<path>/<version>/Vivado` or `<path>/Vivado/<version>`; it stops at start when neither has one. |
-| `FINN_DOCKER_EXTRA`   | Extra `docker run` arguments (bind mounts, licence, network, and any `-e` vars the tool-dispatch layer needs), split as shell words. `docker/run` appends it to `docker run` in `run-docker.sh`'s order: FINN's definition, then `FINN_DOCKER_EXTRA` as given, then the pipeline's host name and caches, so the pipeline's come last, as upstream appended them. FINN's network and mounts give way to ones the extra names. A `-e BASH_ENV=...` in it runs after the container's own, in every bash. Validate counts the arguments but never shows them (`docker/run --explain-extra`). |
+| `FINN_DOCKER_EXTRA`   | Deprecated, read only while `FINN_SITE` is unset (and ignored, with a note, when it is set, so a job can carry both while `run-docker.sh` branches still run): extra `docker run` arguments, split as shell words, appended in `run-docker.sh`'s order: FINN's definition, then `FINN_DOCKER_EXTRA` as given, then the pipeline's host name and caches. FINN's network and mounts give way to ones the extra names. A `-e BASH_ENV=...` in it runs after the container's own, in every bash. |
 
-`FINN_LICENSE_HOST`/`PORT`/`VENDOR_PORT`, `FINN_XRT_PATH` and `FINN_HOST_BUILD_DIR` are no longer read. A new job on agents with Docker Compose can write its additions as a Compose file instead of `FINN_DOCKER_EXTRA`:
+`FINN_LICENSE_HOST`/`PORT`/`VENDOR_PORT`, `FINN_XRT_PATH`, `FINN_HOST_BUILD_DIR` and `COMPOSE_FILE` are no longer read.
 
-```yaml
-services:
-  finn:
-    volumes:
-      - /site/lsf:/site/lsf:ro
-    environment:
-      LSF_ENVDIR: /site/lsf/conf
-```
-
-A site that offloads the heavy Xilinx tools to a compute farm (see "Running tools on LSF") needs no pipeline changes. The tool wrapper and its configuration ride into the container through `FINN_DOCKER_EXTRA` or such a Compose file, and the only variable FINN itself reads is the shim-directory override below, which `docker/run` mounts and the container puts first on `PATH`. The container gives the wrapper the release as `VIVADO_PATH`, `VITIS_PATH` and `HLS_PATH`, as `run-docker.sh` did, and a kit's `BASH_ENV` runs after the container's own:
+A site that offloads the heavy Xilinx tools to a compute farm (see "Running tools on LSF") needs no pipeline changes. The kit's site file brings the wrapper and its configuration into the container, and its `[tools]` section names the shim directory, which the container puts first on `PATH`, and the filesystems the farm's hosts see, which `docker/run` checks `FINN_HOME` and the build directory against before it starts. The container gives the wrapper the release as `VIVADO_PATH`, `VITIS_PATH` and `HLS_PATH`, as `run-docker.sh` did. FINN itself reads one variable:
 
 | Env var                  | What it sets                                                                                                                                        |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |

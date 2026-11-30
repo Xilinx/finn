@@ -16,8 +16,9 @@ REPO = Path(__file__).resolve().parents[2]
 RUN = REPO / "docker" / "run"
 
 
-def dry_run(tmp_path, *args, env=None, cwd=None, run=RUN, command="--dry-run"):
-    """docker/run --dry-run: (variables, argv), or the error text."""
+def dry_run(tmp_path, *args, env=None, cwd=None, run=RUN, command="--dry-run", warnings=None):
+    """docker/run --dry-run: (variables, argv), or the error text. warnings, a list,
+    collects what it says on stderr."""
     env = {
         "PATH": os.environ["PATH"],
         "HOME": str(tmp_path / "home"),
@@ -33,6 +34,8 @@ def dry_run(tmp_path, *args, env=None, cwd=None, run=RUN, command="--dry-run"):
     )
     if result.returncode:
         return result.stderr
+    if warnings is not None:
+        warnings += result.stderr.splitlines()
     if command != "--dry-run":
         return result.stdout
     *assignments, argv = result.stdout.strip().splitlines()
@@ -286,6 +289,7 @@ JOB_EXTRA = (
 def test_the_jobs_extra_goes_to_docker_run_as_given(tmp_path):
     root, _ = release(tmp_path, "old", "2024.2")
     caches = tmp_path / "caches"
+    warnings = []
     variables, argv = dry_run(
         tmp_path,
         "--fpga",
@@ -303,7 +307,12 @@ def test_the_jobs_extra_goes_to_docker_run_as_given(tmp_path):
             "FINN_XILINX_PATH": str(root),
             "FINN_XILINX_VERSION": "2024.2",
         },
+        warnings=warnings,
     )
+    assert warnings == [
+        "docker/run: FINN_DOCKER_EXTRA is deprecated: a site file in FINN_SITE replaces it "
+        '(docker/README.md, "Site settings")'
+    ]
     extra = shlex.split(JOB_EXTRA)
     assert argv[:2] == ["docker", "run"] and argv[-3:] == ["finn:dev", "bash", "run-tests.sh"]
     at = argv.index("--network=host") - 4
@@ -320,12 +329,112 @@ def test_the_jobs_extra_goes_to_docker_run_as_given(tmp_path):
     assert after[-5:-3] == ["--env", "TORCH_HOME=/finn_cache/torch"]
 
 
-def test_explain_extra_runs_nothing_and_shows_no_values(tmp_path):
-    def explain(value):
-        return dry_run(tmp_path, env={"FINN_DOCKER_EXTRA": value}, command="--explain-extra")
+# --------------------------------------------------------------------------
+# A site file (FINN_SITE): an LSF kit's settings, as the kit ships them.
+# --------------------------------------------------------------------------
 
-    out = explain("-e LIC=2100@secret --network host")
-    assert "4 arguments, appended as given" in out and "secret" not in out
-    assert explain("").strip() == "FINN_DOCKER_EXTRA: not set"
-    out = explain("-e 'LIC=2100@secret")
+KIT_SITE = """\
+# The kit's settings for FINN's container.
+[container]
+network = host
+mounts =
+    {site}:/opt/finn-lsf:ro
+    LICENCES:ro
+    GROUP
+pass = LSF_QUEUE
+
+[env]
+XILINXD_LICENSE_FILE = LICENCES
+LSF_XSITE = xir
+FINN_USE_LSF = 1
+LSF_QUEUE = bigmem
+
+[tools]
+dir = /opt/finn-lsf/shim
+remote = nfs nfs4
+"""
+
+
+def kit(tmp_path, text=KIT_SITE):
+    """A kit released under a version directory and selected through `current`, as
+    finn-lsf-sync deploys it: (the site file through `current`, the version directory,
+    the licence and group directories)."""
+    version = tmp_path / "finn-lsf" / "v7"
+    (version / "shim").mkdir(parents=True)
+    (tmp_path / "finn-lsf" / "current").symlink_to("v7")
+    licences, group = tmp_path / "licences", tmp_path / "group"
+    licences.mkdir()
+    group.mkdir()
+    text = text.replace("LICENCES", str(licences)).replace("GROUP", str(group))
+    (version / "finn-site.conf").write_text(text)
+    return tmp_path / "finn-lsf/current/finn-site.conf", version, licences, group
+
+
+def test_a_site_file_brings_the_kits_settings(tmp_path):
+    root, _ = release(tmp_path, "old", "2024.2")
+    site, version, licences, group = kit(tmp_path)
+    warnings = []
+    job = {
+        "FINN_SITE": str(site),
+        "FINN_XILINX_PATH": str(root),
+        "FINN_XILINX_VERSION": "2024.2",
+        "LSF_QUEUE": "medium",
+        "FINN_DOCKER_EXTRA": "--network bridge -e IGNORED=1",
+    }
+    _, argv = dry_run(
+        tmp_path, "--fpga", "--hostname", "agent7", "--", "true", env=job, warnings=warnings
+    )
+    assert warnings == [
+        "docker/run: FINN_DOCKER_EXTRA is ignored: FINN_SITE names the site's settings"
+    ]
+    assert "IGNORED=1" not in argv
+    # The site's network replaces FINN's; the kit is mounted by its version, resolved once.
+    assert argv.count("--network") == 1 and argv[argv.index("--network") + 1] == "host"
+    assert f"{version}:/opt/finn-lsf:ro" in volumes(argv)
+    assert f"{licences}:{licences}:ro" in volumes(argv) and f"{group}:{group}" in volumes(argv)
+    # The job's queue over the file's; the wrappers come with the tools.
+    assert "LSF_QUEUE=medium" in argv and "LSF_QUEUE=bigmem" not in argv
+    assert "FINN_TOOL_DIR_OVERRIDE=/opt/finn-lsf/shim" in argv and "LSF_XSITE=xir" in argv
+    # docker/run's own arguments still come last.
+    assert argv[argv.index("--hostname") + 1] == "agent7"
+    assert argv.index("--hostname") > argv.index("LSF_XSITE=xir")
+    # Without the tools, the variables and mounts apply, the wrappers do not.
+    _, argv = dry_run(tmp_path, "--no-tools", env={"FINN_SITE": str(site)})
+    assert "LSF_XSITE=xir" in argv
+    assert not [a for a in argv if a.startswith("FINN_TOOL_DIR_OVERRIDE")]
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        (("[tools]", "[tool]"), "unknown section [tool]"),
+        (("pass = LSF_QUEUE", "passes = LSF_QUEUE"), "unknown key in [container]: passes"),
+        (("LSF_XSITE = xir", "BASH_ENV = /opt/finn-lsf/enable.sh"), "[env] sets BASH_ENV"),
+        (("    GROUP\n", "    /nonexistent/dir\n"), "the mount source /nonexistent/dir"),
+        (("    GROUP\n", "    relative/dir\n"), "not SOURCE[:TARGET][:ro|rw]: relative/dir"),
+    ],
+)
+def test_a_site_file_docker_run_cannot_use_stops_it(tmp_path, change, message):
+    site, *_ = kit(tmp_path, KIT_SITE.replace(*change))
+    error = dry_run(tmp_path, env={"FINN_SITE": str(site)})
+    assert message in error and f"FINN_SITE={site}" in error
+    assert "No such file" in dry_run(tmp_path, env={"FINN_SITE": str(tmp_path / "none")})
+
+
+def test_explain_site_runs_nothing_and_shows_no_values(tmp_path):
+    def explain(**env):
+        return dry_run(tmp_path, env=env, command="--explain-site").strip()
+
+    site, version, *_ = kit(tmp_path)
+    assert explain(FINN_SITE=str(site)) == (
+        f"FINN_SITE: {version}/finn-site.conf: 3 mounts, 4 variables; "
+        "tools run on hosts that see nfs, nfs4"
+    )
+    assert explain(FINN_SITE=str(site), FINN_DOCKER_EXTRA="-e A=1").endswith(
+        "; FINN_DOCKER_EXTRA is ignored"
+    )
+    out = explain(FINN_DOCKER_EXTRA="-e LIC=2100@secret --network host")
+    assert out == "FINN_DOCKER_EXTRA: 4 arguments, appended as given (deprecated)"
+    assert explain() == "no site settings"
+    out = explain(FINN_DOCKER_EXTRA="-e 'LIC=2100@secret")
     assert "does not split as shell words" in out and "secret" not in out

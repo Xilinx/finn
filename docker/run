@@ -6,7 +6,7 @@
     docker/run [--fpga | --no-tools] [--runtime NAME] [--release] [--notebook]
                [--build | --no-build] [--dry-run] [--hostname NAME] [-v SRC:DST]
                [-e VAR[=VALUE]] [-- COMMAND...]
-    docker/run --explain-extra
+    docker/run --explain-site
 
 The container is docker/container.py's definition, started with plain `docker run`
 (compose.yaml holds the same definition for tools that start it with Compose): this
@@ -22,8 +22,10 @@ The image is built with `docker buildx bake` when it is missing (--build rebuild
 it): finn:dev, finn:dev-<runtime> with --runtime (xrt, slash), finn:release with
 --release (FINN from its wheel).
 
-FINN_DOCKER_EXTRA (a site's extra `docker run` arguments, run-docker.sh's variable)
-is appended as given; --explain-extra counts its arguments without showing them.
+A site's settings (its mounts, variables, network and tool wrappers, such as an LSF
+kit's) come from the site file FINN_SITE names; --explain-site summarizes them without
+their values. FINN_DOCKER_EXTRA, run-docker.sh's extra `docker run` arguments, is
+still appended as given when FINN_SITE is unset, and is deprecated.
 """
 import argparse
 import container
@@ -76,9 +78,9 @@ def parse_args(argv):
     build.add_argument("--no-build", action="store_true", help="never build the image")
     parser.add_argument("--dry-run", action="store_true", help="print the command, run nothing")
     parser.add_argument(
-        "--explain-extra",
+        "--explain-site",
         action="store_true",
-        help="say how the container starts, without FINN_DOCKER_EXTRA's values; run nothing",
+        help="summarize the site settings, without their values; run nothing",
     )
     parser.add_argument("--hostname", default="", help="the container's host name")
     parser.add_argument("-v", "--volume", action="append", default=[], help="an extra mount")
@@ -134,14 +136,12 @@ def job_install_root():
 
 def main(argv=None):
     args, command = parse_args(argv)
-    value = os.environ.get(container.VARIABLE, "")
-    try:
-        if args.explain_extra:
-            print(container.explain(value))
-            return
-        extra = container.split(value)
-    except container.ContainerError as error:
-        fail(str(error))
+    if args.explain_site:
+        try:
+            print(container.explain(os.environ))
+        except container.ContainerError as error:
+            fail(str(error))
+        return
     runtimes = sorted({r for value in args.runtime for r in value.split(",") if r})
     suffix = "".join("-" + r for r in runtimes)
     image = (
@@ -178,14 +178,16 @@ def main(argv=None):
     if os.environ.get("COMPOSE_FILE"):
         fail(
             "COMPOSE_FILE is not read: docker/run starts the container with `docker run`; "
-            "pass a site's settings as --hostname, --volume and --env"
+            f"pass a site's settings in a site file ({container.SITE}), or as --hostname, "
+            "--volume and --env"
         )
     try:
+        site = site_arguments(tools)
         definition = container.definition(
             {**os.environ, **env}, "notebook" if args.notebook else "finn", tools=tools
         )
         argv = container.docker_run(
-            definition, extra, volumes, args.env, command, sys.stdin.isatty()
+            definition, site, volumes, args.env, command, sys.stdin.isatty()
         )
     except container.ContainerError as error:
         fail(str(error))
@@ -214,6 +216,27 @@ def main(argv=None):
     elif missing:
         fail(f"there is no image {image}: build it with docker/run --build, or drop --no-build")
     os.execvpe("docker", argv, {**os.environ, **env})
+
+
+def site_arguments(tools):
+    """The site's `docker run` arguments: the site file's, else FINN_DOCKER_EXTRA's."""
+    path, extra = os.environ.get(container.SITE), os.environ.get(container.VARIABLE, "")
+    if path:
+        if extra.strip():
+            warn(f"{container.VARIABLE} is ignored: {container.SITE} names the site's settings")
+        arguments, _ = container.site_arguments(path, os.environ, tools)
+        return arguments
+    arguments = container.split(extra)
+    if arguments:
+        warn(
+            f"{container.VARIABLE} is deprecated: a site file in {container.SITE} replaces "
+            'it (docker/README.md, "Site settings")'
+        )
+    return arguments
+
+
+def warn(message):
+    print(f"docker/run: {message}", file=sys.stderr)
 
 
 def git_dirs_outside(repo):

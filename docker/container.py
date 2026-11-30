@@ -1,19 +1,21 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
-"""FINN's container, as docker/run starts it with plain `docker run`, and
-FINN_DOCKER_EXTRA: a site's extra `docker run` arguments (run-docker.sh's variable,
-which a CI job sets for its tool wrappers' mounts, a licence and the network),
-passed through as given.
+"""FINN's container, as docker/run starts it with plain `docker run`, and a site's
+settings for it: a site file named by FINN_SITE (site_arguments), or, deprecated,
+FINN_DOCKER_EXTRA, run-docker.sh's extra `docker run` arguments, passed as given.
 
 definition() is also compose.yaml's service (with compose.tools.yaml's additions
 when the AMD tools come in), for tools that start FINN's container with Compose:
 tests/docker_scripts/test_definition.py compares it with `docker compose config`
 wherever Compose is installed, so that a change to either shows as a failure.
 """
+import configparser
 import os
 import shlex
+from pathlib import Path
 
 VARIABLE = "FINN_DOCKER_EXTRA"
+SITE = "FINN_SITE"
 
 # Host variables the container takes when they are set: AMD's when the tools come in
 # (compose.tools.yaml's environment), and FINN's test inputs always (compose.yaml's).
@@ -39,7 +41,7 @@ PATHS = (
 
 
 class ContainerError(Exception):
-    """FINN_DOCKER_EXTRA, or a definition, docker/run cannot start a container from."""
+    """Site settings, or a definition, docker/run cannot start a container from."""
 
 
 def split(value):
@@ -51,12 +53,110 @@ def split(value):
         raise ContainerError(f"{VARIABLE} does not split as shell words: {error}") from None
 
 
-def explain(value):
-    """One line on how docker/run starts the container, without FINN_DOCKER_EXTRA's
-    values."""
-    if value and value.strip():
-        return f"{VARIABLE}: {len(split(value))} arguments, appended as given to `docker run`"
-    return f"{VARIABLE}: not set"
+def explain(environ):
+    """One line on the site settings docker/run applies, without their values."""
+    path, extra = environ.get(SITE), environ.get(VARIABLE, "")
+    if path:
+        site = read_site(path)
+        mounts = len(_lines(site.get("container", "mounts", fallback="")))
+        tools = site.get("tools", "remote", fallback="").split()
+        return (
+            f"{SITE}: {Path(path).resolve()}: {mounts} mounts, "
+            f"{len(site['env']) if site.has_section('env') else 0} variables; "
+            + (f"tools run on hosts that see {', '.join(tools)}" if tools else "tools run here")
+            + (f"; {VARIABLE} is ignored" if extra.strip() else "")
+        )
+    if extra.strip():
+        return f"{VARIABLE}: {len(split(extra))} arguments, appended as given (deprecated)"
+    return "no site settings"
+
+
+# --------------------------------------------------------------------------
+# The site file: INI, so that any host Python reads it.
+#
+#   [container]
+#   network = host
+#   mounts =                     # SOURCE[:TARGET][:ro|rw], one per line; {site} is
+#       {site}:/opt/kit:ro       # this file's directory, symlinks resolved
+#       /proj/licences:ro
+#   pass = LSF_QUEUE             # host variables passed on when set, over [env]'s
+#   [env]
+#   NAME = value
+#   [tools]                      # applies when the AMD tools come in
+#   dir = /opt/kit/shim          # wrappers, first on PATH (FINN_TOOL_DIR_OVERRIDE)
+#   remote = nfs nfs4            # the wrapped tools run on hosts that see only these
+#                                # filesystem types: FINN_HOME and the build
+#                                # directory must be on one of them
+# --------------------------------------------------------------------------
+
+_KEYS = {"container": {"network", "mounts", "pass"}, "env": None, "tools": {"dir", "remote"}}
+
+
+def _lines(value):
+    return [line.strip() for line in value.splitlines() if line.strip()]
+
+
+def read_site(path):
+    """The parsed site file, checked for unknown sections and keys."""
+    parser = configparser.ConfigParser(
+        interpolation=None,
+        delimiters=("=",),
+        inline_comment_prefixes=("#",),
+        default_section="\0",
+        strict=True,
+    )
+    parser.optionxform = str
+    try:
+        with open(path) as handle:
+            parser.read_file(handle)
+    except OSError as error:
+        raise ContainerError(f"{SITE}={path}: {error.strerror}") from None
+    except configparser.Error as error:
+        raise ContainerError(f"{SITE}={path}: {error}") from None
+    for section in parser.sections():
+        if section not in _KEYS:
+            raise ContainerError(f"{SITE}={path}: unknown section [{section}]")
+        unknown = set(parser[section]) - (_KEYS[section] or set(parser[section]))
+        if unknown:
+            raise ContainerError(f"{SITE}={path}: unknown key in [{section}]: {min(unknown)}")
+    if parser.has_option("env", "BASH_ENV"):
+        raise ContainerError(
+            f"{SITE}={path}: [env] sets BASH_ENV, which would replace the container's own; "
+            "[tools] dir puts a site's wrappers first on PATH"
+        )
+    return parser
+
+
+def site_arguments(path, environ, tools):
+    """The site file's `docker run` arguments, and the filesystem types its tools'
+    hosts see when they run elsewhere (empty: here). tools: whether the AMD tools come
+    in."""
+    site = read_site(path)
+    directory = str(Path(path).resolve().parent)
+    arguments = []
+    network = site.get("container", "network", fallback="")
+    if network:
+        arguments += ["--network", network]
+    for line in _lines(site.get("container", "mounts", fallback="")):
+        parts = line.replace("{site}", directory).split(":")
+        mode = parts.pop() if parts[-1] in ("ro", "rw") else ""
+        if len(parts) not in (1, 2) or not all(p.startswith("/") for p in parts):
+            raise ContainerError(f"{SITE}={path}: not SOURCE[:TARGET][:ro|rw]: {line}")
+        if not os.path.exists(parts[0]):
+            raise ContainerError(f"{SITE}={path}: the mount source {parts[0]} does not exist")
+        arguments += ["--volume", ":".join([parts[0], parts[-1]] + ([mode] if mode else []))]
+    env = dict(site["env"]) if site.has_section("env") else {}
+    for name in site.get("container", "pass", fallback="").split():
+        if name in environ:
+            env[name] = environ[name]
+    remote = []
+    if tools and site.has_section("tools"):
+        if site.get("tools", "dir", fallback=""):
+            env["FINN_TOOL_DIR_OVERRIDE"] = site["tools"]["dir"]
+        remote = site.get("tools", "remote", fallback="").split()
+    for name, value in env.items():
+        arguments += ["--env", f"{name}={value}"]
+    return arguments, remote
 
 
 def path_volumes(env, names):
@@ -199,9 +299,9 @@ def service_flags(service):
 
 
 def claimed(tokens):
-    """The network flag and the mount targets in FINN_DOCKER_EXTRA. docker run takes the
-    last of most flags, but joins every --network and refuses two mounts on one target,
-    so docker/run's own definition yields these to it."""
+    """The network flag and the mount targets in the site's arguments. docker run takes
+    the last of most flags, but joins every --network and refuses two mounts on one
+    target, so docker/run's own definition yields these to them."""
     network, targets = False, set()
     for i, token in enumerate(tokens):
         name, attached, value = token.partition("=")
@@ -216,8 +316,9 @@ def claimed(tokens):
 
 def docker_run(service, tokens, volumes, variables, command, terminal):
     """The docker run command, in run-docker.sh's order: docker/run's own definition,
-    FINN_DOCKER_EXTRA as given, then what the caller of docker/run adds (its host name,
-    --volume and --env, so these win), the image and the command."""
+    the site's arguments (the site file's, or FINN_DOCKER_EXTRA as given), then what the
+    caller of docker/run adds (its host name, --volume and --env, so these win), the
+    image and the command."""
     network, targets = claimed(tokens)
     own = {k: v for k, v in service.items() if k != "hostname"}
     if network:

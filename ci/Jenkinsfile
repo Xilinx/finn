@@ -219,11 +219,11 @@ void announceCiMode() {
   }
 }
 
-// The job's FINN_DOCKER_EXTRA, which docker/run appends to `docker run` as given:
-// it counts the arguments, never shows them, and stops the build when the string
-// does not split as shell words.
+// The site settings docker/run applies (the job's FINN_SITE, or its deprecated
+// FINN_DOCKER_EXTRA), summarized without their values; a site file or string it
+// cannot use stops the build here.
 void announceDockerExtra() {
-  sh './docker/run --explain-extra'
+  sh './docker/run --explain-site'
 }
 
 // One subprocess loads the full Validate-time config bundle. validate_config()

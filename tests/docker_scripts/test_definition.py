@@ -103,7 +103,7 @@ def test_the_tools_need_their_install_root():
 
 
 # --------------------------------------------------------------------------
-# FINN_DOCKER_EXTRA: split as shell words; explained without its values.
+# FINN_DOCKER_EXTRA: split as shell words, never shown.
 # --------------------------------------------------------------------------
 
 
@@ -121,21 +121,6 @@ def test_a_string_that_does_not_split_stops_without_showing_it():
     with pytest.raises(container.ContainerError) as error:
         container.split(f"-e LIC='{SECRET}")
     assert "No closing quotation" in str(error.value) and SECRET not in str(error.value)
-
-
-@pytest.mark.parametrize(
-    "value, expected",
-    [
-        ("", "FINN_DOCKER_EXTRA: not set"),
-        (" ", "FINN_DOCKER_EXTRA: not set"),
-        (
-            f"-v /lsf:/lsf -e LIC={SECRET} --network=host",
-            "FINN_DOCKER_EXTRA: 5 arguments, appended as given to `docker run`",
-        ),
-    ],
-)
-def test_the_explanation_counts_never_shows_values(value, expected):
-    assert container.explain(value) == expected
 
 
 # --------------------------------------------------------------------------
@@ -223,3 +208,13 @@ def test_a_key_without_a_flag_stops_the_launch(change, message):
     service = {**container.definition(ENV), **change}
     with pytest.raises(container.ContainerError, match=message):
         container.docker_run(service, [], [], [], [], False)
+
+
+def test_the_readmes_site_file_reads(tmp_path):
+    readme = (REPO / "docker/README.md").read_text()
+    example = readme.split("### Site settings", 1)[1].split("```ini\n", 1)[1].split("```", 1)[0]
+    (tmp_path / "finn-site.conf").write_text(example)
+    site = container.read_site(tmp_path / "finn-site.conf")
+    assert site["container"]["network"] == "host"
+    assert site["container"]["mounts"].split() == ["{site}:/opt/finn-lsf:ro", "/proj/licences:ro"]
+    assert site["tools"]["remote"].split() == ["nfs", "nfs4"]
