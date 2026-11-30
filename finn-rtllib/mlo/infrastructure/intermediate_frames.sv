@@ -165,6 +165,9 @@ localparam int unsigned  DMA_BEATS      = (FM_ELEMS + DMA_PE - 1) / DMA_PE;
 localparam int unsigned  DMA_BEAT_BYTES = DATA_BITS / 8;
 localparam int unsigned  FM_BYTES       = DMA_BEATS * DMA_BEAT_BYTES;
 
+// Hold bytes-per-burst at 2048 (AXI_MAX_BURST_SIZE regardless of bus width.
+localparam int unsigned  DMA_BURST_LEN  = 2048 / DMA_BEAT_BYTES;
+
 // Offsets — spaced at DMA-beat-aligned boundaries to prevent read overrun
 // into adjacent slots (DMA reads in whole beats, rounding up FM_BYTES).
 logic [N_OUTSTANDING_DMAS-1:0][ADDR_BITS-1:0] l_offsets;
@@ -440,6 +443,7 @@ cdma_u #(
     .ADDR_BITS(ADDR_BITS),
     .LEN_BITS(LEN_BITS),
     .DATA_BITS(DATA_BITS),
+    .BURST_LEN(DMA_BURST_LEN),
     .N_OUTSTANDING(N_OUTSTANDING_DMAS)
 ) inst_dma (
     .aclk(aclk),

@@ -400,7 +400,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
         code_gen_dict["$ELEM_BITS$"] = [str(self.get_input_datatype(0).bitwidth())]
         code_gen_dict["$ILEN_BITS$"] = [str(self.get_instream_width(0))]
         code_gen_dict["$OLEN_BITS$"] = [str(self.get_outstream_width(0))]
-        code_gen_dict["$DATA_BITS$"] = [str(DMA_DATA_BITS)]
+        code_gen_dict["$DATA_BITS$"] = [str(self.dma_data_bits())]
         code_gen_dict["$N_OUTSTANDING_DMAS$"] = [str(N_OUTSTANDING_DMAS)]
         # Intermediate frame address offset
         code_gen_dict["$ADDRESS_OFFSET$"] = [str(self.get_nodeattr("address_offset"))]
@@ -1484,12 +1484,23 @@ class FINNLoop(HWCustomOp, RTLBackend):
     def get_rtl_file_list(self, abspath=False):
         pass
 
+    def dma_data_bits(self):
+        """
+        AXI data width of this loop's intermediate-frame DMA bus.
+        `DMA_DATA_BITS` is the floor, scale using max as needed.
+        """
+        w = max(DMA_DATA_BITS, self.get_instream_width(0), self.get_outstream_width(0))
+        bits = 1 << (w - 1).bit_length()  # round up to next power of two
+        assert bits <= 1024, f"DMA width {bits} exceeds the AXI4 maximum of 1024"
+        return bits
+
     def intermediate_frame_bytes(self):
         """External memory in bytes for all intermediate-frame slots of this loop."""
+        data_bits = self.dma_data_bits()
         input_elements = int(np.prod(self.get_normal_input_shape(0)))
         elem_bits = self.get_input_datatype(0).bitwidth()
-        dma_pe = DMA_DATA_BITS // elem_bits
+        dma_pe = data_bits // elem_bits
         dma_beats = (input_elements + dma_pe - 1) // dma_pe
-        dma_beat_bytes = DMA_DATA_BITS // 8
+        dma_beat_bytes = data_bits // 8
         slot_bytes = dma_beats * dma_beat_bytes
         return N_OUTSTANDING_DMAS * slot_bytes
