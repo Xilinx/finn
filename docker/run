@@ -182,7 +182,15 @@ def main(argv=None):
             "--volume and --env"
         )
     try:
-        site = site_arguments(tools)
+        site, remote = site_arguments(tools)
+        if remote:
+            if args.release:
+                fail(
+                    f"the site's tools run on other hosts ({container.SITE}), which cannot see "
+                    "FINN's own RTL and HLS sources inside the release image; use the "
+                    "development image, whose sources are the mounted checkout"
+                )
+            check_shared(env, remote)
         definition = container.definition(
             {**os.environ, **env}, "notebook" if args.notebook else "finn", tools=tools
         )
@@ -219,20 +227,36 @@ def main(argv=None):
 
 
 def site_arguments(tools):
-    """The site's `docker run` arguments: the site file's, else FINN_DOCKER_EXTRA's."""
+    """The site's `docker run` arguments (the site file's, else FINN_DOCKER_EXTRA's),
+    and the filesystems its tools' hosts see when they run elsewhere."""
     path, extra = os.environ.get(container.SITE), os.environ.get(container.VARIABLE, "")
     if path:
         if extra.strip():
             warn(f"{container.VARIABLE} is ignored: {container.SITE} names the site's settings")
-        arguments, _ = container.site_arguments(path, os.environ, tools)
-        return arguments
+        return container.site_arguments(path, os.environ, tools)
     arguments = container.split(extra)
     if arguments:
         warn(
             f"{container.VARIABLE} is deprecated: a site file in {container.SITE} replaces "
             'it (docker/README.md, "Site settings")'
         )
-    return arguments
+    return arguments, []
+
+
+def check_shared(env, types):
+    """Stop unless the checkout, FINN_HOME and the build directory lie on a filesystem
+    the site's tools' hosts see: generated scripts name them, and a tool started
+    elsewhere fails deep in a build without them."""
+    for name in ("FINN_ROOT", "FINN_HOME", "FINN_BUILD_DIR"):
+        found = subprocess.run(
+            ["stat", "--file-system", "--format", "%T", env[name]], capture_output=True, text=True
+        )
+        kind = found.stdout.strip() or "an unknown filesystem"
+        if kind not in types:
+            fail(
+                f"{name}={env[name]} is on {kind}, but the site's tools run on hosts that see "
+                f"only {', '.join(types)} ({container.SITE}); set {name} to a directory there"
+            )
 
 
 def warn(message):

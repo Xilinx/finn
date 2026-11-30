@@ -8,6 +8,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 pytestmark = pytest.mark.util
@@ -355,6 +356,17 @@ remote = nfs nfs4
 """
 
 
+def filesystem(path):
+    """The filesystem type of path, as the launch check reads it."""
+    found = subprocess.run(
+        ["stat", "--file-system", "--format", "%T", str(path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return found.stdout.strip()
+
+
 def kit(tmp_path, text=KIT_SITE):
     """A kit released under a version directory and selected through `current`, as
     finn-lsf-sync deploys it: (the site file through `current`, the version directory,
@@ -372,7 +384,8 @@ def kit(tmp_path, text=KIT_SITE):
 
 def test_a_site_file_brings_the_kits_settings(tmp_path):
     root, _ = release(tmp_path, "old", "2024.2")
-    site, version, licences, group = kit(tmp_path)
+    local = KIT_SITE.replace("nfs nfs4", f"{filesystem(tmp_path)} {filesystem(REPO)}")
+    site, version, licences, group = kit(tmp_path, local)
     warnings = []
     job = {
         "FINN_SITE": str(site),
@@ -402,6 +415,32 @@ def test_a_site_file_brings_the_kits_settings(tmp_path):
     _, argv = dry_run(tmp_path, "--no-tools", env={"FINN_SITE": str(site)})
     assert "LSF_XSITE=xir" in argv
     assert not [a for a in argv if a.startswith("FINN_TOOL_DIR_OVERRIDE")]
+
+
+def test_a_site_whose_tools_run_elsewhere_needs_shared_storage(tmp_path):
+    root, _ = release(tmp_path)
+    tools = {"FINN_XILINX_PATH": str(root), "FINN_XILINX_VERSION": "2025.2"}
+    site, *_ = kit(tmp_path)
+    error = dry_run(tmp_path, env={**tools, "FINN_SITE": str(site)})
+    assert f"FINN_ROOT={REPO} is on {filesystem(REPO)}" in error
+    assert "hosts that see only nfs, nfs4" in error
+    # Without the tools nothing runs elsewhere.
+    assert dry_run(tmp_path, "--no-tools", env={**tools, "FINN_SITE": str(site)})[1]
+    # On filesystems the hosts see, it starts.
+    shared = f"nfs {filesystem(tmp_path)} {filesystem(REPO)}"
+    site, *_ = kit(tmp_path / "shared", KIT_SITE.replace("nfs nfs4", shared))
+    assert dry_run(tmp_path, env={**tools, "FINN_SITE": str(site)})[1]
+    # The release image's own FINN is inside it, where those hosts cannot look.
+    error = dry_run(tmp_path, "--release", env={**tools, "FINN_SITE": str(site)})
+    assert "cannot see FINN's own RTL and HLS sources inside the release image" in error
+    # FINN_HOME on a filesystem the hosts do not see (the memory filesystem).
+    if Path("/dev/shm").is_dir() and filesystem("/dev/shm") not in shared.split():
+        home = Path(tempfile.mkdtemp(dir="/dev/shm"))
+        try:
+            error = dry_run(tmp_path, env={**tools, "FINN_SITE": str(site), "FINN_HOME": str(home)})
+            assert f"FINN_HOME={home} is on {filesystem(home)}" in error
+        finally:
+            shutil.rmtree(home)
 
 
 @pytest.mark.parametrize(

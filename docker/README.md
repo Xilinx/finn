@@ -113,7 +113,11 @@ remote = nfs nfs4            # the wrapped tools run on hosts that see only thes
 
 The site's network replaces FINN's, and FINN's mounts give way to the site's on the
 same target; `docker/run`'s own `--hostname`, `-v` and `-e` come after the site's.
-Because `{site}` is resolved when the container starts, a build keeps one kit for
+With `[tools] remote`, `docker/run` stops before starting unless the checkout,
+`FINN_HOME` and the build directory are on one of those filesystem types (`stat -f`,
+as the kit's wrapper checks), since generated scripts name them, and refuses the
+release image, whose own RTL and HLS sources those hosts cannot see. Because `{site}` is resolved when
+the container starts, a build keeps one kit for
 its life even if a `current` link moves under it. A mount source that does not
 exist, an unknown key, or a `BASH_ENV` (which would replace the container's own)
 stops `docker/run` before anything starts. `docker/run --explain-site` summarizes
