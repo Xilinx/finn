@@ -275,7 +275,7 @@ def release_image(image):
         text=True,
     )
     try:
-        return found.returncode == 0 and "FINN_RELEASE=1" in json.loads(found.stdout)
+        return found.returncode == 0 and "FINN_RELEASE=1" in (json.loads(found.stdout) or [])
     except ValueError:
         return False
 

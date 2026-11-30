@@ -162,7 +162,7 @@ def site_arguments(path, environ, tools):
     path = Path(path).resolve()
     site = read_site(path)
     directory = str(path.parent)
-    arguments = []
+    arguments, targets = [], set()
     network = site.get("container", "network", fallback="")
     if network:
         arguments += ["--network", network]
@@ -173,6 +173,9 @@ def site_arguments(path, environ, tools):
             raise ContainerError(f"{SITE}={path}: not SOURCE[:TARGET][:ro|rw]: {line}")
         if not os.path.exists(parts[0]):
             raise ContainerError(f"{SITE}={path}: the mount source {parts[0]} does not exist")
+        if parts[-1] in targets:
+            raise ContainerError(f"{SITE}={path}: two mounts on {parts[-1]}")
+        targets.add(parts[-1])
         arguments += ["--volume", ":".join([parts[0], parts[-1]] + ([mode] if mode else []))]
     env = dict(site["env"]) if site.has_section("env") else {}
     for name in site.get("container", "pass", fallback="").split():
@@ -356,8 +359,13 @@ def docker_run(service, tokens, volumes, variables, command, terminal, requested
     own = {k: v for k, v in service.items() if k != "hostname"}
     if network:
         own.pop("network_mode", None)
-    own["volumes"] = [v for v in service["volumes"] if v["target"] not in targets]
-    targets |= {v["target"] for v in own["volumes"]}
+    # The definition's own may repeat one (FINN_HOME inside the build directory's path,
+    # or the same directory twice): the first stays.
+    own["volumes"] = []
+    for volume in service["volumes"]:
+        if volume["target"] not in targets:
+            targets.add(volume["target"])
+            own["volumes"].append(volume)
     kept = []
     for volume in volumes:
         parts = volume.split(":")

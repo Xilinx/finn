@@ -445,6 +445,9 @@ def test_a_site_whose_tools_run_elsewhere_needs_shared_storage(tmp_path):
     env["PATH"] = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
     assert "inside the release image" in dry_run(tmp_path, env=env)
     assert dry_run(tmp_path, env={**env, "FINN_IMAGE": "site/finn:dev"})[1]
+    # An image without an environment has no release marker.
+    (bin_dir / "docker").write_text("#!/bin/sh\necho null\n")
+    assert dry_run(tmp_path, env=env)[1]
     # FINN_HOME on a filesystem the hosts do not see (the memory filesystem).
     if Path("/dev/shm").is_dir() and filesystem("/dev/shm") not in shared.split():
         home = Path(tempfile.mkdtemp(dir="/dev/shm"))
@@ -463,6 +466,7 @@ def test_a_site_whose_tools_run_elsewhere_needs_shared_storage(tmp_path):
         (("LSF_XSITE = xir", "BASH_ENV = /opt/finn-lsf/enable.sh"), "[env] sets BASH_ENV"),
         (("    GROUP\n", "    /nonexistent/dir\n"), "the mount source /nonexistent/dir"),
         (("    GROUP\n", "    relative/dir\n"), "not SOURCE[:TARGET][:ro|rw]: relative/dir"),
+        (("    GROUP\n", "    GROUP\n    /tmp:/opt/finn-lsf\n"), "two mounts on /opt/finn-lsf"),
         (
             ("LSF_XSITE = xir", "FINN_BUILD_DIR = /elsewhere"),
             "[env] sets FINN_BUILD_DIR: set it on",
@@ -501,6 +505,9 @@ def test_each_target_is_mounted_once(tmp_path):
     mounted = [v.split(":")[1] for v in volumes(argv)]
     assert len(mounted) == len(set(mounted))
     assert f"{licences}:{licences}:ro" in volumes(argv) and f"{work}:{work}" in volumes(argv)
+    # FINN_HOME and the build directory the same: mounted once.
+    _, argv = dry_run(tmp_path, env={"FINN_HOME": str(work), "FINN_BUILD_DIR": str(work)})
+    assert volumes(argv).count(f"{work}:{work}") == 1
     # A requested mount on a target the site mounts stops docker/run.
     error = dry_run(tmp_path, "--no-tools", "-v", f"{work}:{group}", env=env)
     assert f"--volume {work}:{group}: {group} is already mounted" in error
