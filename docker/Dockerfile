@@ -33,8 +33,9 @@
 # -> release (FINN installed from its wheel, no source tree).
 
 # Must match the Ubuntu release the runtime manifests were built for; each
-# manifest may declare EXPECT_OS, which docker/install-runtimes.sh checks.
-ARG UBUNTU_TAG=noble-20240605
+# manifest may declare EXPECT_OS, which docker/install-runtimes.sh checks. The
+# digest pins the tag's bytes: a republished tag cannot change the image.
+ARG UBUNTU_TAG=noble-20240605@sha256:2e863c44b718727c860746568e1d54afd13b2fa71b160f5cd9058fc436217b30
 
 
 # --- base --------------------------------------------------------------------
@@ -51,7 +52,6 @@ RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 # XSI extension build; python3-venv lets users and tests create further venvs;
 # tcsh is required by LSF esub scripts (/bin/csh shebang).
 RUN apt-get update && \
-    apt-get upgrade -y && \
     apt-get install -y \
     build-essential \
     ca-certificates \
