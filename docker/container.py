@@ -11,6 +11,7 @@ wherever Compose is installed, so that a change to either shows as a failure.
 """
 import configparser
 import os
+import posixpath
 import shlex
 from pathlib import Path
 
@@ -104,6 +105,13 @@ RESERVED = {
 }
 
 
+def _target(path):
+    """A mount target as Docker compares them (Go's path.Clean): /data/, //data and
+    /x/../data are /data. (posixpath.normpath keeps exactly two leading slashes.)"""
+    cleaned = posixpath.normpath(path)
+    return "/" + cleaned.lstrip("/") if cleaned.startswith("/") else cleaned
+
+
 def _lines(value):
     return [line.strip() for line in value.splitlines() if line.strip()]
 
@@ -173,9 +181,9 @@ def site_arguments(path, environ, tools):
             raise ContainerError(f"{SITE}={path}: not SOURCE[:TARGET][:ro|rw]: {line}")
         if not os.path.exists(parts[0]):
             raise ContainerError(f"{SITE}={path}: the mount source {parts[0]} does not exist")
-        if parts[-1] in targets:
-            raise ContainerError(f"{SITE}={path}: two mounts on {parts[-1]}")
-        targets.add(parts[-1])
+        if _target(parts[-1]) in targets:
+            raise ContainerError(f"{SITE}={path}: two mounts on {_target(parts[-1])}")
+        targets.add(_target(parts[-1]))
         arguments += ["--volume", ":".join([parts[0], parts[-1]] + ([mode] if mode else []))]
     env = dict(site["env"]) if site.has_section("env") else {}
     for name in site.get("container", "pass", fallback="").split():
@@ -342,7 +350,7 @@ def claimed(tokens):
         elif name in ("-v", "--volume") and (attached or i + 1 < len(tokens)):
             parts = (value if attached else tokens[i + 1]).split(":")
             if len(parts) > 1:
-                targets.add(parts[1])
+                targets.add(_target(parts[1]))
     return network, targets
 
 
@@ -363,13 +371,13 @@ def docker_run(service, tokens, volumes, variables, command, terminal, requested
     # or the same directory twice): the first stays.
     own["volumes"] = []
     for volume in service["volumes"]:
-        if volume["target"] not in targets:
-            targets.add(volume["target"])
+        if _target(volume["target"]) not in targets:
+            targets.add(_target(volume["target"]))
             own["volumes"].append(volume)
     kept = []
     for volume in volumes:
         parts = volume.split(":")
-        target = parts[1] if len(parts) > 1 else parts[0]
+        target = _target(parts[1] if len(parts) > 1 else parts[0])
         if target in targets:
             if volume in requested and volume not in kept:
                 raise ContainerError(f"--volume {volume}: {target} is already mounted")

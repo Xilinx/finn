@@ -468,6 +468,10 @@ def test_a_site_whose_tools_run_elsewhere_needs_shared_storage(tmp_path):
         (("    GROUP\n", "    relative/dir\n"), "not SOURCE[:TARGET][:ro|rw]: relative/dir"),
         (("    GROUP\n", "    GROUP\n    /tmp:/opt/finn-lsf\n"), "two mounts on /opt/finn-lsf"),
         (
+            ("    GROUP\n", "    GROUP\n    /tmp:/x/../opt/finn-lsf/\n"),
+            "two mounts on /opt/finn-lsf",
+        ),
+        (
             ("LSF_XSITE = xir", "FINN_BUILD_DIR = /elsewhere"),
             "[env] sets FINN_BUILD_DIR: set it on",
         ),
@@ -511,6 +515,9 @@ def test_each_target_is_mounted_once(tmp_path):
     # A requested mount on a target the site mounts stops docker/run.
     error = dry_run(tmp_path, "--no-tools", "-v", f"{work}:{group}", env=env)
     assert f"--volume {work}:{group}: {group} is already mounted" in error
+    for alias in (f"{group}/", f"/{group}", f"{group}/../{group.name}"):
+        error = dry_run(tmp_path, "--no-tools", "-v", f"{work}:{alias}", env=env)
+        assert f"--volume {work}:{alias}: {group} is already mounted" in error
 
 
 def test_a_site_file_is_read_once_through_its_link(tmp_path):
