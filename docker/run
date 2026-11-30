@@ -30,6 +30,7 @@ still appended as given when FINN_SITE is unset, and is deprecated.
 import argparse
 import container
 import importlib.util
+import json
 import os
 import shlex
 import shutil
@@ -162,6 +163,10 @@ def main(argv=None):
     # ensure build dir exists locally
     for directory in (env["FINN_HOME"], env["FINN_BUILD_DIR"]):
         os.makedirs(directory, exist_ok=True)
+    for variable in args.env:
+        name = variable.partition("=")[0]
+        if name in ("FINN_ROOT", "FINN_HOME", "FINN_BUILD_DIR"):
+            fail(f"--env {name}: set it in the shell instead; docker/run mounts it from there")
     volumes = list(args.volume)
     if not Path(os.getcwd()).resolve().is_relative_to(REPO):
         volumes.append(f"{os.getcwd()}:{os.getcwd()}")
@@ -184,7 +189,7 @@ def main(argv=None):
     try:
         site, remote = site_arguments(tools)
         if remote:
-            if args.release:
+            if args.release or release_image(image):
                 fail(
                     f"the site's tools run on other hosts ({container.SITE}), which cannot see "
                     "FINN's own RTL and HLS sources inside the release image; use the "
@@ -257,6 +262,22 @@ def check_shared(env, types):
                 f"{name}={env[name]} is on {kind}, but the site's tools run on hosts that see "
                 f"only {', '.join(types)} ({container.SITE}); set {name} to a directory there"
             )
+
+
+def release_image(image):
+    """Whether the image has FINN installed from its wheel (the release stage's
+    FINN_RELEASE), whatever its name; False when Docker cannot say."""
+    if not shutil.which("docker"):
+        return False
+    found = subprocess.run(
+        ["docker", "image", "inspect", "--format", "{{json .Config.Env}}", image],
+        capture_output=True,
+        text=True,
+    )
+    try:
+        return found.returncode == 0 and "FINN_RELEASE=1" in json.loads(found.stdout)
+    except ValueError:
+        return False
 
 
 def warn(message):

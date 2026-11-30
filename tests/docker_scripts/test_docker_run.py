@@ -430,9 +430,21 @@ def test_a_site_whose_tools_run_elsewhere_needs_shared_storage(tmp_path):
     shared = f"nfs {filesystem(tmp_path)} {filesystem(REPO)}"
     site, *_ = kit(tmp_path / "shared", KIT_SITE.replace("nfs nfs4", shared))
     assert dry_run(tmp_path, env={**tools, "FINN_SITE": str(site)})[1]
-    # The release image's own FINN is inside it, where those hosts cannot look.
+    # The release image's own FINN is inside it, where those hosts cannot look: named
+    # by --release, or any image whose environment says so.
     error = dry_run(tmp_path, "--release", env={**tools, "FINN_SITE": str(site)})
     assert "cannot see FINN's own RTL and HLS sources inside the release image" in error
+    bin_dir = tmp_path / "fake-docker"
+    bin_dir.mkdir()
+    (bin_dir / "docker").write_text(
+        '#!/bin/sh\n[ "$1 $2" = "image inspect" ] && [ "$5" = site/finn:abc ] '
+        '&& echo \'["PATH=/usr/bin","FINN_RELEASE=1"]\' && exit 0\nexit 1\n'
+    )
+    (bin_dir / "docker").chmod(0o755)
+    env = {**tools, "FINN_SITE": str(site), "FINN_IMAGE": "site/finn:abc"}
+    env["PATH"] = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+    assert "inside the release image" in dry_run(tmp_path, env=env)
+    assert dry_run(tmp_path, env={**env, "FINN_IMAGE": "site/finn:dev"})[1]
     # FINN_HOME on a filesystem the hosts do not see (the memory filesystem).
     if Path("/dev/shm").is_dir() and filesystem("/dev/shm") not in shared.split():
         home = Path(tempfile.mkdtemp(dir="/dev/shm"))
@@ -502,6 +514,12 @@ def test_a_site_file_is_read_once_through_its_link(tmp_path):
     (other / "finn-site.conf").write_text("[env]\nLSF_XSITE = other\n")
     _, argv = dry_run(tmp_path, "--no-tools", env={"FINN_SITE": str(site)})
     assert f"{version}:/opt/finn-lsf:ro" in volumes(argv) and "LSF_XSITE=xir" in argv
+
+
+def test_the_paths_docker_run_mounts_come_from_the_shell(tmp_path):
+    for name in ("FINN_ROOT", "FINN_HOME", "FINN_BUILD_DIR"):
+        error = dry_run(tmp_path, "--env", f"{name}=/dev/shm/elsewhere")
+        assert f"--env {name}: set it in the shell instead" in error
 
 
 def test_explain_site_runs_nothing_and_shows_no_values(tmp_path):
