@@ -234,6 +234,7 @@ if [ -n "$FINN_DOCKER_SHARED_IMAGE_DIR" ] && \
   SHARED_LOADED="0"
   SHARED_IMG="$SHARED_DIR/finn-docker-image.tar.gz"
   SHARED_TAG_FILE="$SHARED_DIR/finn-docker-tag.txt"
+  SHARED_ID_FILE="$SHARED_DIR/finn-docker-id.txt"
   if [ -f "$SHARED_IMG" ] && [ -f "$SHARED_TAG_FILE" ]; then
     gecho "Loading Docker image from shared storage ($SHARED_DIR)..."
     SHARED_TAG=$(cat "$SHARED_TAG_FILE")
@@ -241,9 +242,18 @@ if [ -n "$FINN_DOCKER_SHARED_IMAGE_DIR" ] && \
       recho "Shared Docker tag $SHARED_TAG does not match requested tag $FINN_DOCKER_TAG"
       exit 1
     fi
-    # local /tmp lock to serialise concurrent loads on the same host
-    if flock /tmp/finn-docker-load.lock \
-         bash -c 'set -o pipefail; gunzip -c "$1" | docker load' _ "$SHARED_IMG"; then
+    # local /tmp lock to serialise concurrent loads on the same host; under
+    # it, skip the load where the tag already names the published image (the
+    # host that built it, or an earlier shard of the same build): every load
+    # unpacks the whole image again
+    if flock /tmp/finn-docker-load.lock bash -c '
+         id=$(docker image inspect -f "{{.Id}}" "$2" 2>/dev/null)
+         if [ -n "$id" ] && [ -f "$3" ] && [ "$id" = "$(cat "$3")" ]; then
+           echo "Docker image $2 already loaded ($id), skipping the load"
+           exit 0
+         fi
+         set -o pipefail
+         gunzip -c "$1" | docker load' _ "$SHARED_IMG" "$SHARED_TAG" "$SHARED_ID_FILE"; then
       SHARED_LOADED="1"
       if [ "$SHARED_TAG" != "$FINN_DOCKER_TAG" ]; then
         gecho "Tagging $SHARED_TAG as $FINN_DOCKER_TAG"
