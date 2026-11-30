@@ -63,4 +63,4 @@ be there, so the SLASH and slashkit `.deb` files are by-products they already
 hold. FINN has no V80 to test a build against.
 
 **The Xilinx toolchain.** Vivado and Vitis are host facts. `docker/run` mounts
-the install root of `XILINX_VIVADO` read-only (`compose.tools.yaml`).
+the install root of `XILINX_VIVADO` read-only.

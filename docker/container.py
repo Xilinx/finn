@@ -3,11 +3,6 @@
 """FINN's container, as docker/run starts it with plain `docker run`, and a site's
 settings for it: a site file named by FINN_SITE (site_arguments), or, deprecated,
 FINN_DOCKER_EXTRA, run-docker.sh's extra `docker run` arguments, passed as given.
-
-definition() is also compose.yaml's service (with compose.tools.yaml's additions
-when the AMD tools come in), for tools that start FINN's container with Compose:
-tests/docker_scripts/test_definition.py compares it with `docker compose config`
-wherever Compose is installed, so that a change to either shows as a failure.
 """
 import configparser
 import os
@@ -18,8 +13,8 @@ from pathlib import Path
 VARIABLE = "FINN_DOCKER_EXTRA"
 SITE = "FINN_SITE"
 
-# Host variables the container takes when they are set: AMD's when the tools come in
-# (compose.tools.yaml's environment), and FINN's test inputs always (compose.yaml's).
+# Host variables the container takes when they are set: AMD's when the tools come in,
+# and FINN's test inputs always.
 # Those in PATHS are also mounted, read-only at their own paths (path_volumes).
 TOOL_VARIABLES = (
     "XILINX_VIVADO",
@@ -215,7 +210,7 @@ def path_volumes(env, names):
 
 
 # --------------------------------------------------------------------------
-# compose.yaml and compose.tools.yaml, as `docker compose config` renders them.
+# The container's definition, as a service (Compose's keys).
 # --------------------------------------------------------------------------
 
 
@@ -232,7 +227,7 @@ def _bind(path, read_only=False):
 
 
 def definition(env, service="finn", tools=False):
-    """The service, from docker/run's variables, as Compose would render it."""
+    """The service, from docker/run's variables."""
     root = _value(env, "FINN_ROOT", env.get("PWD", ""))
     home = _value(env, "FINN_HOME", f"{env.get('HOME', '')}/.finn")
     build = _value(env, "FINN_BUILD_DIR", f"/tmp/finn_build_{_value(env, 'FINN_UID', '1000')}")
@@ -254,7 +249,6 @@ def definition(env, service="finn", tools=False):
         "volumes": [_bind(root), _bind(home), _bind(build)],
         "working_dir": _value(env, "FINN_WORKDIR", root),
     }
-    # Compose drops an empty hostname.
     if env.get("FINN_HOSTNAME"):
         rendered["hostname"] = env["FINN_HOSTNAME"]
     if tools:

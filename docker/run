@@ -8,8 +8,7 @@
                [-e VAR[=VALUE]] [-- COMMAND...]
     docker/run --explain-site
 
-The container is docker/container.py's definition, started with plain `docker run`
-(compose.yaml holds the same definition for tools that start it with Compose): this
+The container is docker/container.py's definition, started with plain `docker run`: this
 checkout and the working directory, FINN_HOME and the build directory are mounted
 at their host paths, and the container runs as the caller. AMD tools follow the
 shell, as natively: with XILINX_VIVADO set (a sourced settings64.sh, a site module,

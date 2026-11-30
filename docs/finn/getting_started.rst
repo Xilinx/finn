@@ -409,8 +409,7 @@ compute farm). Runs that need no tools work without them.
 * ``finn resources golden`` builds the optional VCK190 golden reference into ``FINN_HOME``.
 
 ``docker/run`` starts the container with plain ``docker run``, so Docker Compose is
-not needed; ``compose.yaml`` and ``compose.tools.yaml`` hold the same definition for
-Dev Containers. ``docker/run --dry-run`` prints what it would run.
+not needed. ``docker/run --dry-run`` prints what it would run.
 See ``docker/README.md`` for images and runtime packages.
 
 Moving from run-docker.sh

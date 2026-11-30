@@ -1,14 +1,9 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 """docker/container.py: FINN's container as docker/run starts it with `docker run`,
-from a definition that must stay compose.yaml's, with FINN_DOCKER_EXTRA appended as
-given."""
+with FINN_DOCKER_EXTRA appended as given."""
 import pytest
 
-import json
-import os
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -21,44 +16,7 @@ pytestmark = pytest.mark.util
 SECRET = "2100@licence.example.com"
 
 
-# --------------------------------------------------------------------------
-# The definition is compose.yaml's: compared with `docker compose config`.
-# --------------------------------------------------------------------------
-
-
-@pytest.fixture
-def compose():
-    """Skips without Docker Compose, except in GitHub's workflows, which have it: there
-    this comparison must run."""
-    if shutil.which("docker") and not (
-        subprocess.run(["docker", "compose", "version"], capture_output=True).returncode
-    ):
-        return
-    if os.environ.get("GITHUB_ACTIONS"):
-        pytest.fail("docker compose is missing, so compose.yaml cannot be compared")
-    pytest.skip("needs docker compose")
-
-
-def rendered(env, service, tools):
-    files = ["compose.yaml"] + (["compose.tools.yaml"] if tools else [])
-    result = subprocess.run(
-        ["docker", "compose", "--project-directory", str(REPO), "--profile", "notebook"]
-        + ["config", "--format", "json"],
-        env={**env, "COMPOSE_FILE": os.pathsep.join(files)},
-        cwd=REPO,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    definition = json.loads(result.stdout)["services"][service]
-    # Compose releases differ in whether they spell out the default bind option.
-    for volume in definition.get("volumes", []):
-        if set(volume.get("bind") or {}) <= {"create_host_path"}:
-            volume["bind"] = {}
-    return definition
-
-
-# docker/run's variables (see its main()), and none at all: compose.yaml's defaults.
+# docker/run's variables (see its main()).
 DOCKER_RUN = {
     "FINN_IMAGE": "finn:ci-0123-xrt",
     "FINN_UID": "1234",
@@ -78,23 +36,18 @@ TOOLS = {
 }
 
 
-@pytest.mark.parametrize("service", ["finn", "notebook"])
-@pytest.mark.parametrize(
-    "variables, tools",
-    [
-        ({}, False),
-        ({"USER": "jenkins", "FINN_HOSTNAME": "agent7"}, False),
-        (DOCKER_RUN, False),
-        ({**DOCKER_RUN, **TOOLS, "FINN_HOSTNAME": "agent7"}, True),
-        ({**DOCKER_RUN, **TOOLS, "XILINX_VIVADO": "/tools/2025.2/Vivado"}, True),
-        ({**DOCKER_RUN, "JUPYTER_PORT": "9999", "NETRON_PORT": "9998"}, False),
-    ],
-)
-def test_the_definition_is_what_compose_renders(compose, tmp_path, service, variables, tools):
-    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "PWD": str(REPO), **variables}
-    # Everything: user, mounts, environment, working directory, init and entrypoint,
-    # network, host name, ports and command.
-    assert container.definition(env, service, tools) == rendered(env, service, tools)
+def test_the_definition_without_variables_falls_back_to_its_defaults(tmp_path):
+    env = {"HOME": str(tmp_path), "PWD": "/work/finn"}
+    service = container.definition(env)
+    assert service["image"] == "finn:dev" and service["user"] == "1000:1000"
+    assert service["working_dir"] == "/work/finn" and "hostname" not in service
+    assert service["environment"]["FINN_HOME"] == f"{tmp_path}/.finn"
+    assert service["environment"]["FINN_BUILD_DIR"] == "/tmp/finn_build_1000"
+    assert [v["source"] for v in service["volumes"]] == [
+        "/work/finn",
+        f"{tmp_path}/.finn",
+        "/tmp/finn_build_1000",
+    ]
 
 
 def test_the_tools_need_their_install_root():
@@ -142,7 +95,7 @@ def test_docker_run_orders_own_definition_then_extra_then_docker_runs_arguments(
     assert "--tty" not in argv
     at = position(argv, extra)
     own, after = argv[:at], argv[at + len(extra) :]
-    # Unset variables stay unset; an empty one is passed empty, as Compose passes it.
+    # Unset variables stay unset; an empty one is passed empty.
     assert own[6:] == [
         "--env", "USER=jenkins",
         "--env", "FINN_ROOT=/work/finn",
