@@ -111,6 +111,20 @@ localparam int unsigned  NUM_PHASES = 1 + (A > 0) + (B > 0);
 logic [$clog2(NUM_PHASES)-1:0]  Phase;
 ```
 
+## Beware of int'() of Narrow Signed Operands in Unsigned Expressions
+
+A cast `int'(j)` of a narrow signed operand must sign-extend it (IEEE 1800-2017 §6.24.1). Vivado synthesis (up to 2026.2) zero-extends it instead when the surrounding expression is unsigned, e.g. through an unsigned literal or an `int unsigned` parameter, while simulation is correct and no warning is issued. A computed index such as `tap[(S-2-int'(j))*G + g]` with `int unsigned` generics thus reads the wrong element for every negative `j`. Use `32'(j)`, `int'(signed'(j))` or an all-signed expression, or select with constant indices:
+
+```systemverilog
+// WRONG in synthesis: j = -1 becomes 3 under the unsigned S and G
+ODat <= tap[(S-2-int'(j))*G + g];
+
+// OK: constant indices
+for(int unsigned  k = 0; k < S; k++) begin
+	if(j == int'(S)-2-int'(k))  ODat <= tap[k*G + g];
+end
+```
+
 ## Operator Ordering: MUX before ADD
 
 When a conditional selects between advancing a value or keeping it, prefer MUX-then-ADD over ADD-then-MUX. That is, mux the addend and feed a single adder rather than computing both sums and muxing the results. An input MUX can typically be merged into the same LUT level that implements the addition. A terminal MUX always costs an extra LUT level.
