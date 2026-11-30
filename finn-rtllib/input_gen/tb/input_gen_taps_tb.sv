@@ -46,6 +46,7 @@ module input_gen_taps_tb #(
 
 	// bank mapping and capacity of input_gen
 	int unsigned  NB = 1, K = 1, SKEW = 0, Q = 1,
+	int unsigned  G = 0, PHASE = 2, ROW_OR = 0, ADDR_REG = 0,
 	int unsigned  CAP = 0
 );
 
@@ -148,7 +149,7 @@ module input_gen_taps_tb #(
 			.DATA_WIDTH(ATOM_BITS), .I(I), .FM_SIZE(FM_SIZE),
 			.D(D), .DIMS(DIMS), .COEFS(COEFS),
 			.P(P), .PDIMS(PDIMS), .PCOEFS(PCOEFS), .B(B),
-			.NB(NB), .K(K), .SKEW(SKEW), .Q(Q), .CAP(CAP)
+			.NB(NB), .K(K), .SKEW(SKEW), .Q(Q), .G(G), .PHASE(PHASE), .ROW_OR(ROW_OR), .ADDR_REG(ADDR_REG), .CAP(CAP)
 		) dut (
 			.clk, .rst,
 			.idat, .ivld, .irdy,

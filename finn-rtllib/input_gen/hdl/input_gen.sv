@@ -21,20 +21,25 @@
  *
  *  With B = I = 1, the buffer is one memory sized for stall-free streaming at
  *  elaboration. Otherwise, it is NB banks of one atom, atom a living in
- *    bank (floor(a/K) + SKEW*floor(a/(K*NB*Q))) mod NB,
+ *    bank (floor(a/K) + SKEW*(floor(a/(K*NB*Q)) mod G)) mod NB,
  *    row  floor(a/(K*NB))*K + a mod K,
  *  a mapping the code generator proves conflict-free for the nest, together
  *  with the capacity CAP. The taps of a beat then lie in banks at constant
- *  offsets from the bank of tap 0, so that rotations route the tap addresses
- *  to the banks and the bank outputs back to the taps.
+ *  offsets from the bank of tap 0, so that a rotation routes the bank
+ *  outputs to the taps. The row a bank reads is the row of the read pointer
+ *  plus an offset tabulated per bank over a phase of the read pointer, the
+ *  digits selected by PHASE (bit 0: r, 1: ml, 2: qr, 3: hs); the code
+ *  generator proves that the phase determines these offsets for the nest.
+ *  For I = NB, an input beat fills one row, rotated by the skew digit, i.e.
+ *  by fewer than G banks.
  *
  *  Control: one set of nest counters, a read pointer Rp and a free pointer
  *  tracked as a capacity count. A beat issues once its last atom is
  *  written. Its taps pass a read pipeline that advances on a common step,
- *  so that it holds its contents while the consumer stalls: tap and bank
- *  addressing (banked only), memory read latch, memory output register
- *  (banked only), output register. Atoms are freed once the beat read
- *  them. Buffers deeper than READ_AHEAD_DEPTH become memory cascades whose
+ *  so that it holds its contents while the consumer stalls: registered bank
+ *  addresses (banked with ADDR_REG only), memory read latch, memory output
+ *  register (banked only), output register. Atoms are freed once the beat
+ *  read them. Buffers deeper than READ_AHEAD_DEPTH become memory cascades whose
  *  read pipeline must run freely, so reads are issued against credits into
  *  a small queue behind it.
  *
@@ -61,6 +66,10 @@ module input_gen #(
 	int unsigned  K  = 1,
 	bit  SKEW = 0,
 	int unsigned  Q  = 1,
+	int unsigned  G  = 0,	// skew modulus, 0: NB
+	int unsigned  PHASE = 2,	// digits indexing the per-bank row offsets
+	bit  ROW_OR = 0,	// row offsets never carry into the row of the read pointer
+	bit  ADDR_REG = 0,	// register the bank addresses ahead of the memory
 	int unsigned  CAP = 0,
 	parameter  RAM_STYLE = "auto",	// buffer implementation hint (Vivado RAM_STYLE)
 	int unsigned  READ_AHEAD_DEPTH = 262144	// deeper memories read ahead into a queue
@@ -286,6 +295,8 @@ module input_gen #(
 	localparam int unsigned  BB = NB > 1? $clog2(NB) : 1;
 	localparam int unsigned  KB = K  > 1? $clog2(K)  : 1;
 	localparam int unsigned  QB = Q  > 1? $clog2(Q)  : 1;
+	localparam int unsigned  GM = G == 0? NB : G;
+	localparam int unsigned  GB = GM > 1? $clog2(GM) : 1;
 	localparam bit  READ_AHEAD = BANK_DEPTH > READ_AHEAD_DEPTH;
 
 	typedef logic [AB-1:0]  row_t;
@@ -311,13 +322,14 @@ module input_gen #(
 
 	//=== Mixed-Radix Atom Addresses ========================================
 	// a = ((h*Q + qr)*NB + ml)*K + r: row h*Q + qr, row address
-	// alpha = row*K + r (mod BANK_DEPTH), bank (ml + SKEW*h) mod NB. A single
-	// memory (NB = K = Q = 1) degenerates to alpha = a mod BANK_DEPTH.
+	// alpha = row*K + r (mod BANK_DEPTH), bank (ml + SKEW*(h mod G)) mod NB.
+	// A single memory (NB = K = Q = 1) degenerates to alpha = a mod
+	// BANK_DEPTH.
 	typedef struct packed {
 		logic [KB-1:0]  r;
 		bank_t          ml;
 		logic [QB-1:0]  qr;
-		bank_t          hs;	// h mod NB
+		logic [GB-1:0]  hs;	// h mod G
 		row_t           alpha;
 	} dig_t;
 	typedef struct {
@@ -336,7 +348,7 @@ module input_gen #(
 		d.dml    = rem / K;
 		d.dr     = rem % K;
 		d.dq     = drow - dh*int'(Q);
-		d.dhs    = ((dh % int'(NB)) + NB) % NB;
+		d.dhs    = ((dh % int'(GM)) + GM) % GM;
 		d.dalpha = drow*int'(K) + d.dr;
 		return  d;
 	endfunction : decomp
@@ -349,11 +361,11 @@ module input_gen #(
 		automatic logic  c2 = (NB > 1) && (m1 >= NB);
 		automatic logic [QB:0]  q1 = a.qr + d.dq + c2;
 		automatic logic  c3 = q1 >= Q;	// for Q = 1, every row carry advances h
-		automatic logic [BB:0]  h1 = a.hs + d.dhs + c3;
+		automatic logic [GB:0]  h1 = a.hs + d.dhs + c3;
 		s.r     = (K  > 1)? r1 - (c1? K  : 0) : 0;
 		s.ml    = (NB > 1)? m1 - (c2? NB : 0) : 0;
 		s.qr    = (Q  > 1)? q1 - (c3? Q  : 0) : 0;
-		s.hs    = (NB > 1)? (h1 >= NB? h1 - NB : h1) : 0;
+		s.hs    = (GM > 1)? (h1 >= GM? h1 - GM : h1) : 0;
 		s.alpha = a.alpha + row_t'(d.dalpha) + (c2 == c1? row_t'(0) : c2? row_t'(K) : -row_t'(K));
 		return  s;
 	endfunction : dig_add
@@ -391,24 +403,66 @@ module input_gen #(
 	endfunction : INIT_DELTA
 	localparam delta_t  DELTA = INIT_DELTA();
 
-	// rotation of NB lanes by a run-time amount: log2(NB) stages of fixed
-	// rotations by powers of two (mod NB)
-	typedef row_t  rows_t[NB];
-	function automatic rows_t  rot_rows(rows_t  v, bank_t  amt);
-		automatic rows_t  x = v;
-		for(int unsigned  s = 0; s < BB; s++) begin
+	// Per-bank row offsets over the phase of the read pointer: the digits
+	// selected by PHASE, the others zero. Row a bank reads = Rd.alpha +
+	// ROW_OFS[bank][phase_of(Rd)] (checked in simulation).
+	localparam int unsigned  PB_R  = PHASE[0]? KB : 0;
+	localparam int unsigned  PB_ML = PHASE[1]? BB : 0;
+	localparam int unsigned  PB_QR = PHASE[2]? QB : 0;
+	localparam int unsigned  PB_HS = PHASE[3]? GB : 0;
+	localparam int unsigned  PB = PB_R + PB_ML + PB_QR + PB_HS;
+	localparam int unsigned  NPH = 1 << PB;
+	typedef logic [(PB > 0? PB : 1)-1:0]  phase_t;
+	function automatic phase_t  phase_of(dig_t  a);
+		automatic phase_t  p = 0;
+		automatic int unsigned  o = 0;
+		if(PHASE[0]) begin  p |= phase_t'(a.r)  << o;  o += KB;  end
+		if(PHASE[1]) begin  p |= phase_t'(a.ml) << o;  o += BB;  end
+		if(PHASE[2]) begin  p |= phase_t'(a.qr) << o;  o += QB;  end
+		if(PHASE[3]) begin  p |= phase_t'(a.hs) << o;  o += GB;  end
+		return  p;
+	endfunction : phase_of
+	function automatic dig_t  dig_of_phase(int unsigned  p);
+		automatic dig_t  z = '{ default: 0 };
+		if(PHASE[0]) begin  z.r  = p % (1 << KB);  p >>= KB;  end
+		if(PHASE[1]) begin  z.ml = p % (1 << BB);  p >>= BB;  end
+		if(PHASE[2]) begin  z.qr = p % (1 << QB);  p >>= QB;  end
+		if(PHASE[3]) begin  z.hs = p % (1 << GB);  p >>= GB;  end
+		return  z;
+	endfunction : dig_of_phase
+	typedef row_t  row_ofs_t[NB][NPH];
+	function automatic row_ofs_t  INIT_ROW_OFS();
+		automatic row_ofs_t  a = '{ default: 0 };
+		for(int unsigned  p = 0; p < NPH; p++) begin
+			automatic dig_t  z = dig_of_phase(p);
+			if(((K == 1) || (z.r < K)) && ((NB == 1) || (z.ml < NB)) && ((Q == 1) || (z.qr < Q)) && ((GM == 1) || (z.hs < GM))) begin
+				for(int unsigned  t = 0; t < B; t++) begin
+					automatic dig_t  d = dig_add(z, TAP_DEC[t]);
+					a[bank_of(d)][p] = d.alpha - z.alpha;
+				end
+			end
+		end
+		return  a;
+	endfunction : INIT_ROW_OFS
+	localparam row_ofs_t  ROW_OFS = INIT_ROW_OFS();
+
+	// rotations of NB lanes by a run-time amount: stages of fixed rotations
+	// by powers of two (mod NB), only those the amount can select
+	typedef logic [DATA_WIDTH-1:0]  atoms_t[NB];
+	function automatic atoms_t  rot_up(atoms_t  v, bank_t  amt, int unsigned  stages);	// lane b to b + amt
+		automatic atoms_t  x = v;
+		for(int unsigned  s = 0; s < stages; s++) begin
 			if(amt[s]) begin
-				automatic rows_t  y;
+				automatic atoms_t  y;
 				for(int unsigned  b = 0; b < NB; b++)  y[(b + (1 << s)) % NB] = x[b];
 				x = y;
 			end
 		end
 		return  x;
-	endfunction : rot_rows
-	typedef logic [DATA_WIDTH-1:0]  atoms_t[NB];
-	function automatic atoms_t  rot_atoms(atoms_t  v, bank_t  amt);	// by -amt
+	endfunction : rot_up
+	function automatic atoms_t  rot_down(atoms_t  v, bank_t  amt, int unsigned  stages);	// lane b + amt to b
 		automatic atoms_t  x = v;
-		for(int unsigned  s = 0; s < BB; s++) begin
+		for(int unsigned  s = 0; s < stages; s++) begin
 			if(amt[s]) begin
 				automatic atoms_t  y;
 				for(int unsigned  b = 0; b < NB; b++)  y[b] = x[(b + (1 << s)) % NB];
@@ -416,7 +470,7 @@ module input_gen #(
 			end
 		end
 		return  x;
-	endfunction : rot_atoms
+	endfunction : rot_down
 
 	//=== Nest Counters =====================================================
 	// done[i]: level i has exhausted its iterations (sign bit of its count).
@@ -558,109 +612,171 @@ module input_gen #(
 		assign	done_rd = Done1;
 	end : genSingle
 	else begin : genBanked
-		// Stage 1: row addresses of the taps and the bank of tap 0
+		// The memory read latch takes the issue: bank b reads row
+		// Rd.alpha + ROW_OFS[b][phase], the bank of tap 0 (OFS[0] = 0)
+		// selects the output rotation.
+		uwire phase_t  phase = phase_of(Rd);
+		uwire bank_t  base0 = bank_of(Rd);
+		row_t  raddr[NB];
+		uwire  rv;
+		uwire bank_t  rbase;
+		uwire flags_t  rlst, rdone;
+		if(1) begin : genAddr
+			row_t  addr[NB];
+			always_comb begin
+				for(int unsigned  b = 0; b < NB; b++)
+					addr[b] = ROW_OR? Rd.alpha | ROW_OFS[b][phase] : Rd.alpha + ROW_OFS[b][phase];
+			end
+			if(!ADDR_REG) begin : genDirect
+				assign	raddr = addr;
+				assign	rv    = advance;
+				assign	rbase = base0;
+				assign	rlst  = term[D-1:0];
+				assign	rdone = done[D-1:0];
+			end : genDirect
+			else begin : genReg
+				logic  V0 = 0;
+				row_t  Addr0[NB];
+				bank_t  Base0 = 'x;
+				flags_t  Lst0  = 'x;
+				flags_t  Done0 = 'x;
+				always_ff @(posedge clk) begin
+					if(rst) begin
+						V0 <= 0;
+						Addr0 <= '{ default: 'x };
+						Base0 <= 'x;
+						Lst0  <= 'x;
+						Done0 <= 'x;
+					end
+					else if(pstep) begin
+						V0 <= advance;
+						Addr0 <= addr;
+						Base0 <= base0;
+						Lst0  <= term[D-1:0];
+						Done0 <= done[D-1:0];
+					end
+				end
+				assign	raddr = Addr0;
+				assign	rv    = V0;
+				assign	rbase = Base0;
+				assign	rlst  = Lst0;
+				assign	rdone = Done0;
+			end : genReg
+		end : genAddr
+		// Stage 1: memory read latch
 		logic  V1 = 0;
-		row_t  Alpha1[B];
 		bank_t  Base1 = 'x;
 		flags_t  Lst1  = 'x;
 		flags_t  Done1 = 'x;
-		// Stage 2: row address per bank
+		// Stage 2: memory output register
 		logic  V2 = 0;
-		row_t  Addr2[NB];
 		bank_t  Base2 = 'x;
 		flags_t  Lst2  = 'x;
 		flags_t  Done2 = 'x;
-		// Stage 4: memory output register
-		logic  V3 = 0;
-		logic  V4 = 0;
-		bank_t  Base3 = 'x;
-		bank_t  Base4 = 'x;
-		flags_t  Lst3  = 'x;
-		flags_t  Done3 = 'x;
-		flags_t  Lst4  = 'x;
-		flags_t  Done4 = 'x;
 		always_ff @(posedge clk) begin
 			if(rst) begin
-				V1 <= 0;  V2 <= 0;  V3 <= 0;  V4 <= 0;
-				Alpha1 <= '{ default: 'x };
-				Addr2  <= '{ default: 'x };
-				Base1 <= 'x;  Base2 <= 'x;  Base3 <= 'x;  Base4 <= 'x;
-				Lst1  <= 'x;  Lst2  <= 'x;  Lst3  <= 'x;  Lst4  <= 'x;
-				Done1 <= 'x;  Done2 <= 'x;  Done3 <= 'x;  Done4 <= 'x;
+				V1 <= 0;  V2 <= 0;
+				Base1 <= 'x;  Base2 <= 'x;
+				Lst1  <= 'x;  Lst2  <= 'x;
+				Done1 <= 'x;  Done2 <= 'x;
 			end
 			else if(pstep) begin
-				automatic rows_t  per_tap = '{ default: 'x };
-				V1 <= advance;
-				for(int unsigned  t = 0; t < B; t++)  Alpha1[t] <= dig_add(Rd, TAP_DEC[t]).alpha;
-				Base1 <= bank_of(dig_add(Rd, TAP_DEC[0]));
-				Lst1  <= term[D-1:0];
-				Done1 <= done[D-1:0];
-
-				// tap t reads bank Base + DELTA[t]
+				V1 <= rv;
+				Base1 <= rbase;
+				Lst1  <= rlst;
+				Done1 <= rdone;
 				V2 <= V1;
-				for(int unsigned  t = 0; t < B; t++)  per_tap[DELTA[t]] = Alpha1[t];
-				Addr2 <= rot_rows(per_tap, Base1);
 				Base2 <= Base1;
 				Lst2  <= Lst1;
 				Done2 <= Done1;
-
-				V3 <= V2;  V4 <= V3;
-				Base3 <= Base2;  Base4 <= Base3;
-				Lst3  <= Lst2;   Lst4  <= Lst3;
-				Done3 <= Done2;  Done4 <= Done3;
 			end
 		end
 
 		// synthesis translate_off
 		always_ff @(posedge clk) begin
 			if(!rst && advance) begin
-				automatic bank_t  b0 = bank_of(dig_add(Rd, TAP_DEC[0]));
 				for(int unsigned  t = 0; t < B; t++) begin
-					assert(bank_of(dig_add(Rd, TAP_DEC[t])) == (b0 + DELTA[t]) % NB)
+					automatic dig_t  d = dig_add(Rd, TAP_DEC[t]);
+					automatic bank_t  b = bank_of(d);
+					assert(b == (base0 + DELTA[t]) % NB)
 					else $error("%m: tap %0d leaves the rotation pattern of the bank mapping.", t);
+					assert(d.alpha == row_t'(Rd.alpha + ROW_OFS[b][phase]))
+					else $error("%m: tap %0d: row %0d, the phase table gives %0d.", t, d.alpha, row_t'(Rd.alpha + ROW_OFS[b][phase]));
+					assert(!ROW_OR || ((Rd.alpha & ROW_OFS[b][phase]) == 0))
+					else $error("%m: tap %0d: row offset carries.", t);
 				end
 			end
 		end
 		// synthesis translate_on
 
 		// Banks: the I atoms of an input beat fill banks wrot, wrot+1, ...
-		// (mod NB) of one row (K = 1 and I | NB).
-		uwire bank_t  wrot = bank_of(Wd);
-		atoms_t  Rd4;
+		// (mod NB) of one row (K = 1 and I | NB). For I = NB, the bank digit
+		// of Wd stays zero, leaving the rotation by the skew digit (< G).
+		atoms_t  wdat;
+		uwire [NB-1:0]  we;
+		if(I == 1) begin : genWrBroadcast
+			uwire bank_t  wrot = bank_of(Wd);
+			for(genvar  b = 0; b < NB; b++) begin : genLane
+				assign	wdat[b] = idat[0];
+				assign	we[b] = wrot == b;
+			end : genLane
+		end : genWrBroadcast
+		else if(I == NB) begin : genWrRow
+			atoms_t  x;
+			for(genvar  e = 0; e < NB; e++)  assign  x[e] = idat[e];
+			assign	wdat = rot_up(x, SKEW? bank_t'(Wd.hs) : bank_t'(0), GB);
+			assign	we = '1;
+		end : genWrRow
+		else begin : genWrRot
+			uwire bank_t  wrot = bank_of(Wd);
+			atoms_t  x;
+			for(genvar  e = 0; e < NB; e++)  assign  x[e] = e < I? idat[e % I] : 'x;
+			assign	wdat = rot_up(x, wrot, BB);
+			for(genvar  b = 0; b < NB; b++) begin : genLane
+				uwire bank_t  e = b >= wrot? b - wrot : b + NB - wrot;	// input atom of this bank
+				assign	we[b] = e < I;
+			end : genLane
+		end : genWrRot
+
+		atoms_t  Rd2;
 		for(genvar  b = 0; b < NB; b++) begin : genBanks
 			(* RAM_STYLE = RAM_STYLE *)
 			logic [DATA_WIDTH-1:0]  Mem[BANK_DEPTH];
-			uwire bank_t  e = b >= wrot? b - wrot : b + NB - wrot;	// input atom of this bank
 			always_ff @(posedge clk) begin
-				if(istb && (e < I))  Mem[Wd.alpha] <= idat[e];
+				if(istb && we[b])  Mem[Wd.alpha] <= wdat[b];
 			end
 			// read latch and output register merged into the RAM: neither
 			// initializer nor reset
 			logic [DATA_WIDTH-1:0]  Lat;
 			always_ff @(posedge clk) begin
 				if(pstep) begin
-					Lat    <= Mem[Addr2[b]];
-					Rd4[b] <= Lat;
+					Lat    <= Mem[raddr[b]];
+					Rd2[b] <= Lat;
 				end
 			end
 		end : genBanks
 
-		// atoms are freed as the beat passes the read latch (stage 3)
-		ptr_t  FpDel[2] = '{ default: 0 };
-		always_ff @(posedge clk) begin
-			if(rst)         FpDel <= '{ default: 0 };
-			else if(pstep)  FpDel <= '{ fp_issue, FpDel[0] };
-		end
-		assign	fp_rel = pstep? FpDel[1] : ptr_t'(0);
+		// atoms are freed as the beat passes the read latch, i.e. with the issue
+		if(!ADDR_REG) begin : genFpIssue
+			assign	fp_rel = fp_issue;
+		end : genFpIssue
+		else begin : genFpDel
+			ptr_t  FpDel = 0;
+			always_ff @(posedge clk) begin
+				if(rst)         FpDel <= 0;
+				else if(pstep)  FpDel <= fp_issue;
+			end
+			assign	fp_rel = pstep? FpDel : ptr_t'(0);
+		end : genFpDel
 
 		// tap t takes bank Base + DELTA[t]
-		uwire atoms_t  rot = rot_atoms(Rd4, Base4);
+		uwire atoms_t  rot = rot_down(Rd2, Base2, BB);
 		for(genvar  t = 0; t < B; t++) begin : genTaps
 			assign	dat_rd[t] = rot[DELTA[t]];
 		end : genTaps
-		assign	vld_rd  = V4;
-		assign	lst_rd  = Lst4;
-		assign	done_rd = Done4;
+		assign	vld_rd  = V2;
+		assign	lst_rd  = Lst2;
+		assign	done_rd = Done2;
 	end : genBanked
 
 	//=== Output Stage ======================================================
