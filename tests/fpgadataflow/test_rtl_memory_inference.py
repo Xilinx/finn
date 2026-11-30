@@ -58,6 +58,14 @@ CASES = [
         1024 * 32,
     ),
     (
+        "delay",
+        "delay",
+        [rtllib("delay", "hdl", "delay.sv")],
+        {"DEPTH": 1024, "DATA_WIDTH": 32},
+        ["auto", "block", "distributed"],
+        1024 * 32,
+    ),
+    (
         "elasticmem",
         "elasticmem",
         [rtllib("inner_shuffle", "elasticmem.sv"), rtllib("fifo", "hdl", "fifo.sv")],
