@@ -404,12 +404,13 @@ release's ``settings64.sh``), ``XILINXD_LICENSE_FILE`` and ``LM_LICENSE_FILE``
 compute farm). Runs that need no tools work without them.
 
 * ``FINN_BUILD_DIR`` and ``FINN_HOME`` are read from your shell and mounted at their own paths.
-* ``-e NAME[=VALUE]`` passes further variables (``NUM_DEFAULT_WORKERS``, ``FINN_XELAB_MT``), ``-v SOURCE:TARGET`` further mounts; ``COMPOSE_FILE`` adds your own Compose files.
+* ``-e NAME[=VALUE]`` passes further variables (``NUM_DEFAULT_WORKERS``, ``FINN_XELAB_MT``), ``-v SOURCE:TARGET`` further mounts.
 * The checkout's ``ssh_keys`` directory, where it exists, is mounted read-only as the container's ``~/.ssh``.
 * ``finn resources golden`` builds the optional VCK190 golden reference into ``FINN_HOME``.
 
-The container is defined in ``compose.yaml`` and ``compose.tools.yaml``, which
-Dev Containers can use directly; ``docker/run --dry-run`` prints what it would run.
+``docker/run`` starts the container with plain ``docker run``, so Docker Compose is
+not needed; ``compose.yaml`` and ``compose.tools.yaml`` hold the same definition for
+Dev Containers. ``docker/run --dry-run`` prints what it would run.
 See ``docker/README.md`` for images and runtime packages.
 
 Moving from run-docker.sh

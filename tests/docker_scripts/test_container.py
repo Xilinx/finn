@@ -36,9 +36,7 @@ def test_routed_hls_tcl_uses_host_visible_library(tmp_path, monkeypatch):
     monkeypatch.setenv("FINN_BUILD_DIR", str(build))
     monkeypatch.setenv("FINN_TOOL_DIR_OVERRIDE", str(wrappers))
     monkeypatch.setenv("FINN_RESOURCES_OFFLINE", "1")
-    offline = tmp_path / "offline.yaml"
-    offline.write_text("services:\n  finn:\n    network_mode: none\n")
-    monkeypatch.setenv("COMPOSE_FILE", str(offline))
+    monkeypatch.setenv("FINN_DOCKER_EXTRA", "--network none")
     code = """
 import os, subprocess
 from pathlib import Path

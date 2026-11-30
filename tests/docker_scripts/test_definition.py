@@ -1,7 +1,8 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
-"""docker/plain_run.py: FINN's container as plain `docker run`, from a definition that
-must stay compose.yaml's, with FINN_DOCKER_EXTRA appended as given."""
+"""docker/container.py: FINN's container as docker/run starts it with `docker run`,
+from a definition that must stay compose.yaml's, with FINN_DOCKER_EXTRA appended as
+given."""
 import pytest
 
 import json
@@ -13,7 +14,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "docker"))
-import plain_run  # noqa: E402
+import container  # noqa: E402
 
 pytestmark = pytest.mark.util
 
@@ -93,12 +94,12 @@ def test_the_definition_is_what_compose_renders(compose, tmp_path, service, vari
     env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "PWD": str(REPO), **variables}
     # Everything: user, mounts, environment, working directory, init and entrypoint,
     # network, host name, ports and command.
-    assert plain_run.definition(env, service, tools) == rendered(env, service, tools)
+    assert container.definition(env, service, tools) == rendered(env, service, tools)
 
 
 def test_the_tools_need_their_install_root():
-    with pytest.raises(plain_run.PlainRunError, match="FINN_XILINX_ROOT"):
-        plain_run.definition({}, tools=True)
+    with pytest.raises(container.ContainerError, match="FINN_XILINX_ROOT"):
+        container.definition({}, tools=True)
 
 
 # --------------------------------------------------------------------------
@@ -107,7 +108,7 @@ def test_the_tools_need_their_install_root():
 
 
 def test_quoted_words_stay_whole():
-    assert plain_run.split("-e 'MSG=a b' -v \"/with space:/w s\" --network=host") == [
+    assert container.split("-e 'MSG=a b' -v \"/with space:/w s\" --network=host") == [
         "-e",
         "MSG=a b",
         "-v",
@@ -117,35 +118,24 @@ def test_quoted_words_stay_whole():
 
 
 def test_a_string_that_does_not_split_stops_without_showing_it():
-    with pytest.raises(plain_run.PlainRunError) as error:
-        plain_run.split(f"-e LIC='{SECRET}")
+    with pytest.raises(container.ContainerError) as error:
+        container.split(f"-e LIC='{SECRET}")
     assert "No closing quotation" in str(error.value) and SECRET not in str(error.value)
 
 
 @pytest.mark.parametrize(
-    "value, compose, expected",
+    "value, expected",
     [
-        (
-            "",
-            True,
-            "FINN_DOCKER_EXTRA: not set; docker/run starts the container with docker compose",
-        ),
-        (
-            " ",
-            False,
-            "FINN_DOCKER_EXTRA: not set; docker compose is absent, so docker/run starts the "
-            "container with plain `docker run`",
-        ),
+        ("", "FINN_DOCKER_EXTRA: not set"),
+        (" ", "FINN_DOCKER_EXTRA: not set"),
         (
             f"-v /lsf:/lsf -e LIC={SECRET} --network=host",
-            False,
-            "FINN_DOCKER_EXTRA: 5 arguments, appended as given to plain `docker run` "
-            "(docker compose absent)",
+            "FINN_DOCKER_EXTRA: 5 arguments, appended as given to `docker run`",
         ),
     ],
 )
-def test_the_explanation_says_how_the_container_starts_never_values(value, compose, expected):
-    assert plain_run.explain(value, compose) == expected
+def test_the_explanation_counts_never_shows_values(value, expected):
+    assert container.explain(value) == expected
 
 
 # --------------------------------------------------------------------------
@@ -160,9 +150,9 @@ def position(argv, part):
 
 
 def test_docker_run_orders_own_definition_then_extra_then_docker_runs_arguments():
-    service = plain_run.definition({**ENV, "FINN_HOSTNAME": "agent7"}, tools=True)
+    service = container.definition({**ENV, "FINN_HOSTNAME": "agent7"}, tools=True)
     extra = ["--hostname", "dsl", "--gpus", "all", "-e", "A=1"]
-    argv = plain_run.docker_run(service, extra, ["/w:/w"], ["B=2"], ["pytest", "-x"], False)
+    argv = container.docker_run(service, extra, ["/w:/w"], ["B=2"], ["pytest", "-x"], False)
     assert argv[:6] == ["docker", "run", "--rm", "--pull", "never", "--interactive"]
     assert "--tty" not in argv
     at = position(argv, extra)
@@ -198,20 +188,20 @@ def test_docker_run_orders_own_definition_then_extra_then_docker_runs_arguments(
 
 
 def test_docker_runs_own_network_and_mounts_yield_to_the_extras():
-    service = plain_run.definition(ENV, tools=True)
+    service = container.definition(ENV, tools=True)
     root = TOOLS["FINN_XILINX_ROOT"]
-    argv = plain_run.docker_run(service, [f"--volume={root}:{root}"], [], [], [], False)
+    argv = container.docker_run(service, [f"--volume={root}:{root}"], [], [], [], False)
     assert argv[argv.index("--network") + 1] == "bridge"  # the extra sets none
     assert f"{root}:{root}:ro" not in argv and "/work/finn:/work/finn" in argv
-    argv = plain_run.docker_run(service, ["-v", "/x:/work/finn", "--net=host"], [], [], [], False)
+    argv = container.docker_run(service, ["-v", "/x:/work/finn", "--net=host"], [], [], [], False)
     assert "/work/finn:/work/finn" not in argv and "--network" not in argv
-    argv = plain_run.docker_run(service, ["--network", "host"], [], [], [], False)
+    argv = container.docker_run(service, ["--network", "host"], [], [], [], False)
     assert "--network" not in argv[: argv.index("host") - 1]
 
 
 def test_docker_run_on_a_terminal_and_with_the_services_command():
-    notebook = plain_run.definition(ENV, "notebook")
-    argv = plain_run.docker_run(notebook, ["--gpus", "all"], [], [], [], terminal=True)
+    notebook = container.definition(ENV, "notebook")
+    argv = container.docker_run(notebook, ["--gpus", "all"], [], [], [], terminal=True)
     command = notebook["command"]
     assert "--tty" in argv and argv[-len(command) - 1 :] == ["finn:ci-0123-xrt"] + command
     assert command[:5] == ["env", "NETRON_ADDRESS=0.0.0.0", "NETRON_PORT=8081", "jupyter", "lab"]
@@ -230,6 +220,6 @@ def test_docker_run_on_a_terminal_and_with_the_services_command():
     ],
 )
 def test_a_key_without_a_flag_stops_the_launch(change, message):
-    service = {**plain_run.definition(ENV), **change}
-    with pytest.raises(plain_run.PlainRunError, match=message):
-        plain_run.docker_run(service, [], [], [], [], False)
+    service = {**container.definition(ENV), **change}
+    with pytest.raises(container.ContainerError, match=message):
+        container.docker_run(service, [], [], [], [], False)

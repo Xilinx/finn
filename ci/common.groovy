@@ -39,10 +39,8 @@ void runDockerCommand(String args) {
 }
 
 // Pure compute: docker/run's options for the agent's caches (FINN_CI_CACHES, which
-// withAgentNfsEnv sets), as options rather than a Compose file, so that they apply
-// on both of docker/run's paths (Compose, and plain `docker run`, which the job's
-// FINN_DOCKER_EXTRA or an agent without Compose selects). The container takes the
-// agent's host name: bsub's gethostbyname() on a generated one fails with "Error 0".
+// withAgentNfsEnv sets). The container takes the agent's host name: bsub's
+// gethostbyname() on a generated one fails with "Error 0".
 List<String> agentDockerRunOptions() {
   String caches = env.FINN_CI_CACHES
   if (!caches) { return [] }

@@ -219,10 +219,9 @@ void announceCiMode() {
   }
 }
 
-// How docker/run starts the container (docker compose, or plain `docker run` with
-// the job's FINN_DOCKER_EXTRA appended as given, or because the agent has no
-// Compose); it counts the extra arguments, never shows them, and stops the build
-// when the string does not split as shell words.
+// The job's FINN_DOCKER_EXTRA, which docker/run appends to `docker run` as given:
+// it counts the arguments, never shows them, and stops the build when the string
+// does not split as shell words.
 void announceDockerExtra() {
   sh './docker/run --explain-extra'
 }

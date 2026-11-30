@@ -66,8 +66,8 @@ files. All groups resolve together. Run ``uv sync --locked`` for development
 
 ``docker buildx bake`` builds the image (``docker/Dockerfile``: Ubuntu 24.04,
 Python 3.12 and the locked dependencies; runtimes such as XRT on request; a
-release image from FINN's wheel). The container is defined in ``compose.yaml``;
-``docker/run`` sets its variables from the host, mounts the checkout, installs
+release image from FINN's wheel). The container is defined in ``docker/container.py``
+(``compose.yaml`` holds the same for Compose); ``docker/run`` sets its variables from the host, mounts the checkout, installs
 FINN editable without dependencies, and runs the requested command. AMD tools
 follow the shell: with ``XILINX_VIVADO`` set, the install root is mounted and the
 container sources that release's ``settings64.sh``, as a native shell does;

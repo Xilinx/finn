@@ -1,10 +1,8 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
-"""docker/run: the variables and command it hands to `docker compose run`, or to plain
-`docker run` without Compose or with FINN_DOCKER_EXTRA."""
+"""docker/run: the variables it derives and the `docker run` command it starts."""
 import pytest
 
-import json
 import os
 import shlex
 import shutil
@@ -18,29 +16,14 @@ REPO = Path(__file__).resolve().parents[2]
 RUN = REPO / "docker" / "run"
 
 
-def fake_docker(tmp_path, compose):
-    """A directory with a `docker` whose `docker compose version` succeeds or not."""
-    directory = tmp_path / f"docker-compose-{'yes' if compose else 'no'}"
-    if not directory.is_dir():
-        directory.mkdir()
-        docker = directory / "docker"
-        docker.write_text(
-            f'#!/bin/sh\n[ "$1 $2" = "compose version" ] && exit {0 if compose else 1}\nexit 1\n'
-        )
-        docker.chmod(0o755)
-    return directory
-
-
-def dry_run(tmp_path, *args, env=None, cwd=None, run=RUN, compose=True, command="--dry-run"):
-    """docker/run --dry-run, on a host with Docker Compose or without: (variables,
-    argv), or the error text."""
+def dry_run(tmp_path, *args, env=None, cwd=None, run=RUN, command="--dry-run"):
+    """docker/run --dry-run: (variables, argv), or the error text."""
     env = {
         "PATH": os.environ["PATH"],
         "HOME": str(tmp_path / "home"),
         "FINN_BUILD_DIR": str(tmp_path / "build"),
         **(env or {}),
     }
-    env["PATH"] = f"{fake_docker(tmp_path, compose)}{os.pathsep}{env['PATH']}"
     result = subprocess.run(
         [sys.executable, run, command, *args],
         env=env,
@@ -66,39 +49,36 @@ def release(tmp_path, layout="new", name="2025.2"):
     return root, vivado
 
 
-def files(variables):
-    return [Path(f).name for f in variables["COMPOSE_FILE"].split(os.pathsep)]
-
-
 def volumes(argv):
     return [argv[i + 1] for i, token in enumerate(argv) if token == "--volume"]
 
 
 def test_without_tools_only_the_container_is_defined(tmp_path):
     variables, argv = dry_run(tmp_path, "--", "pytest", "-x")
-    assert files(variables) == ["compose.yaml"]
+    assert "FINN_XILINX_ROOT" not in variables
+    assert not [a for a in argv if a.startswith("XILINX_VIVADO")]
     assert variables["FINN_ROOT"] == str(REPO)
     assert variables["FINN_WORKDIR"] == str(REPO)
     assert variables["FINN_HOME"] == str(tmp_path / "home/.finn")
     assert variables["FINN_UID"] == str(os.getuid())
     assert variables["FINN_IMAGE"] == "finn:dev"
-    assert argv[:2] == ["docker", "compose"] and argv[argv.index("run") :][:4] == [
-        "run",
-        "--rm",
-        "--pull",
-        "never",
-    ]
-    assert argv[argv.index("--project-directory") + 1] == str(REPO)
-    assert argv[-3:] == ["finn", "pytest", "-x"]
+    assert argv[:6] == ["docker", "run", "--rm", "--pull", "never", "--interactive"]
+    assert argv[-3:] == ["finn:dev", "pytest", "-x"]
+    assert argv[argv.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
+    assert argv[argv.index("--workdir") + 1] == str(REPO)
+    assert argv[argv.index("--network") + 1] == "bridge"
+    assert f"{REPO}:{REPO}" in volumes(argv) and f"FINN_ROOT={REPO}" in argv
     assert (tmp_path / "home/.finn").is_dir() and (tmp_path / "build").is_dir()
 
 
 @pytest.mark.parametrize("layout", ["new", "old"])
 def test_a_sourced_release_mounts_its_install_root(tmp_path, layout):
     root, vivado = release(tmp_path, layout)
-    variables, _ = dry_run(tmp_path, env={"XILINX_VIVADO": str(vivado)})
-    assert files(variables) == ["compose.yaml", "compose.tools.yaml"]
+    variables, argv = dry_run(tmp_path, env={"XILINX_VIVADO": str(vivado)})
     assert variables["FINN_XILINX_ROOT"] == str(root)
+    assert f"{root}:{root}:ro" in volumes(argv) and f"XILINX_VIVADO={vivado}" in argv
+    # Unset AMD variables stay unset in the container.
+    assert not [a for a in argv if a.startswith("PLATFORM_REPO_PATHS")]
 
 
 def test_a_release_selected_through_a_symlink_is_mounted_at_both_paths(tmp_path):
@@ -112,8 +92,9 @@ def test_a_release_selected_through_a_symlink_is_mounted_at_both_paths(tmp_path)
 
 def test_no_tools_and_fpga(tmp_path):
     _, vivado = release(tmp_path)
-    variables, _ = dry_run(tmp_path, "--no-tools", env={"XILINX_VIVADO": str(vivado)})
-    assert files(variables) == ["compose.yaml"] and "FINN_XILINX_ROOT" not in variables
+    variables, argv = dry_run(tmp_path, "--no-tools", env={"XILINX_VIVADO": str(vivado)})
+    assert "FINN_XILINX_ROOT" not in variables
+    assert not [a for a in argv if a.startswith("XILINX_VIVADO")]
     error = dry_run(tmp_path, "--fpga")
     assert "--fpga needs the AMD tools" in error and "settings64.sh" in error
     assert "not allowed with" in dry_run(tmp_path, "--fpga", "--no-tools")
@@ -131,9 +112,9 @@ def test_licence_files_and_platforms_are_mounted_servers_are_not(tmp_path):
         "PLATFORM_REPO_PATHS": str(platforms),
     }
     _, argv = dry_run(tmp_path, env=env)
-    # a worktree checkout also mounts its git directories
-    mounted = [v for v in volumes(argv) if "/.git" not in v]
-    assert mounted == [f"{licence}:{licence}:ro", f"{platforms}:{platforms}:ro"]
+    mounted = volumes(argv)
+    assert f"{licence}:{licence}:ro" in mounted and f"{platforms}:{platforms}:ro" in mounted
+    assert not [v for v in mounted if "licence-server" in v]
 
 
 def test_a_workspace_outside_the_checkout_is_mounted(tmp_path):
@@ -144,55 +125,20 @@ def test_a_workspace_outside_the_checkout_is_mounted(tmp_path):
     assert f"{work}:{work}" in volumes(argv)
 
 
-def test_images_runtimes_and_extra_compose_files(tmp_path):
+def test_images_and_runtimes(tmp_path):
     variables, _ = dry_run(tmp_path, "--runtime", "xrt")
     assert variables["FINN_IMAGE"] == "finn:dev-xrt"
     variables, _ = dry_run(tmp_path, "--release")
     assert variables["FINN_IMAGE"] == "finn:release"
-    variables, _ = dry_run(tmp_path, env={"FINN_IMAGE": "site/finn:abc", "COMPOSE_FILE": "ci.yaml"})
-    assert variables["FINN_IMAGE"] == "site/finn:abc"
-    assert files(variables) == ["compose.yaml", "ci.yaml"]
+    variables, argv = dry_run(tmp_path, env={"FINN_IMAGE": "site/finn:abc"})
+    assert variables["FINN_IMAGE"] == "site/finn:abc" and argv[-1] == "site/finn:abc"
 
 
 def test_notebook_publishes_its_ports_and_takes_no_command(tmp_path):
     _, argv = dry_run(tmp_path, "--notebook")
-    assert "--service-ports" in argv and argv[-1] == "notebook"
+    assert argv[argv.index("--publish") + 1] == "8888:8888"
+    assert argv[argv.index("finn:dev") + 1 :][3:5] == ["jupyter", "lab"]
     assert "--notebook takes no command" in dry_run(tmp_path, "--notebook", "--", "bash")
-
-
-@pytest.mark.skipif(
-    not shutil.which("docker")
-    or subprocess.run(["docker", "compose", "version"], capture_output=True).returncode,
-    reason="needs docker compose",
-)
-def test_compose_renders_mirrored_paths_and_read_only_tools(tmp_path):
-    root, vivado = release(tmp_path)
-    variables, _ = dry_run(
-        tmp_path, env={"XILINX_VIVADO": str(vivado), "XILINXD_LICENSE_FILE": "2100@s"}
-    )
-    rendered = subprocess.run(
-        ["docker", "compose", "--project-directory", str(REPO), "config", "--format", "json"],
-        env={
-            **os.environ,
-            **variables,
-            "XILINX_VIVADO": str(vivado),
-            "XILINXD_LICENSE_FILE": "2100@s",
-        },
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    finn = json.loads(rendered.stdout)["services"]["finn"]
-    mounts = {(v["source"], v["target"], v.get("read_only", False)) for v in finn["volumes"]}
-    for path in (str(REPO), variables["FINN_HOME"], variables["FINN_BUILD_DIR"]):
-        assert (path, path, False) in mounts
-    assert (str(root), str(root), True) in mounts
-    assert finn["environment"]["XILINX_VIVADO"] == str(vivado)
-    assert finn["environment"]["XILINXD_LICENSE_FILE"] == "2100@s"
-    # Unset AMD variables stay unset in the container.
-    assert finn["environment"].get("PLATFORM_REPO_PATHS") is None
-    assert finn["user"] == f"{os.getuid()}:{os.getgid()}"
-    assert finn["working_dir"] == str(REPO)
 
 
 def test_a_worktrees_git_directories_are_mounted(tmp_path):
@@ -213,7 +159,7 @@ def worktree(tmp_path, common):
     """A worktree of a repository at `common` holding docker/run: its launcher, and the
     git directories it must mount."""
     git = ["git", "-c", "user.name=test", "-c", "user.email=test@localhost"]
-    for source in (RUN, RUN.parent / "plain_run.py", REPO / "src/finn/util/paths.py"):
+    for source in (RUN, RUN.parent / "container.py", REPO / "src/finn/util/paths.py"):
         target = common / source.relative_to(REPO)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(source, target)
@@ -250,8 +196,8 @@ def test_a_jobs_install_root_and_release_bring_the_tools_in(tmp_path, layout):
     root, _ = release(tmp_path, layout)
     job = {"FINN_XILINX_PATH": str(root), "FINN_XILINX_VERSION": "2025.2"}
     variables, argv = dry_run(tmp_path, "--fpga", env=job)
-    assert files(variables) == ["compose.yaml", "compose.tools.yaml"]
     assert variables["FINN_XILINX_ROOT"] == str(root)
+    assert f"{root}:{root}:ro" in volumes(argv) and "FINN_XILINX_VERSION=2025.2" in argv
     # A symlinked root is mounted as the job names it, too.
     alias = tmp_path / "site-tools"
     alias.symlink_to(root, target_is_directory=True)
@@ -282,44 +228,17 @@ def test_xilinx_vivado_wins_and_a_missing_install_root_stops(tmp_path):
     assert "--fpga needs the AMD tools" in error
 
 
-def test_without_compose_the_same_container_starts_with_plain_docker_run(tmp_path):
-    root, vivado = release(tmp_path)
-    variables, argv = dry_run(
-        tmp_path, "--", "pytest", "-x", env={"XILINX_VIVADO": str(vivado)}, compose=False
-    )
-    assert "COMPOSE_FILE" not in variables
-    assert argv[:6] == ["docker", "run", "--rm", "--pull", "never", "--interactive"]
-    assert argv[-3:] == ["finn:dev", "pytest", "-x"]
-    assert argv[argv.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
-    assert argv[argv.index("--workdir") + 1] == str(REPO)
-    assert argv[argv.index("--network") + 1] == "bridge"
-    assert f"{REPO}:{REPO}" in volumes(argv) and f"{root}:{root}:ro" in volumes(argv)
-    assert f"XILINX_VIVADO={vivado}" in argv and f"FINN_ROOT={REPO}" in argv
-    # Unset AMD variables stay unset in the container, as with Compose.
-    assert not [a for a in argv if a.startswith("PLATFORM_REPO_PATHS")]
-    _, argv = dry_run(tmp_path, "--notebook", compose=False)
-    assert argv[argv.index("--publish") + 1] == "8888:8888"
-    assert argv[argv.index("finn:dev") + 1 :][3:5] == ["jupyter", "lab"]
+def test_compose_file_is_refused(tmp_path):
+    error = dry_run(tmp_path, env={"COMPOSE_FILE": "site.yaml"})
+    assert "COMPOSE_FILE is not read" in error and "--volume" in error
 
 
-def test_compose_file_needs_compose(tmp_path):
-    error = dry_run(tmp_path, env={"COMPOSE_FILE": "site.yaml"}, compose=False)
-    assert "COMPOSE_FILE needs docker compose" in error and "not installed" in error
-    error = dry_run(
-        tmp_path, env={"COMPOSE_FILE": "site.yaml", "FINN_DOCKER_EXTRA": "--network host"}
-    )
-    assert "COMPOSE_FILE needs docker compose" in error and "FINN_DOCKER_EXTRA is set" in error
-
-
-def test_the_host_name_on_either_path(tmp_path):
+def test_the_host_name(tmp_path):
     variables, argv = dry_run(tmp_path, "--hostname", "agent7")
-    assert variables["FINN_HOSTNAME"] == "agent7" and argv[:2] == ["docker", "compose"]
-    variables, _ = dry_run(tmp_path)
-    assert "FINN_HOSTNAME" not in variables
-    _, argv = dry_run(tmp_path, "--hostname", "agent7", compose=False)
+    assert variables["FINN_HOSTNAME"] == "agent7"
     assert argv[argv.index("--hostname") + 1] == "agent7"
-    _, argv = dry_run(tmp_path, compose=False)
-    assert "--hostname" not in argv
+    variables, argv = dry_run(tmp_path)
+    assert "FINN_HOSTNAME" not in variables and "--hostname" not in argv
 
 
 # The FINN job's FINN_DOCKER_EXTRA (CSE jenkins-deploy, jobs/finn.dsl), as it sets it.
@@ -343,8 +262,7 @@ JOB_EXTRA = (
 )
 
 
-@pytest.mark.parametrize("compose", [True, False])
-def test_the_jobs_extra_goes_to_plain_docker_run_as_given(tmp_path, compose):
+def test_the_jobs_extra_goes_to_docker_run_as_given(tmp_path):
     root, _ = release(tmp_path, "old", "2024.2")
     caches = tmp_path / "caches"
     variables, argv = dry_run(
@@ -364,7 +282,6 @@ def test_the_jobs_extra_goes_to_plain_docker_run_as_given(tmp_path, compose):
             "FINN_XILINX_PATH": str(root),
             "FINN_XILINX_VERSION": "2024.2",
         },
-        compose=compose,
     )
     extra = shlex.split(JOB_EXTRA)
     assert argv[:2] == ["docker", "run"] and argv[-3:] == ["finn:dev", "bash", "run-tests.sh"]
@@ -383,15 +300,11 @@ def test_the_jobs_extra_goes_to_plain_docker_run_as_given(tmp_path, compose):
 
 
 def test_explain_extra_runs_nothing_and_shows_no_values(tmp_path):
-    def explain(value, compose=True):
-        return dry_run(
-            tmp_path, env={"FINN_DOCKER_EXTRA": value}, compose=compose, command="--explain-extra"
-        )
+    def explain(value):
+        return dry_run(tmp_path, env={"FINN_DOCKER_EXTRA": value}, command="--explain-extra")
 
     out = explain("-e LIC=2100@secret --network host")
-    assert "2 arguments" not in out and "4 arguments, appended as given" in out
-    assert "secret" not in out and "docker compose present" in out
-    assert "absent, so docker/run starts the container with plain" in explain("", compose=False)
-    assert "not set; docker/run starts the container with docker compose" in explain("")
+    assert "4 arguments, appended as given" in out and "secret" not in out
+    assert explain("").strip() == "FINN_DOCKER_EXTRA: not set"
     out = explain("-e 'LIC=2100@secret")
     assert "does not split as shell words" in out and "secret" not in out

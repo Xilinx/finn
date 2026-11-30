@@ -1,14 +1,14 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
-"""FINN's container as plain `docker run`, for docker/run on hosts without Docker
-Compose (Ubuntu's docker.io ships none) and with FINN_DOCKER_EXTRA: a site's extra
-`docker run` arguments (run-docker.sh's variable, which a CI job sets for its tool
-wrappers' mounts, a licence and the network), passed through as given.
+"""FINN's container, as docker/run starts it with plain `docker run`, and
+FINN_DOCKER_EXTRA: a site's extra `docker run` arguments (run-docker.sh's variable,
+which a CI job sets for its tool wrappers' mounts, a licence and the network),
+passed through as given.
 
-definition() is compose.yaml's service (with compose.tools.yaml's additions when the
-AMD tools come in) as `docker compose config` renders it from the same variables.
-tests/docker_scripts/test_plain_run.py compares the two wherever Compose is
-installed, so that a change to either shows as a failure, not as drift.
+definition() is also compose.yaml's service (with compose.tools.yaml's additions
+when the AMD tools come in), for tools that start FINN's container with Compose:
+tests/docker_scripts/test_definition.py compares it with `docker compose config`
+wherever Compose is installed, so that a change to either shows as a failure.
 """
 import shlex
 
@@ -26,7 +26,7 @@ TOOL_VARIABLES = (
 )
 
 
-class PlainRunError(Exception):
+class ContainerError(Exception):
     """FINN_DOCKER_EXTRA, or a definition, docker/run cannot start a container from."""
 
 
@@ -36,23 +36,15 @@ def split(value):
         return shlex.split(value)
     except ValueError as error:
         # shlex names the fault ("No closing quotation"), not the text.
-        raise PlainRunError(f"{VARIABLE} does not split as shell words: {error}") from None
+        raise ContainerError(f"{VARIABLE} does not split as shell words: {error}") from None
 
 
-def explain(value, compose):
+def explain(value):
     """One line on how docker/run starts the container, without FINN_DOCKER_EXTRA's
-    values. compose: whether `docker compose` is installed."""
+    values."""
     if value and value.strip():
-        return (
-            f"{VARIABLE}: {len(split(value))} arguments, appended as given to plain "
-            f"`docker run` (docker compose {'present' if compose else 'absent'})"
-        )
-    if compose:
-        return f"{VARIABLE}: not set; docker/run starts the container with docker compose"
-    return (
-        f"{VARIABLE}: not set; docker compose is absent, so docker/run starts the "
-        "container with plain `docker run`"
-    )
+        return f"{VARIABLE}: {len(split(value))} arguments, appended as given to `docker run`"
+    return f"{VARIABLE}: not set"
 
 
 # --------------------------------------------------------------------------
@@ -73,7 +65,7 @@ def _bind(path, read_only=False):
 
 
 def definition(env, service="finn", tools=False):
-    """The rendered service, from the variables docker/run gives Compose."""
+    """The service, from docker/run's variables, as Compose would render it."""
     root = _value(env, "FINN_ROOT", env.get("PWD", ""))
     home = _value(env, "FINN_HOME", f"{env.get('HOME', '')}/.finn")
     build = _value(env, "FINN_BUILD_DIR", f"/tmp/finn_build_{_value(env, 'FINN_UID', '1000')}")
@@ -99,7 +91,7 @@ def definition(env, service="finn", tools=False):
         rendered["hostname"] = env["FINN_HOSTNAME"]
     if tools:
         if not env.get("FINN_XILINX_ROOT"):
-            raise PlainRunError("FINN_XILINX_ROOT is not set")
+            raise ContainerError("FINN_XILINX_ROOT is not set")
         rendered["environment"].update({name: env.get(name) for name in TOOL_VARIABLES})
         rendered["volumes"].append(_bind(env["FINN_XILINX_ROOT"], read_only=True))
     if service == "notebook":
@@ -174,7 +166,7 @@ def service_flags(service):
         elif key == "network_mode":
             argv += ["--network", str(value)]
         else:
-            raise PlainRunError(f"the service key {key!r} has no docker run flag in docker/run")
+            raise ContainerError(f"the service key {key!r} has no docker run flag in docker/run")
     return argv
 
 

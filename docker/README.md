@@ -57,16 +57,16 @@ export XILINXD_LICENSE_FILE=2100@licence-server
 ./docker/run --notebook                            # Jupyter, ports 8888 and 8081
 ```
 
-The container is defined in `compose.yaml` (the checkout, the working directory,
-`FINN_HOME` and the build directory, mounted at their host paths; the caller's uid)
-and `compose.tools.yaml` (the AMD install root of `XILINX_VIVADO`, read-only, and
-AMD's own variables). `docker/run` derives their variables from the host and runs
-`docker compose run`; `--dry-run` prints them and the command. Dev Containers and
-agent sandboxes use the same files with the variables set in their own configuration.
-Without Docker Compose (Ubuntu's `docker.io` ships none), `docker/run` starts the
-same container with plain `docker run`, from [plain_run.py](./plain_run.py), which
-holds the same definition; `tests/docker_scripts/test_plain_run.py` compares the two
-with `docker compose config`, so a change to `compose.yaml` goes in both.
+The container is defined in [container.py](./container.py): the checkout, the
+working directory, `FINN_HOME` and the build directory, mounted at their host
+paths; the caller's uid; with the AMD tools, the install root of `XILINX_VIVADO`,
+read-only, and AMD's own variables. `docker/run` derives its variables from the host
+and starts it with plain `docker run`, which needs no Docker Compose (Ubuntu's
+`docker.io` ships none); `--dry-run` prints the variables and the command.
+`compose.yaml` and `compose.tools.yaml` hold the same definition for tools that start
+FINN's container with Compose (Dev Containers, agent sandboxes), with the variables
+set in their own configuration; `tests/docker_scripts/test_definition.py` compares
+the two with `docker compose config`, so a change to one goes in both.
 
 AMD tools follow the shell, as natively: with `XILINX_VIVADO` set (a sourced
 `settings64.sh`, a site module, a CI job), the install root is mounted and the
@@ -91,8 +91,7 @@ that its `uv.lock` matches the image's; the release image has FINN installed.
 `ssh_keys/` in the checkout, when present, becomes the container's `~/.ssh`.
 
 `-v SOURCE:TARGET[:MODE]`, `-e NAME[=VALUE]` and `--hostname NAME` add mounts,
-variables and the container's host name; further Compose files (a site's) go in
-`COMPOSE_FILE` and apply after FINN's.
+variables and the container's host name.
 
 ### Images
 
@@ -248,7 +247,7 @@ Vivado; the pinned Tcl declares Vivado 2025.2.
 | `FINN_DOCKER_TAG`, `FINN_DOCKER_NO_CACHE` | `FINN_IMAGE`; `docker/run --build` |
 | `FINN_SKIP_XRT_DOWNLOAD`, `XRT_DEB_VERSION` | `--runtime xrt` with the pinned manifest; `SOURCE=supply` for site packages |
 | `FINN_SKIP_DEP_REPOS`, `FINN_SKIP_BOARD_FILES` | resources on first use; `FINN_RESOURCES_OFFLINE=1` with a prepared cache |
-| `FINN_DOCKER_EXTRA` | still read: plain `docker run` with the arguments as given; or `-v`/`-e`/`--hostname`, or a Compose file in `COMPOSE_FILE` |
+| `FINN_DOCKER_EXTRA` | still read: appended to `docker run` as given; or `-v`/`-e`/`--hostname` |
 | `DOCKER_INTERACTIVE`, `FINN_INST_NAME` | terminals are detected |
 | `FINN_SINGULARITY` | `apptainer build finn.sif docker-daemon://finn:release` |
 
@@ -265,14 +264,12 @@ What `docker/run` still reads from a `run-docker.sh` setup:
   `VIVADO_PATH`, `VITIS_PATH` and `HLS_PATH` (Vitis's tree from 2024.2), which a site's
   LSF wrapper forwards to the farm.
 - `FINN_DOCKER_EXTRA`, `run-docker.sh`'s extra
-  `docker run` arguments, is still read: when it is set the container starts with
-  plain `docker run`, in `run-docker.sh`'s order: FINN's definition, then the
-  arguments as given (split as shell words), then `docker/run`'s `--hostname`, `-v`
-  and `-e`. FINN's own network and mounts give way to the ones the extra names, since
-  `docker run` would join both networks and refuses two mounts on one target. On the
-  plain path `COMPOSE_FILE` cannot apply, and `docker/run` stops if it is set.
-  `docker/run --explain-extra` says which way the container starts, counting the
-  extra arguments without showing them.
+  `docker run` arguments, is still read, in `run-docker.sh`'s order: FINN's
+  definition, then the arguments as given (split as shell words), then `docker/run`'s
+  `--hostname`, `-v` and `-e`. FINN's own network and mounts give way to the ones the
+  extra names, since `docker run` would join both networks and refuses two mounts on
+  one target. `docker/run --explain-extra` counts the extra arguments without showing
+  them.
 - `FINN_ROOT`, the checkout, is still read: FINN finds its checkout from where it is
   installed, and `FINN_ROOT` overrides it (tests that read the checkout's files from an
   installed wheel set it).

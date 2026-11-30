@@ -1,18 +1,15 @@
-# FINN's container: the definition docker/run, Dev Containers and agents share.
-#
-# docker/run sets the variables below from the host and runs `docker compose run`;
-# anything else that starts FINN's container sets them itself. Host paths are mounted
-# at the same paths, so generated scripts and builds mean the same inside and out.
-# compose.tools.yaml adds the AMD tools; further files go in COMPOSE_FILE after these
-# two. docker/plain_run.py holds the same definition for hosts without Compose: change
-# both (tests/docker_scripts/test_plain_run.py compares them).
+# FINN's container, for tools that start it with Compose (Dev Containers, agent
+# sandboxes), which set the variables below themselves. docker/run starts the same
+# container with plain `docker run` from docker/container.py: change both
+# (tests/docker_scripts/test_definition.py compares them). Host paths are mounted at
+# the same paths, so generated scripts and builds mean the same inside and out.
+# compose.tools.yaml adds the AMD tools.
 #
 #   FINN_IMAGE      the image (default finn:dev, built by `docker buildx bake`)
 #   FINN_UID/GID    the caller's ids
 #   FINN_ROOT       the FINN checkout (default: the working directory), mounted, and
 #                   installed editable at start (the release image uses its own FINN)
-#   FINN_WORKDIR    the directory to work in (default: the checkout; docker/run mounts
-#                   it when it lies outside)
+#   FINN_WORKDIR    the directory to work in (default: the checkout)
 #   FINN_HOME       FINN's persistent state (default ~/.finn)
 #   FINN_BUILD_DIR  disposable build output (default /tmp/finn_build_<uid>)
 #   FINN_HOSTNAME   the container's host name (default: Docker's)

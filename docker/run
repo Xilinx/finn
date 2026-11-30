@@ -8,29 +8,27 @@
                [-e VAR[=VALUE]] [-- COMMAND...]
     docker/run --explain-extra
 
-The container is compose.yaml's: this checkout and the working directory, FINN_HOME
-and the build directory are mounted at their host paths, and the container runs as
-the caller. AMD tools follow the shell, as natively: with XILINX_VIVADO set (a
-sourced settings64.sh, a site module, or a CI job's environment), compose.tools.yaml
-mounts the install root read-only and the container sources that release's
-settings64.sh. Without it, a job's FINN_XILINX_PATH and FINN_XILINX_VERSION
-(run-docker.sh's variables) do the same: the container finds the release under the
-install root. --fpga requires the tools; --no-tools leaves them out.
+The container is docker/container.py's definition, started with plain `docker run`
+(compose.yaml holds the same definition for tools that start it with Compose): this
+checkout and the working directory, FINN_HOME and the build directory are mounted
+at their host paths, and the container runs as the caller. AMD tools follow the
+shell, as natively: with XILINX_VIVADO set (a sourced settings64.sh, a site module,
+or a CI job's environment), the install root is mounted read-only and the container
+sources that release's settings64.sh. Without it, a job's FINN_XILINX_PATH and
+FINN_XILINX_VERSION (run-docker.sh's variables) do the same: the container finds the
+release under the install root. --fpga requires the tools; --no-tools leaves them out.
 
 The image is built with `docker buildx bake` when it is missing (--build rebuilds
 it): finn:dev, finn:dev-<runtime> with --runtime (xrt, slash), finn:release with
---release (FINN from its wheel). COMPOSE_FILE adds further Compose files.
+--release (FINN from its wheel).
 
-Without Docker Compose (Ubuntu's docker.io has none), and whenever FINN_DOCKER_EXTRA
-(a site's extra `docker run` arguments, run-docker.sh's variable) is set, the same
-container starts with plain `docker run`, FINN_DOCKER_EXTRA appended as given
-(docker/plain_run.py); COMPOSE_FILE then cannot apply, so docker/run refuses it.
---explain-extra says which way it starts, without FINN_DOCKER_EXTRA's values.
+FINN_DOCKER_EXTRA (a site's extra `docker run` arguments, run-docker.sh's variable)
+is appended as given; --explain-extra counts its arguments without showing them.
 """
 import argparse
+import container
 import importlib.util
 import os
-import plain_run
 import shlex
 import shutil
 import subprocess
@@ -107,7 +105,7 @@ def parse_args(argv):
 
 
 def amd_tools(args, env):
-    """The Compose files and mounts that bring the shell's AMD tools in, if any."""
+    """Whether the shell's AMD tools come in, and the mounts they need."""
     vivado = None if args.no_tools else os.environ.get("XILINX_VIVADO")
     install = None if args.no_tools else job_install_root()
     if not vivado and not install:
@@ -116,7 +114,7 @@ def amd_tools(args, env):
                 "--fpga needs the AMD tools, but XILINX_VIVADO is not set. Source a release's "
                 "settings64.sh (or load the site's Vivado module) first."
             )
-        return [], []
+        return False, []
     if vivado:
         # <root>/<release>/Vivado and <root>/Vivado/<release> alike: two levels up.
         selected = Path(vivado).absolute().parents[1]
@@ -134,7 +132,7 @@ def amd_tools(args, env):
     override = os.environ.get("FINN_TOOL_DIR_OVERRIDE")
     if override:
         volumes.append(f"{override}:{override}:ro")
-    return [REPO / "compose.tools.yaml"], volumes
+    return True, volumes
 
 
 def job_install_root():
@@ -148,23 +146,15 @@ def job_install_root():
     return Path(path)
 
 
-def has_compose():
-    """Whether `docker compose` is installed."""
-    return (
-        bool(shutil.which("docker"))
-        and not subprocess.run(["docker", "compose", "version"], capture_output=True).returncode
-    )
-
-
 def main(argv=None):
     args, command = parse_args(argv)
-    value = os.environ.get(plain_run.VARIABLE, "")
+    value = os.environ.get(container.VARIABLE, "")
     try:
         if args.explain_extra:
-            print(plain_run.explain(value, has_compose()))
+            print(container.explain(value))
             return
-        extra = plain_run.split(value)
-    except plain_run.PlainRunError as error:
+        extra = container.split(value)
+    except container.ContainerError as error:
         fail(str(error))
     runtimes = sorted({r for value in args.runtime for r in value.split(",") if r})
     suffix = "".join("-" + r for r in runtimes)
@@ -195,46 +185,22 @@ def main(argv=None):
     if (REPO / "ssh_keys").is_dir():
         volumes.append(f"{REPO / 'ssh_keys'}:/run/finn/ssh:ro")
 
-    tool_files, tool_volumes = amd_tools(args, env)
+    tools, tool_volumes = amd_tools(args, env)
     volumes += tool_volumes
-    service = "notebook" if args.notebook else "finn"
-    compose_files = [f for f in os.environ.get("COMPOSE_FILE", "").split(os.pathsep) if f]
-
-    if extra or not has_compose():
-        # Plain docker run, from the same definition (docker/plain_run.py).
-        why = f"{plain_run.VARIABLE} is set" if extra else "docker compose is not installed"
-        if compose_files:
-            fail(
-                f"COMPOSE_FILE needs docker compose, and docker/run starts the container "
-                f"with plain `docker run` ({why}); pass its settings as docker/run's "
-                f"--hostname, --volume and --env, or in {plain_run.VARIABLE}"
-            )
-        try:
-            definition = plain_run.definition(
-                {**os.environ, **env}, service, tools=bool(tool_files)
-            )
-            argv = plain_run.docker_run(
-                definition, extra, volumes, args.env, command, sys.stdin.isatty()
-            )
-        except plain_run.PlainRunError as error:
-            fail(str(error))
-    else:
-        env["COMPOSE_FILE"] = os.pathsep.join(
-            map(str, [REPO / "compose.yaml", *tool_files, *compose_files])
+    if os.environ.get("COMPOSE_FILE"):
+        fail(
+            "COMPOSE_FILE is not read: docker/run starts the container with `docker run`; "
+            "pass a site's settings as --hostname, --volume and --env"
         )
-        argv = ["docker", "compose", "--progress", "quiet", "--project-directory", str(REPO)]
-        argv += ["run", "--rm", "--pull", "never"]
-        if args.notebook:
-            argv.append("--service-ports")
-        # Drop the pseudo-TTY when stdin is not a terminal (e.g. Jenkins), so that the run
-        # does not fail with "the input device is not a TTY".
-        if not sys.stdin.isatty():
-            argv.append("-T")
-        for volume in volumes:
-            argv += ["--volume", volume]
-        for variable in args.env:
-            argv += ["--env", variable]
-        argv += [service, *command]
+    try:
+        definition = container.definition(
+            {**os.environ, **env}, "notebook" if args.notebook else "finn", tools=tools
+        )
+        argv = container.docker_run(
+            definition, extra, volumes, args.env, command, sys.stdin.isatty()
+        )
+    except container.ContainerError as error:
+        fail(str(error))
 
     bake = ["docker", "buildx", "bake", "--load", "release" if args.release else "finn"]
     bake_env = {"FINN_RUNTIMES": ",".join(runtimes)}

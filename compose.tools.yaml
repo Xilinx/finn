@@ -8,7 +8,7 @@
 #                       place of XILINX_VIVADO: the container finds the release under it
 #   FINN_XILINX_ROOT    the install root to mount, symlinks resolved (docker/run derives it
 #                       from XILINX_VIVADO or FINN_XILINX_PATH, and mounts the root as the
-#                       variable names it too)
+#                       variable names it too; a tool starting the container sets it)
 #   XILINXD_LICENSE_FILE, LM_LICENSE_FILE, PLATFORM_REPO_PATHS, FINN_TOOL_DIR_OVERRIDE: as natively
 x-tools: &tools
   # Named without a value: passed on when set, left unset otherwise.
