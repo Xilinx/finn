@@ -268,8 +268,8 @@ module window #(
 	uwire  start = !cont && Pending;	// begin the window in the chain
 	uwire  load  = adv && (cont || start);
 	// next sub-beat and replay; their types are spelled out as those of J
-	// and N: declared as type(J) and type(N), these nets mis-simulate in
-	// xsim 2024.2 (wrong windows in some configurations of window_tb)
+	// and N: in xsim (2023.2-2026.2), constant bit-selects of nets declared
+	// with type() of a computed range read X, which breaks jj[$left(jj)]
 	uwire signed [$bits(J)-1:0]  jj = J + (last_j? S-1 : -1);
 	uwire signed [$bits(N)-1:0]  nn = N + (last_j? (last_n? NF-1 : -1) : 0);
 
