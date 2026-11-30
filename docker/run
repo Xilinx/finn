@@ -56,14 +56,6 @@ def finn_paths():
     return module
 
 
-def host_paths(variable):
-    """The absolute paths in a colon-separated variable (licence files, platform
-    repositories); port@host licence servers need no mount."""
-    return [
-        p for p in os.environ.get(variable, "").split(":") if p.startswith("/") and Path(p).exists()
-    ]
-
-
 def parse_args(argv):
     """docker/run's options, and the command to run in the container."""
     parser = argparse.ArgumentParser(
@@ -126,13 +118,7 @@ def amd_tools(args, env):
     # The container needs the tree at its canonical path, which AMD's settings scripts
     # may name, and also as the variable names it, when a symlink selects the release.
     env["FINN_XILINX_ROOT"] = str(root)
-    volumes = [] if selected == root else [f"{selected}:{selected}:ro"]
-    for variable in ("XILINXD_LICENSE_FILE", "LM_LICENSE_FILE", "PLATFORM_REPO_PATHS"):
-        volumes += [f"{path}:{path}:ro" for path in host_paths(variable)]
-    override = os.environ.get("FINN_TOOL_DIR_OVERRIDE")
-    if override:
-        volumes.append(f"{override}:{override}:ro")
-    return True, volumes
+    return True, [] if selected == root else [f"{selected}:{selected}:ro"]
 
 
 def job_install_root():
@@ -187,6 +173,8 @@ def main(argv=None):
 
     tools, tool_volumes = amd_tools(args, env)
     volumes += tool_volumes
+    crossing = container.TEST_VARIABLES + (container.TOOL_VARIABLES if tools else ())
+    volumes += container.path_volumes(os.environ, crossing)
     if os.environ.get("COMPOSE_FILE"):
         fail(
             "COMPOSE_FILE is not read: docker/run starts the container with `docker run`; "

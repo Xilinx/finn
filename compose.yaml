@@ -30,6 +30,10 @@ x-finn: &finn
     FINN_ROOT: ${FINN_ROOT:-${PWD}}
     FINN_HOME: ${FINN_HOME:-${HOME}/.finn}
     FINN_BUILD_DIR: ${FINN_BUILD_DIR:-/tmp/finn_build_${FINN_UID:-1000}}
+    # FINN's test inputs, passed on when set; docker/run mounts the paths among them
+    VERIFICATION_EN:
+    VERIFICATION_IO:
+    IMAGENET_VAL_PATH:
   volumes:
     - ${FINN_ROOT:-${PWD}}:${FINN_ROOT:-${PWD}}
     - ${FINN_HOME:-${HOME}/.finn}:${FINN_HOME:-${HOME}/.finn}

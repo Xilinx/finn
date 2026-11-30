@@ -90,8 +90,10 @@ the mounted checkout at start, editable and without dependencies, after checking
 that its `uv.lock` matches the image's; the release image has FINN installed.
 `ssh_keys/` in the checkout, when present, becomes the container's `~/.ssh`.
 
-`-v SOURCE:TARGET[:MODE]`, `-e NAME[=VALUE]` and `--hostname NAME` add mounts,
-variables and the container's host name.
+FINN's test inputs cross when set, with or without the tools: `VERIFICATION_EN`,
+and `VERIFICATION_IO` and `IMAGENET_VAL_PATH`, whose directories are mounted
+read-only at their own paths. `-v SOURCE:TARGET[:MODE]`, `-e NAME[=VALUE]` and
+`--hostname NAME` add mounts, variables and the container's host name.
 
 ### Images
 
@@ -270,6 +272,8 @@ What `docker/run` still reads from a `run-docker.sh` setup:
   extra names, since `docker run` would join both networks and refuses two mounts on
   one target. `docker/run --explain-extra` counts the extra arguments without showing
   them.
+- `VERIFICATION_EN`, `VERIFICATION_IO` and `IMAGENET_VAL_PATH` reach the container
+  as `run-docker.sh` passed them, the two directories mounted, now read-only.
 - `FINN_ROOT`, the checkout, is still read: FINN finds its checkout from where it is
   installed, and `FINN_ROOT` overrides it (tests that read the checkout's files from an
   installed wheel set it).

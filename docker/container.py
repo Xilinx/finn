@@ -10,11 +10,14 @@ when the AMD tools come in), for tools that start FINN's container with Compose:
 tests/docker_scripts/test_definition.py compares it with `docker compose config`
 wherever Compose is installed, so that a change to either shows as a failure.
 """
+import os
 import shlex
 
 VARIABLE = "FINN_DOCKER_EXTRA"
 
-# compose.tools.yaml's environment: names the container takes from docker/run's.
+# Host variables the container takes when they are set: AMD's when the tools come in
+# (compose.tools.yaml's environment), and FINN's test inputs always (compose.yaml's).
+# Those in PATHS are also mounted, read-only at their own paths (path_volumes).
 TOOL_VARIABLES = (
     "XILINX_VIVADO",
     "FINN_XILINX_PATH",
@@ -23,6 +26,15 @@ TOOL_VARIABLES = (
     "LM_LICENSE_FILE",
     "PLATFORM_REPO_PATHS",
     "FINN_TOOL_DIR_OVERRIDE",
+)
+TEST_VARIABLES = ("VERIFICATION_EN", "VERIFICATION_IO", "IMAGENET_VAL_PATH")
+PATHS = (
+    "XILINXD_LICENSE_FILE",
+    "LM_LICENSE_FILE",
+    "PLATFORM_REPO_PATHS",
+    "FINN_TOOL_DIR_OVERRIDE",
+    "VERIFICATION_IO",
+    "IMAGENET_VAL_PATH",
 )
 
 
@@ -45,6 +57,21 @@ def explain(value):
     if value and value.strip():
         return f"{VARIABLE}: {len(split(value))} arguments, appended as given to `docker run`"
     return f"{VARIABLE}: not set"
+
+
+def path_volumes(env, names):
+    """Read-only mounts for the paths the named variables hold: each absolute path in
+    the colon-separated value that exists on the host (a port@host licence server
+    needs none)."""
+    volumes = []
+    for name in names:
+        if name not in PATHS:
+            continue
+        for path in (env.get(name) or "").split(":"):
+            volume = f"{path}:{path}:ro"
+            if path.startswith("/") and os.path.exists(path) and volume not in volumes:
+                volumes.append(volume)
+    return volumes
 
 
 # --------------------------------------------------------------------------
@@ -77,6 +104,7 @@ def definition(env, service="finn", tools=False):
             "FINN_ROOT": root,
             "FINN_HOME": home,
             "FINN_BUILD_DIR": build,
+            **{name: env.get(name) for name in TEST_VARIABLES},
         },
         "image": _value(env, "FINN_IMAGE", "finn:dev"),
         "init": False,

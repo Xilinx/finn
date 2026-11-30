@@ -117,6 +117,27 @@ def test_licence_files_and_platforms_are_mounted_servers_are_not(tmp_path):
     assert not [v for v in mounted if "licence-server" in v]
 
 
+def test_finns_test_inputs_cross_with_or_without_tools(tmp_path):
+    goldens, imagenet = tmp_path / "goldens", tmp_path / "imagenet/val"
+    goldens.mkdir()
+    imagenet.mkdir(parents=True)
+    env = {
+        "VERIFICATION_EN": "1",
+        "VERIFICATION_IO": str(goldens),
+        "IMAGENET_VAL_PATH": str(imagenet),
+    }
+    _, argv = dry_run(tmp_path, "--no-tools", env=env)
+    assert "VERIFICATION_EN=1" in argv and f"VERIFICATION_IO={goldens}" in argv
+    assert f"IMAGENET_VAL_PATH={imagenet}" in argv
+    assert f"{goldens}:{goldens}:ro" in volumes(argv)
+    assert f"{imagenet}:{imagenet}:ro" in volumes(argv)
+    # Unset, they stay unset; a path that does not exist is passed on, not mounted.
+    _, argv = dry_run(tmp_path, env={"VERIFICATION_IO": str(tmp_path / "none")})
+    assert not [a for a in argv if a.startswith(("VERIFICATION_EN", "IMAGENET_VAL_PATH"))]
+    assert f"VERIFICATION_IO={tmp_path / 'none'}" in argv
+    assert not [v for v in volumes(argv) if "none" in v]
+
+
 def test_a_workspace_outside_the_checkout_is_mounted(tmp_path):
     work = tmp_path / "project"
     work.mkdir()
