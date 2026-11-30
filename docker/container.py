@@ -57,11 +57,12 @@ def explain(environ):
     """One line on the site settings docker/run applies, without their values."""
     path, extra = environ.get(SITE), environ.get(VARIABLE, "")
     if path:
+        path = Path(path).resolve()
         site = read_site(path)
         mounts = len(_lines(site.get("container", "mounts", fallback="")))
         tools = site.get("tools", "remote", fallback="").split()
         return (
-            f"{SITE}: {Path(path).resolve()}: {mounts} mounts, "
+            f"{SITE}: {path}: {mounts} mounts, "
             f"{len(site['env']) if site.has_section('env') else 0} variables; "
             + (f"tools run on hosts that see {', '.join(tools)}" if tools else "tools run here")
             + (f"; {VARIABLE} is ignored" if extra.strip() else "")
@@ -90,6 +91,17 @@ def explain(environ):
 # --------------------------------------------------------------------------
 
 _KEYS = {"container": {"network", "mounts", "pass"}, "env": None, "tools": {"dir", "remote"}}
+# Variables docker/run sets itself, from the host, which a site may neither set nor pass:
+# the paths it mounts and checks, the caller's name, the shell setup, and the wrapper
+# directory, which [tools] dir names.
+RESERVED = {
+    "BASH_ENV": "it would replace the container's own; [tools] dir puts wrappers first on PATH",
+    "FINN_TOOL_DIR_OVERRIDE": "[tools] dir names it",
+    "FINN_ROOT": "docker/run sets it from the checkout",
+    "FINN_HOME": "set it on the host, where docker/run mounts and checks it",
+    "FINN_BUILD_DIR": "set it on the host, where docker/run mounts and checks it",
+    "USER": "docker/run sets it from the caller",
+}
 
 
 def _lines(value):
@@ -112,27 +124,44 @@ def read_site(path):
     except OSError as error:
         raise ContainerError(f"{SITE}={path}: {error.strerror}") from None
     except configparser.Error as error:
-        raise ContainerError(f"{SITE}={path}: {error}") from None
+        raise ContainerError(f"{SITE}={path}: {_fault(error)}") from None
     for section in parser.sections():
         if section not in _KEYS:
             raise ContainerError(f"{SITE}={path}: unknown section [{section}]")
         unknown = set(parser[section]) - (_KEYS[section] or set(parser[section]))
         if unknown:
             raise ContainerError(f"{SITE}={path}: unknown key in [{section}]: {min(unknown)}")
-    if parser.has_option("env", "BASH_ENV"):
-        raise ContainerError(
-            f"{SITE}={path}: [env] sets BASH_ENV, which would replace the container's own; "
-            "[tools] dir puts a site's wrappers first on PATH"
-        )
+    named = [("[env] sets", name) for name in (parser["env"] if parser.has_section("env") else ())]
+    named += [("pass names", name) for name in parser.get("container", "pass", fallback="").split()]
+    for how, name in named:
+        if name in RESERVED:
+            raise ContainerError(f"{SITE}={path}: {how} {name}: {RESERVED[name]}")
     return parser
+
+
+def _fault(error):
+    """What is wrong with a site file, by line and name, never quoting a line: one may
+    hold a credential."""
+    if isinstance(error, configparser.MissingSectionHeaderError):
+        return f"line {error.lineno} comes before any [section]"
+    if isinstance(error, configparser.ParsingError):
+        return "line " + ", ".join(str(n) for n, _ in error.errors) + " is not NAME = VALUE"
+    if isinstance(error, configparser.DuplicateSectionError):
+        return f"line {error.lineno}: [{error.section}] appears twice"
+    if isinstance(error, configparser.DuplicateOptionError):
+        return f"line {error.lineno}: {error.option} appears twice in [{error.section}]"
+    return type(error).__name__
 
 
 def site_arguments(path, environ, tools):
     """The site file's `docker run` arguments, and the filesystem types its tools'
     hosts see when they run elsewhere (empty: here). tools: whether the AMD tools come
     in."""
+    # Resolved once: a `current` link moved meanwhile cannot mix one version's settings
+    # with another's directory.
+    path = Path(path).resolve()
     site = read_site(path)
-    directory = str(Path(path).resolve().parent)
+    directory = str(path.parent)
     arguments = []
     network = site.get("container", "network", fallback="")
     if network:
@@ -314,16 +343,32 @@ def claimed(tokens):
     return network, targets
 
 
-def docker_run(service, tokens, volumes, variables, command, terminal):
+def docker_run(service, tokens, volumes, variables, command, terminal, requested=()):
     """The docker run command, in run-docker.sh's order: docker/run's own definition,
     the site's arguments (the site file's, or FINN_DOCKER_EXTRA as given), then what the
     caller of docker/run adds (its host name, --volume and --env, so these win), the
-    image and the command."""
+    image and the command.
+
+    docker run refuses two mounts on one target, so each target is mounted once: the
+    site's first, then the definition's, then docker/run's own volumes, of which those
+    the caller requested (--volume) may not take a target already mounted."""
     network, targets = claimed(tokens)
     own = {k: v for k, v in service.items() if k != "hostname"}
     if network:
         own.pop("network_mode", None)
     own["volumes"] = [v for v in service["volumes"] if v["target"] not in targets]
+    targets |= {v["target"] for v in own["volumes"]}
+    kept = []
+    for volume in volumes:
+        parts = volume.split(":")
+        target = parts[1] if len(parts) > 1 else parts[0]
+        if target in targets:
+            if volume in requested and volume not in kept:
+                raise ContainerError(f"--volume {volume}: {target} is already mounted")
+            continue
+        targets.add(target)
+        kept.append(volume)
+    volumes = kept
     argv = ["docker", "run", "--rm", "--pull", "never", "--interactive"]
     if terminal:
         argv.append("--tty")

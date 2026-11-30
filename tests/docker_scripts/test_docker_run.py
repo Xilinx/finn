@@ -451,13 +451,57 @@ def test_a_site_whose_tools_run_elsewhere_needs_shared_storage(tmp_path):
         (("LSF_XSITE = xir", "BASH_ENV = /opt/finn-lsf/enable.sh"), "[env] sets BASH_ENV"),
         (("    GROUP\n", "    /nonexistent/dir\n"), "the mount source /nonexistent/dir"),
         (("    GROUP\n", "    relative/dir\n"), "not SOURCE[:TARGET][:ro|rw]: relative/dir"),
+        (
+            ("LSF_XSITE = xir", "FINN_BUILD_DIR = /elsewhere"),
+            "[env] sets FINN_BUILD_DIR: set it on",
+        ),
+        (("pass = LSF_QUEUE", "pass = LSF_QUEUE BASH_ENV"), "pass names BASH_ENV: it would"),
+        (("pass = LSF_QUEUE", "pass = FINN_HOME"), "pass names FINN_HOME: set it on the host"),
     ],
 )
 def test_a_site_file_docker_run_cannot_use_stops_it(tmp_path, change, message):
     site, *_ = kit(tmp_path, KIT_SITE.replace(*change))
     error = dry_run(tmp_path, env={"FINN_SITE": str(site)})
-    assert message in error and f"FINN_SITE={site}" in error
+    assert message in error and f"FINN_SITE={site.resolve()}" in error
     assert "No such file" in dry_run(tmp_path, env={"FINN_SITE": str(tmp_path / "none")})
+
+
+def test_a_site_file_that_does_not_parse_is_named_by_line_never_quoted(tmp_path):
+    site, *_ = kit(tmp_path, KIT_SITE.replace("LSF_XSITE = xir", "LIC 2100@secret-server"))
+    for command in ("--dry-run", "--explain-site"):
+        error = dry_run(tmp_path, env={"FINN_SITE": str(site)}, command=command)
+        assert "is not NAME = VALUE" in error and "secret" not in error
+    site.unlink()
+    site.write_text("LIC = 2100@secret-server\n[container]\n")
+    error = dry_run(tmp_path, env={"FINN_SITE": str(site)})
+    assert "line 1 comes before any [section]" in error and "secret" not in error
+
+
+def test_each_target_is_mounted_once(tmp_path):
+    root, _ = release(tmp_path)
+    site, version, licences, group = kit(tmp_path, KIT_SITE.replace("nfs nfs4", "any"))
+    work = tmp_path / "project"
+    work.mkdir()
+    # The host also names the site's licence directory, and the working directory: the
+    # site's mount wins, docker/run's own gives way.
+    env = {"FINN_SITE": str(site), "XILINXD_LICENSE_FILE": str(licences)}
+    _, argv = dry_run(tmp_path, "--no-tools", "-v", f"{work}:{work}", env=env, cwd=work)
+    mounted = [v.split(":")[1] for v in volumes(argv)]
+    assert len(mounted) == len(set(mounted))
+    assert f"{licences}:{licences}:ro" in volumes(argv) and f"{work}:{work}" in volumes(argv)
+    # A requested mount on a target the site mounts stops docker/run.
+    error = dry_run(tmp_path, "--no-tools", "-v", f"{work}:{group}", env=env)
+    assert f"--volume {work}:{group}: {group} is already mounted" in error
+
+
+def test_a_site_file_is_read_once_through_its_link(tmp_path):
+    site, version, *_ = kit(tmp_path)
+    # Another version, promoted after docker/run resolved the link, cannot mix in.
+    other = version.parent / "v8"
+    other.mkdir()
+    (other / "finn-site.conf").write_text("[env]\nLSF_XSITE = other\n")
+    _, argv = dry_run(tmp_path, "--no-tools", env={"FINN_SITE": str(site)})
+    assert f"{version}:/opt/finn-lsf:ro" in volumes(argv) and "LSF_XSITE=xir" in argv
 
 
 def test_explain_site_runs_nothing_and_shows_no_values(tmp_path):

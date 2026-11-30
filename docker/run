@@ -195,7 +195,7 @@ def main(argv=None):
             {**os.environ, **env}, "notebook" if args.notebook else "finn", tools=tools
         )
         argv = container.docker_run(
-            definition, site, volumes, args.env, command, sys.stdin.isatty()
+            definition, site, volumes, args.env, command, sys.stdin.isatty(), args.volume
         )
     except container.ContainerError as error:
         fail(str(error))

@@ -119,8 +119,12 @@ as the kit's wrapper checks), since generated scripts name them, and refuses the
 release image, whose own RTL and HLS sources those hosts cannot see. Because `{site}` is resolved when
 the container starts, a build keeps one kit for
 its life even if a `current` link moves under it. A mount source that does not
-exist, an unknown key, or a `BASH_ENV` (which would replace the container's own)
-stops `docker/run` before anything starts. `docker/run --explain-site` summarizes
+exist, an unknown key, or a variable `docker/run` sets itself (`BASH_ENV`, which would
+replace the container's own, `FINN_TOOL_DIR_OVERRIDE`, `FINN_ROOT`, `FINN_HOME`,
+`FINN_BUILD_DIR`, `USER`), in `[env]` or `pass`, stops `docker/run` before anything
+starts; errors name a faulty line by number and never quote it. Each target is
+mounted once: the site's, then FINN's, then `docker/run`'s own, and a `-v` on a
+target already mounted stops it. `docker/run --explain-site` summarizes
 the settings without their values.
 
 FINN's test inputs cross when set, with or without the tools: `VERIFICATION_EN`,
