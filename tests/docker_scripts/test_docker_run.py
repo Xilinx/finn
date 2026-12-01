@@ -94,6 +94,19 @@ def test_a_release_selected_through_a_symlink_is_mounted_at_both_paths(tmp_path)
     assert f"{alias}:{alias}:ro" in volumes(argv)
 
 
+def test_a_job_for_run_docker_sh_keeps_its_build_directory_and_workers(tmp_path):
+    build = tmp_path / "farm scratch"
+    env = {"FINN_BUILD_DIR": "", "FINN_HOST_BUILD_DIR": str(build), "NUM_DEFAULT_WORKERS": "1"}
+    warnings = []
+    variables, argv = dry_run(tmp_path, "--no-tools", env=env, warnings=warnings)
+    assert variables["FINN_BUILD_DIR"] == str(build) and build.is_dir()
+    assert f"{build}:{build}" in volumes(argv) and "NUM_DEFAULT_WORKERS=1" in argv
+    assert any("FINN_HOST_BUILD_DIR is deprecated" in w for w in warnings)
+    # FINN_BUILD_DIR wins.
+    variables, _ = dry_run(tmp_path, "--no-tools", env={"FINN_HOST_BUILD_DIR": str(build)})
+    assert variables["FINN_BUILD_DIR"] == str(tmp_path / "build")
+
+
 def test_no_tools_leaves_the_shells_tools_out(tmp_path):
     _, vivado = release(tmp_path)
     variables, argv = dry_run(tmp_path, "--no-tools", env={"XILINX_VIVADO": str(vivado)})

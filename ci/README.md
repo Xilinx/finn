@@ -303,7 +303,7 @@ A job configured for upstream's `run-docker.sh` runs unchanged; `docker/run` rea
 | `FINN_XILINX_PATH`, `FINN_XILINX_VERSION` | The install root and release, in place of `XILINX_VIVADO`, which wins when set. `docker/run` mounts the root read-only and the container sources `settings64.sh` from `<path>/<version>/Vivado` or `<path>/Vivado/<version>`; it stops at start when neither has one. |
 | `FINN_DOCKER_EXTRA`   | Deprecated, read only while `FINN_SITE` is unset (and ignored, with a note, when it is set, so a job can carry both while `run-docker.sh` branches still run): extra `docker run` arguments, split as shell words, appended in `run-docker.sh`'s order: FINN's definition, then `FINN_DOCKER_EXTRA` as given, then the pipeline's host name and caches. FINN's network and mounts give way to ones the extra names. A `-e BASH_ENV=...` in it runs after the container's own, in every bash. |
 
-`FINN_XRT_PATH` and `FINN_HOST_BUILD_DIR` are no longer read.
+`FINN_XRT_PATH` is no longer read; `FINN_HOST_BUILD_DIR` is read, deprecated, while `FINN_BUILD_DIR` is unset.
 
 A site that offloads the heavy Xilinx tools to a compute farm (see "Running tools on LSF") needs no pipeline changes. The kit's site file brings the wrapper and its configuration into the container, and its `[tools]` section names the shim directory, which the container puts first on `PATH`, and the filesystems the farm's hosts see, which `docker/run` checks `FINN_HOME` and the build directory against before it starts. The container gives the wrapper the release as `VIVADO_PATH`, `VITIS_PATH` and `HLS_PATH`, as `run-docker.sh` did. FINN itself reads one variable:
 

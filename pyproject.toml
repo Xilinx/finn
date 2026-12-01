@@ -86,6 +86,8 @@ finn = ["resources.toml", "qnn-data/**/*", "_sources/**/*"]
 
 [tool.setuptools.exclude-package-data]
 "*" = ["__pycache__/*", "*.pyc"]
+# what an earlier FINN built into finn_xsi/ in the checkout
+finn = ["_sources/finn-xsi/xsi.so", "_sources/finn-xsi/compile_xsi.sh", "_sources/finn-xsi/*.log"]
 
 [dependency-groups]
 test = [

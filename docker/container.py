@@ -14,7 +14,7 @@ VARIABLE = "FINN_DOCKER_EXTRA"
 SITE = "FINN_SITE"
 
 # Host variables the container takes when they are set: AMD's when the tools come in,
-# and FINN's test inputs always.
+# and FINN's test inputs and worker count always.
 # Those in PATHS are also mounted, read-only at their own paths (path_volumes).
 TOOL_VARIABLES = (
     "XILINX_VIVADO",
@@ -25,7 +25,7 @@ TOOL_VARIABLES = (
     "PLATFORM_REPO_PATHS",
     "FINN_TOOL_DIR_OVERRIDE",
 )
-TEST_VARIABLES = ("VERIFICATION_EN", "VERIFICATION_IO", "IMAGENET_VAL_PATH")
+TEST_VARIABLES = ("VERIFICATION_EN", "VERIFICATION_IO", "IMAGENET_VAL_PATH", "NUM_DEFAULT_WORKERS")
 PATHS = (
     "XILINXD_LICENSE_FILE",
     "LM_LICENSE_FILE",

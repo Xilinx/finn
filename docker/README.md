@@ -309,7 +309,10 @@ What `docker/run` still reads from a `run-docker.sh` setup:
   container's own, in every bash. When `FINN_SITE` is set, `FINN_DOCKER_EXTRA` is
   ignored, so a job can set both while branches with `run-docker.sh` still run.
 - `VERIFICATION_EN`, `VERIFICATION_IO` and `IMAGENET_VAL_PATH` reach the container
-  as `run-docker.sh` passed them, the two directories mounted, now read-only.
+  as `run-docker.sh` passed them, the two directories mounted, now read-only, and so
+  does `NUM_DEFAULT_WORKERS` (4 in the container when unset).
+- `FINN_HOST_BUILD_DIR` is read, deprecated, as the build directory while
+  `FINN_BUILD_DIR` is unset.
 - `FINN_ROOT`, the checkout, is still read: FINN finds its checkout from where it is
   installed, and `FINN_ROOT` overrides it (tests that read the checkout's files from an
   installed wheel set it).

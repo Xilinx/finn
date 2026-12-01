@@ -18,6 +18,8 @@ REPO = Path(__file__).resolve().parents[2]
 INPUTS = ("pyproject.toml", "MANIFEST.in", "README.md", "LICENSE.txt", "src")
 TREES = {"rtllib": "finn-rtllib", "finn-xsi": "finn_xsi", "custom-hls": "custom_hls"}
 SKIP = shutil.ignore_patterns("__pycache__", "*.pyc", "*.so", "*.egg-info", "build")
+# What an earlier FINN built into finn_xsi/ in the checkout, which the wheel leaves out.
+LEGACY_XSI = ("xsi.so", "compile_xsi.sh", "compile_xsi.stderr.log")
 
 
 def files(root):
@@ -28,7 +30,7 @@ def files(root):
         found += [
             Path(directory, n).relative_to(root).as_posix()
             for n in names
-            if n not in SKIP(directory, names)
+            if n not in SKIP(directory, names) and n not in LEGACY_XSI
         ]
     return found
 
@@ -43,6 +45,8 @@ def wheel(tmp_path_factory):
             shutil.copytree(REPO / name, source / name, ignore=SKIP, symlinks=True)
         else:
             shutil.copy2(REPO / name, source / name)
+    for name in LEGACY_XSI:
+        (source / "finn_xsi" / name).write_text("built here")
     out = tmp_path_factory.mktemp("dist")
     # The PEP 517 backend in this environment: no download, no build isolation.
     subprocess.run(
@@ -66,6 +70,7 @@ def test_the_wheel_ships_finn_trees(wheel):
         assert expected <= names, sorted(expected - names)[:5]
     assert "finn/qnn-data/cpp/cnpy.cpp" in names
     assert not [n for n in names if "__pycache__" in n or n.endswith(".pyc")]
+    assert not [n for n in names if n.rpartition("/")[2] in LEGACY_XSI]
 
 
 def test_an_unpacked_wheel_needs_no_checkout(wheel, tmp_path):

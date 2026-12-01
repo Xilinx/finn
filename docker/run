@@ -104,8 +104,11 @@ def amd_tools(args, env):
         return False, []
     if vivado:
         # <root>/<release>/Vivado and <root>/Vivado/<release> alike: two levels up.
-        selected = Path(vivado).absolute().parents[1]
         root = Path(vivado).resolve().parents[1]
+        selected = Path(vivado).absolute()
+        # A short alias (/opt/vivado) has no such ancestor but /: mount it alone.
+        if len(selected.parents) > 2:
+            selected = selected.parents[1]
     else:
         # The container finds the release under it (scripts/xilinx-release.sh), in either layout.
         selected = install.absolute()
@@ -125,6 +128,16 @@ def job_install_root():
     if not Path(path).is_dir():
         fail(f"FINN_XILINX_PATH={path} is not a directory")
     return Path(path)
+
+
+def job_build_dir():
+    """FINN_BUILD_DIR, else run-docker.sh's FINN_HOST_BUILD_DIR, which a job written for
+    it may still set."""
+    value, old = os.environ.get("FINN_BUILD_DIR"), os.environ.get("FINN_HOST_BUILD_DIR")
+    if value or not old:
+        return value
+    warn("FINN_HOST_BUILD_DIR is deprecated: set FINN_BUILD_DIR instead")
+    return old
 
 
 def main(argv=None):
@@ -148,7 +161,7 @@ def main(argv=None):
         "FINN_ROOT": str(REPO),
         "FINN_WORKDIR": os.getcwd(),
         "FINN_HOME": str(paths.home().absolute()),
-        "FINN_BUILD_DIR": str(paths.scratch()),
+        "FINN_BUILD_DIR": str(paths.scratch({"FINN_BUILD_DIR": job_build_dir()})),
     }
     if args.hostname:
         env["FINN_HOSTNAME"] = args.hostname
@@ -191,7 +204,9 @@ def main(argv=None):
     except container.ContainerError as error:
         fail(str(error))
 
-    bake = ["docker", "buildx", "bake", "--load", "release" if args.release else "finn"]
+    target = "release" if args.release else "finn"
+    # The build takes the name docker/run launches, FINN_IMAGE's too.
+    bake = ["docker", "buildx", "bake", "--load", "--set", f"{target}.tags={image}", target]
     bake_env = {"FINN_RUNTIMES": ",".join(runtimes)}
     if args.dry_run:
         for key, value in env.items():
@@ -209,6 +224,8 @@ def main(argv=None):
         )
     missing = subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode
     if args.build or (missing and not args.no_build):
+        if image.startswith("sha256:"):
+            fail(f"FINN_IMAGE={image} is an image ID, which a build cannot replace; name a tag")
         bake_env["FINN_VERSION"] = finn_version()
         if subprocess.run(bake, cwd=REPO, env={**os.environ, **bake_env}).returncode != 0:
             fail(f"building the image failed: {shlex.join(bake)}, output above")
