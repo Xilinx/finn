@@ -717,8 +717,9 @@ def bd_nets(bd_file):
 def assert_memory_inferred(util: dict, ram_style: str, bits: int) -> None:
     """Asserts that synthesis mapped a memory of ``bits`` bits to memory
     primitives: the requested kind is present ("block": BRAM, "ultra": URAM,
-    "distributed": LUTRAM, "auto": any of them), and fewer than ``bits // 2``
-    flip-flops are used, so the memory was not built from registers.
+    "distributed": LUTRAM, "srl": shift registers, "auto": any but the shift
+    registers), and fewer than ``bits // 2`` flip-flops are used, so the memory
+    was not built from registers.
 
     ``util`` is a resource count as returned by
     ``finn.util.vivado.synth_ooc_utilization``.
@@ -728,6 +729,8 @@ def assert_memory_inferred(util: dict, ram_style: str, bits: int) -> None:
         "ultra": util.get("URAM", 0),
         "distributed": util.get("LUTRAM", 0),
     }
+    if ram_style == "srl":
+        counts["srl"] = util.get("SRL", 0)
     present = sum(counts.values()) if ram_style == "auto" else counts[ram_style]
     assert present > 0, f"no {ram_style} memory inferred: {util}"
     assert util.get("FF", 0) < bits // 2, f"memory of {bits} bits built from registers: {util}"
