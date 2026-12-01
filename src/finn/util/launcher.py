@@ -165,7 +165,8 @@ def expected_release() -> Optional[Release]:
     releases = {}
     for name in AMD_VARIABLES:
         path = amd_path(name)
-        release = release_of(path) if path else None
+        # A versionless link (<root>/current/Vivado) names its release once resolved.
+        release = (release_of(path) or release_of(os.path.realpath(path))) if path else None
         if release:
             releases[name] = (release, path)
     if len({release for release, _ in releases.values()}) > 1:
@@ -216,17 +217,19 @@ def xilinx_tool(name: str) -> str:
         path = os.path.abspath(os.path.join(override, name))
         if not (os.path.isfile(path) and os.access(path, os.X_OK)):
             raise ToolUnavailable(name, f"no executable {path} ({TOOL_DIR_ENV}={override})")
-        return path
-    found_path = shutil.which(name)
-    if found_path is None:
-        raise not_set_up(name, "not found in PATH")
-    path = os.path.abspath(found_path)
+        where = f"{name} in {TOOL_DIR_ENV}"
+    else:
+        found_path = shutil.which(name)
+        if found_path is None:
+            raise not_set_up(name, "not found in PATH")
+        path = os.path.abspath(found_path)
+        where = f"{name} on PATH"
     # A wrapper (a site's, or the container's shim) names no release; a tool that
     # names another release than the variables would run a different Vivado.
     found = release_of(os.path.realpath(path)) or release_of(path)
     if expected and found and found != expected:
         raise ToolchainMismatch(
-            f"{name} on PATH is {path} (release {release_name(found)}), but the AMD tools "
+            f"{where} is {path} (release {release_name(found)}), but the AMD tools "
             f"set up in this environment are release {release_name(expected)}. {_ONE_RELEASE}"
         )
     return path

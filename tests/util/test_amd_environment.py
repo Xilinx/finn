@@ -7,7 +7,7 @@ import pytest
 import os
 
 from finn.util import launcher
-from finn.util.basic import get_vivado_version
+from finn.util.basic import get_vivado_version, require_vivado_version
 from finn.util.launcher import (
     ToolchainMismatch,
     ToolUnavailable,
@@ -101,6 +101,24 @@ def test_a_tool_from_another_release_on_path_is_refused(bare, monkeypatch, tmp_p
     monkeypatch.setenv("PATH", os.pathsep.join([str(other / "bin"), os.environ["PATH"]]))
     with pytest.raises(ToolchainMismatch, match="release 2024.2.*release 2025.2"):
         xilinx_tool("vivado")
+
+
+def test_a_tool_from_another_release_in_the_override_is_refused(bare, monkeypatch, tmp_path):
+    vivado, vitis = fake_amd_release(tmp_path, "2025.2")
+    other, _ = fake_amd_release(tmp_path / "other", "2024.2")
+    source_fake_release(monkeypatch, vivado, vitis)
+    monkeypatch.setenv("FINN_TOOL_DIR_OVERRIDE", str(other / "bin"))
+    with pytest.raises(ToolchainMismatch, match="FINN_TOOL_DIR_OVERRIDE.*release 2024.2"):
+        xilinx_tool("vivado")
+
+
+def test_a_versionless_link_takes_its_release_from_its_target(bare, monkeypatch, tmp_path):
+    vivado, vitis = fake_amd_release(tmp_path, "2025.2")
+    current = tmp_path / "current"
+    current.symlink_to(vivado.parent, target_is_directory=True)
+    source_fake_release(monkeypatch, current / "Vivado", vitis)
+    assert expected_release() == (2025, 2)
+    assert require_vivado_version() == (2025, 2)
 
 
 def test_a_wrapper_without_a_release_is_accepted(bare, monkeypatch, tmp_path):

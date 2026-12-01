@@ -21,6 +21,7 @@ Usage:
 
 import logging
 import sys
+import threading
 from typing import Any, Optional
 
 from finn.util.launcher import amd_path, not_set_up
@@ -46,17 +47,22 @@ _import_error: Optional[str] = None
 # Whether this process built the extension on first use, and whether that failed.
 _build_attempted = False
 _build_failed = False
+# Another thread waits for a first-use build here and gets its result.
+_load_lock = threading.Lock()
 
 
 def _load_modules() -> bool:
     """Load finn_xsi, building it for this Vivado installation on first use."""
     if _adapter_module is not None:
         return True
-    xsi_so = build_dir() / "xsi.so"
-    if xsi_so.exists() and _import_built():
-        return True
-    # Missing, or built but not loadable here (an older build): build once per process.
-    return _build_on_first_use(force=xsi_so.exists()) and _import_built()
+    with _load_lock:
+        if _adapter_module is not None:
+            return True
+        xsi_so = build_dir() / "xsi.so"
+        if xsi_so.exists() and _import_built():
+            return True
+        # Missing, or built but not loadable here (an older build): build once per process.
+        return _build_on_first_use(force=xsi_so.exists()) and _import_built()
 
 
 def _build_on_first_use(force: bool) -> bool:

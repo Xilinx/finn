@@ -70,7 +70,7 @@ AMD_TOOL_STUBS = ("vivado", "xelab", "vitis-run", "vitis_hls", "v++")
 
 
 def fake_amd_release(root, release, layout="new", tools=AMD_TOOL_STUBS):
-    """A stub AMD release under ``root``: settings64.sh, the HLS headers and an executable
+    """A stub AMD release under ``root``: settings64.sh, the HLS and XSim headers and an executable
     stub for each of ``tools``, in the 2025.1+ layout ``<root>/<release>/{Vivado,Vitis}``
     or, with ``layout="old"``, the earlier ``<root>/{Vivado,Vitis}/<release>``.
     Returns its (XILINX_VIVADO, XILINX_VITIS)."""
@@ -78,9 +78,15 @@ def fake_amd_release(root, release, layout="new", tools=AMD_TOOL_STUBS):
         vivado, vitis = root / release / "Vivado", root / release / "Vitis"
     else:
         vivado, vitis = root / "Vivado" / release, root / "Vitis" / release
-    for directory in (vivado / "bin", vitis / "bin", vitis / "include"):
+    for directory in (
+        vivado / "bin",
+        vivado / "data/xsim/include",
+        vitis / "bin",
+        vitis / "include",
+    ):
         directory.mkdir(parents=True)
     (vivado / "settings64.sh").write_text("")
+    (vivado / "data/xsim/include/xsi.h").write_text("")
     (vitis / "include" / "hls_stream.h").write_text("")
     for tool in tools:
         stub = (vivado if tool in ("vivado", "xelab") else vitis) / "bin" / tool

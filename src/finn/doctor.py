@@ -135,8 +135,10 @@ def check_host(report):
         section,
         "licence",
         OK if licences else NOTE,
-        "; ".join(f"{n}={os.environ[n]}" for n in licences)
-        or "no licence server set (a node-locked licence or none)",
+        # Names only: a CI log shows this.
+        ", ".join(licences) + " set"
+        if licences
+        else "no licence server set (a node-locked licence or none)",
     )
     site_file = getattr(sys.modules.get("sitecustomize"), "__file__", None)
     vitis = launcher.amd_path("XILINX_VITIS")
@@ -213,7 +215,7 @@ def check_capabilities(report, tools, host, xsi):
         section,
         "rtlsim",
         tools.get("xelab", False) and xsi,
-        "needs Vivado, and g++ with Python headers to build the XSim binding",
+        "needs Vivado with XSim's xsi.h, and g++ with Python headers to build the XSim binding",
     )
     _can(
         report,
@@ -247,7 +249,16 @@ def diagnose() -> Report:
     tools = report.tools = check_tools(report)
     host = check_host(report)
     state = check_xsi(report)
-    xsi = state == "built" or (state == "first-use" and host["g++"] and host["headers"])
+    vivado = launcher.amd_path("XILINX_VIVADO")
+    buildable = bool(
+        host["g++"]
+        and host["headers"]
+        and vivado
+        and os.path.isfile(os.path.join(vivado, "data", "xsim", "include", "xsi.h"))
+    )
+    xsi = state == "built" or (state == "first-use" and buildable)
+    # --require-tools: a binding, or what builds one (a failed build is retried).
+    tools["rtlsim"] = state == "built" or buildable
     check_resources(report)
     check_capabilities(report, tools, host, xsi)
     if report.release:
@@ -269,6 +280,7 @@ REQUIRED_TOOLS = {
     "xelab": "xelab",
     "hls": "Vitis HLS",
     "headers": "HLS headers",
+    "rtlsim": "rtlsim (the XSim binding, or g++, Python headers and XSim's xsi.h to build it)",
 }
 
 
@@ -293,7 +305,7 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--require-tools",
         action="store_true",
-        help="exit with 1 unless Vivado and Vitis HLS are usable (for CI)",
+        help="exit with 1 unless Vivado, Vitis HLS and rtlsim are usable (for CI)",
     )
     args = parser.parse_args(argv)
     report = diagnose()

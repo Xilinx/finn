@@ -114,7 +114,7 @@ def test_require_tools_fails_without_them_and_names_what_to_source(clean, capsys
     fake_amd_release(clean, "2025.2")
     assert doctor.main(["--require-tools"]) == 1
     error = capsys.readouterr().err
-    assert "not usable: Vivado, xelab, Vitis HLS, HLS headers" in error
+    assert "not usable: Vivado, xelab, Vitis HLS, HLS headers, rtlsim" in error
     assert f"source {clean}/2025.2/Vivado/settings64.sh" in error
     assert doctor.main([]) == 0
 
@@ -163,3 +163,12 @@ def test_release_ranges():
     assert note.releases() == "2024.2 and later"
     assert releases.minimum("no-slash") == "2025.1" and releases.minimum("uram-init") == "2024.2"
     assert not releases.affects("uram-init", None)
+
+
+@pytest.mark.util
+def test_require_tools_needs_what_builds_the_xsim_binding(clean, monkeypatch, capsys):
+    vivado, vitis = fake_amd_release(clean, "2025.2")
+    (vivado / "data/xsim/include/xsi.h").unlink()
+    source_fake_release(monkeypatch, vivado, vitis)
+    assert doctor.main(["--require-tools"]) == 1
+    assert "not usable: rtlsim" in capsys.readouterr().err

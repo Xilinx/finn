@@ -21,7 +21,10 @@ def _mtime(tmp_path):
 
 
 @pytest.mark.util
-def test_cppbuilder_rebuilds_only_changed_executables(tmp_path):
+@pytest.mark.parametrize("directory", ["build", "with space"])
+def test_cppbuilder_rebuilds_only_changed_executables(tmp_path, directory):
+    tmp_path = tmp_path / directory
+    tmp_path.mkdir()
     (tmp_path / "inc").mkdir()
     (tmp_path / "inc" / "value.h").write_text("#define VALUE 1\n")
     (tmp_path / "main.cpp").write_text('#include "value.h"\nint main() { return VALUE; }\n')

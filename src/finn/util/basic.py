@@ -52,6 +52,7 @@ from finn.util.launcher import (
     ToolFailed,
     ToolUnavailable,
     amd_path,
+    expected_release,
     not_set_up,
     release_of,
     run_tool,
@@ -202,9 +203,12 @@ def get_vivado_root() -> str:
 
 def get_vivado_version() -> Optional[Tuple[int, int]]:
     """Return the release of the Vivado installation (XILINX_VIVADO) as (year, half),
-    or None."""
+    or None: from its path, resolved if need be, else from the other AMD variables,
+    which name the same release (expected_release)."""
     path = amd_path("XILINX_VIVADO")
-    return release_of(path) if path else None
+    if not path:
+        return None
+    return release_of(path) or release_of(os.path.realpath(path)) or expected_release()
 
 
 def require_vivado_version() -> Tuple[int, int]:
@@ -253,6 +257,14 @@ def get_rtlsim_timeout_error_message(threshold, cycles_estimate=None):
         + ". If your model requires more cycles, set LIVENESS_THRESHOLD "
         + "to a higher value."
     )
+
+
+def make_dependencies(rules: str) -> list:
+    """The prerequisites in ``g++ -MM`` output: make rules ("target.o: dep dep \\")
+    with line continuations, a space in a name escaped as "\\ " and "$" as "$$"."""
+    words = re.findall(r"(?:\\.|[^\s\\])+", rules.replace("\\\n", " "))
+    names = [re.sub(r"\\([ #])", r"\1", w).replace("$$", "$") for w in words]
+    return [n for n in names if not n.endswith(":")]
 
 
 def tcl_string(value: object) -> str:
@@ -365,8 +377,7 @@ class CppBuilder:
         except (ToolFailed, ToolUnavailable):
             return None
         deps = deps.decode() if isinstance(deps, bytes) else deps
-        # make rules "target.o: dep dep \\" with line continuations
-        dep_files = [t for t in deps.replace("\\\n", " ").split() if not t.endswith(":")]
+        dep_files = make_dependencies(deps)
         fingerprint = hashlib.sha256(json.dumps(command + sources + flags).encode())
         for dep in sorted(set(dep_files + sources)):
             fingerprint.update(dep.encode())
