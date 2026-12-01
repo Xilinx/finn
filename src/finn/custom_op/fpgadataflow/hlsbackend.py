@@ -45,7 +45,8 @@ from finn.util.data_packing import (
 from finn.util.hls import CallHLS
 from finn.util.launcher import run_tool
 
-finnxsi = xsi if xsi.is_available() else None
+# loads finn_xsi on first use; raises with xsi.unavailable_reason() if it cannot
+finnxsi = xsi
 
 
 def _get_cnpy_object(hls_path: str) -> str:
