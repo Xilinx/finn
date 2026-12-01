@@ -39,7 +39,7 @@ python build.py
 or in FINN's container:
 ```shell
 cd /path/to/finn/tutorials/fpga_flow
-/path/to/finn/docker/run --fpga -- python build.py
+/path/to/finn/docker/run -- python build.py
 ```
 
 The build should finish in about 10 minutes.

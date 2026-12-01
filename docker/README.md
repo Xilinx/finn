@@ -52,8 +52,8 @@ releases, and 0 without tools; `--json` is for CI.
 source /tools/Xilinx/2025.2/Vivado/settings64.sh   # optional: AMD tools, as natively
 export XILINXD_LICENSE_FILE=2100@licence-server
 ./docker/run                                       # a shell
-./docker/run --fpga -- python -m pytest -m util
-./docker/run --fpga --runtime xrt -- build_dataflow /path/in/the/checkout
+./docker/run -- python -m pytest -m util
+./docker/run --runtime xrt -- build_dataflow /path/in/the/checkout
 ./docker/run --notebook                            # Jupyter, ports 8888 and 8081
 ```
 
@@ -70,7 +70,7 @@ container sources that release's `settings64.sh` at start, in login shells and,
 through `BASH_ENV`, in every bash, so `docker exec` sessions have the tools too.
 `FINN_TOOL_DIR_OVERRIDE`'s directory comes first on `PATH`, ahead of the release's
 tools.
-`--fpga` requires the tools, `--no-tools` leaves them out. Licences and platforms
+`--no-tools` leaves them out; `finn doctor` shows what came in. Licences and platforms
 use AMD's names: `XILINXD_LICENSE_FILE` and `LM_LICENSE_FILE` (licence files among
 them are mounted read-only; `port@host` servers need nothing) and
 `PLATFORM_REPO_PATHS`. `FINN_TOOL_DIR_OVERRIDE`, a directory of site wrappers (an
@@ -271,9 +271,9 @@ Vivado; the pinned Tcl declares Vivado 2025.2.
 
 | Before | Now |
 | --- | --- |
-| `run-docker.sh` | `docker/run [--fpga] [--runtime NAME] -- COMMAND...` |
-| `run-docker.sh test`, `quicktest` | `docker/run --fpga -- python -m pytest`, `docker/run -- bash docker/quicktest.sh [MODE]` |
-| `run-docker.sh build_dataflow DIR` | `docker/run --fpga -v DIR:DIR -- build_dataflow DIR` |
+| `run-docker.sh` | `docker/run [--runtime NAME] -- COMMAND...` |
+| `run-docker.sh test`, `quicktest` | `docker/run -- python -m pytest`, `docker/run -- bash docker/quicktest.sh [MODE]` |
+| `run-docker.sh build_dataflow DIR` | `docker/run -v DIR:DIR -- build_dataflow DIR` |
 | `run-docker.sh notebook` | `docker/run --notebook` |
 | `scripts/finn-env.sh` | `source .venv/bin/activate` after `uv sync`, with the AMD tools from a sourced `settings64.sh` |
 | `FINN_XILINX_PATH`, `FINN_XILINX_VERSION` | `XILINX_VIVADO`, from a sourced `settings64.sh` or set to `<root>/<release>/Vivado`; both still read when it is unset, by the container and natively by `. scripts/xilinx-release.sh` |

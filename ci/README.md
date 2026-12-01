@@ -288,7 +288,7 @@ These are the other env vars a job DSL typically sets for a build-pipeline job, 
 
 | Env var                | What it sets                                                                                                                                       |
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `XILINX_VIVADO`        | The Vivado release, e.g. `/tools/Xilinx/2025.2/Vivado` (`<root>/Vivado/<release>` before 2025.1). `docker/run` mounts its install root read-only and the container sources its `settings64.sh`; `--fpga` (as in compiler test shards and `ci/scripts/run.sh`) requires it. |
+| `XILINX_VIVADO`        | The Vivado release, e.g. `/tools/Xilinx/2025.2/Vivado` (`<root>/Vivado/<release>` before 2025.1). `docker/run` mounts its install root read-only and the container sources its `settings64.sh`; compiler test shards (and `ci/scripts/run.sh`) require it, checked with `finn doctor --require-tools` before their tests. |
 | `XILINXD_LICENSE_FILE` | AMD's licence (`port@host` or a file, which `docker/run` mounts); `LM_LICENSE_FILE` works as well.                                                  |
 | `PLATFORM_REPO_PATHS`  | Vitis platform (DSA) files, required for Vitis-based Alveo cards.                                                                                  |
 | `FINN_SITE`            | The site file with the site's additions to the container: its mounts, variables, network and tool wrappers, such as a compute-farm kit's (`docker/README.md`, "Site settings"). A kit ships its own, so the job names it and nothing else. The pipeline's own additions, the agent's caches and the container's host name (the agent's: bsub fails on a generated one), are `docker/run` options (`agentDockerRunOptions` in [common.groovy](./common.groovy)), and come after the site's. Validate summarizes it without its values (`docker/run --explain-site`). |
@@ -316,7 +316,7 @@ The wrapper's own variables are deployment-specific.
 
 ## The CI image
 
-Compiler test shards run `docker/run --fpga` (as `ci/scripts/run.sh` does) with
+Compiler test shards run `docker/run` with the AMD tools, checked by `finn doctor --require-tools` (as `ci/scripts/run.sh` does), with
 `FINN_RUNTIMES` defaulting to `xrt`. Software report aggregation runs without a tool
 mount. The host's `finn_ci` CLI uses only the standard library; the boards keep their
 own PYNQ/XRT environments.

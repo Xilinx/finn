@@ -55,8 +55,7 @@ HLSBackend.code_generation_ipgen(node, None, 'part', 5)
 subprocess.run(['make', '--version'], check=True)
 """
     subprocess.run(
-        [str(REPO / "docker/run"), "--fpga", "--runtime", "xrt", "--no-build", "--"]
-        + ["python", "-c", code],
+        [str(REPO / "docker/run"), "--runtime", "xrt", "--no-build", "--"] + ["python", "-c", code],
         cwd=REPO,
         check=True,
     )

@@ -71,7 +71,7 @@ release image from FINN's wheel). The container is defined in ``docker/container
 FINN editable without dependencies, and runs the requested command. AMD tools
 follow the shell: with ``XILINX_VIVADO`` set, the install root is mounted and the
 container sources that release's ``settings64.sh``, as a native shell does;
-``--fpga`` makes them a requirement and ``--no-tools`` leaves them out.
+``--no-tools`` leaves them out, and ``finn doctor`` shows what came in.
 ``--runtime xrt`` selects accelerator userspace independently of host tools.
 Board kernel drivers remain host responsibilities.
 
@@ -155,7 +155,7 @@ requiring Vivado or as slow-running tests:
 
   bash docker/quicktest.sh
 
-In the container, prefix either with ``./docker/run --fpga --``.
+In the container, prefix either with ``./docker/run --``.
 When developing a new feature it is useful to be able to run just a single test,
 or a group of tests that e.g. share the same prefix.
 You can do this from the FINN root directory as follows:

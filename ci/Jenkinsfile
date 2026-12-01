@@ -632,7 +632,9 @@ void runPytest(Map opts) {
   // tests/benchmark/models/, which are deliberately not committed to git. Fetch
   // them inside the container (needs the brevitas+finn runtime) before pytest.
   // Every shard provisions its own @N workspace, so each downloads once.
-  def preCmds = []
+  // Compiler tests require the AMD tools: a shard on an agent without them stops here,
+  // with doctor's report, instead of failing test by test.
+  def preCmds = ['finn doctor --require-tools']
   if ((opts.marker as String).contains('finn_examples')) {
     preCmds << 'bash tests/benchmark/models/download_models.sh'
   }
@@ -644,9 +646,8 @@ void runPytest(Map opts) {
   writeFile file: 'run-tests.sh', text:
       "#!/bin/bash\nset -eo pipefail\n${scriptLines}\n"
   // invoke via bash so we do not depend on the workspace file having the
-  // execute bit set (writeFile creates 0644 by default). Compiler tests
-  // require the AMD tools, as ci/scripts/run.sh does.
-  runDockerCommand('--fpga -- bash run-tests.sh')
+  // execute bit set (writeFile creates 0644 by default).
+  runDockerCommand('-- bash run-tests.sh')
 }
 
 

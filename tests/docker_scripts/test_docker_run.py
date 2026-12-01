@@ -94,14 +94,11 @@ def test_a_release_selected_through_a_symlink_is_mounted_at_both_paths(tmp_path)
     assert f"{alias}:{alias}:ro" in volumes(argv)
 
 
-def test_no_tools_and_fpga(tmp_path):
+def test_no_tools_leaves_the_shells_tools_out(tmp_path):
     _, vivado = release(tmp_path)
     variables, argv = dry_run(tmp_path, "--no-tools", env={"XILINX_VIVADO": str(vivado)})
     assert "FINN_XILINX_ROOT" not in variables
     assert not [a for a in argv if a.startswith("XILINX_VIVADO")]
-    error = dry_run(tmp_path, "--fpga")
-    assert "--fpga needs the AMD tools" in error and "settings64.sh" in error
-    assert "not allowed with" in dry_run(tmp_path, "--fpga", "--no-tools")
 
 
 def test_licence_files_and_platforms_are_mounted_servers_are_not(tmp_path):
@@ -220,7 +217,7 @@ def test_a_host_without_git_mounts_no_git_directories(tmp_path):
 def test_a_jobs_install_root_and_release_bring_the_tools_in(tmp_path, layout):
     root, _ = release(tmp_path, layout)
     job = {"FINN_XILINX_PATH": str(root), "FINN_XILINX_VERSION": "2025.2"}
-    variables, argv = dry_run(tmp_path, "--fpga", env=job)
+    variables, argv = dry_run(tmp_path, env=job)
     assert variables["FINN_XILINX_ROOT"] == str(root)
     assert f"{root}:{root}:ro" in volumes(argv) and "FINN_XILINX_VERSION=2025.2" in argv
     # A symlinked root is mounted as the job names it, too.
@@ -248,9 +245,9 @@ def test_xilinx_vivado_wins_and_a_missing_install_root_stops(tmp_path):
         tmp_path, env={"FINN_XILINX_PATH": str(tmp_path / "none"), "FINN_XILINX_VERSION": "2025.2"}
     )
     assert "FINN_XILINX_PATH=" in error and "is not a directory" in error
-    # Only the path, or only the release, is not enough.
-    error = dry_run(tmp_path, "--fpga", env={"FINN_XILINX_PATH": str(root)})
-    assert "--fpga needs the AMD tools" in error
+    # Only the path, or only the release, brings no tools in.
+    variables, _ = dry_run(tmp_path, env={"FINN_XILINX_PATH": str(root)})
+    assert "FINN_XILINX_ROOT" not in variables
 
 
 def test_compose_file_is_refused(tmp_path):
@@ -293,7 +290,6 @@ def test_the_jobs_extra_goes_to_docker_run_as_given(tmp_path):
     warnings = []
     variables, argv = dry_run(
         tmp_path,
-        "--fpga",
         "--hostname",
         "agent7",
         "--volume",
@@ -394,9 +390,7 @@ def test_a_site_file_brings_the_kits_settings(tmp_path):
         "LSF_QUEUE": "medium",
         "FINN_DOCKER_EXTRA": "--network bridge -e IGNORED=1",
     }
-    _, argv = dry_run(
-        tmp_path, "--fpga", "--hostname", "agent7", "--", "true", env=job, warnings=warnings
-    )
+    _, argv = dry_run(tmp_path, "--hostname", "agent7", "--", "true", env=job, warnings=warnings)
     assert warnings == [
         "docker/run: FINN_DOCKER_EXTRA is ignored: FINN_SITE names the site's settings"
     ]

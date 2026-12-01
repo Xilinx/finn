@@ -58,7 +58,7 @@ Now you can invoke the simple dataflow build as follows, without Docker or in FI
 ::
 
   build_dataflow /path/to/model
-  ./docker/run --fpga --volume /path/to/model:/path/to/model -- build_dataflow /path/to/model
+  ./docker/run --volume /path/to/model:/path/to/model -- build_dataflow /path/to/model
 
 Depending on the chosen output products, the dataflow build will run for a while
 as it goes through the build phases:
@@ -272,7 +272,7 @@ You can launch the desired custom build flow from that folder, without Docker or
 
  cd /path/to/custom_build_dir
  python <name-of-build-flow>.py
- /path/to/finn/docker/run --fpga -- python <name-of-build-flow>.py
+ /path/to/finn/docker/run -- python <name-of-build-flow>.py
 
 ``docker/run`` mounts the working directory into the container at
 its own path and runs the command there.

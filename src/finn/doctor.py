@@ -7,7 +7,9 @@ A read-only report: it builds, fetches and writes nothing. It reads the AMD tool
 environment as FINN does (``finn.util.launcher``), and prints the entries of the
 release table (``finn.util.releases``) for the release in use. It exits with 1 if
 something is wrong (tools of different releases, HLS headers missing), not if
-something is merely absent: FINN without the AMD tools is a valid setup.
+something is merely absent: FINN without the AMD tools is a valid setup. With
+``--require-tools`` (for CI, before tests that need the tools), it also exits with 1
+unless Vivado, xelab, Vitis HLS and the HLS headers are usable.
 """
 
 import argparse
@@ -39,6 +41,7 @@ class Report:
     def __init__(self):
         self.findings: list[Finding] = []
         self.release: Optional[Release] = None
+        self.tools: dict[str, bool] = {}
 
     def add(self, section, label, state, detail=""):
         self.findings.append(Finding(section, label, state, detail))
@@ -241,7 +244,7 @@ def check_finn(report):
 def diagnose() -> Report:
     report = Report()
     check_finn(report)
-    tools = check_tools(report)
+    tools = report.tools = check_tools(report)
     host = check_host(report)
     state = check_xsi(report)
     xsi = state == "built" or (state == "first-use" and host["g++"] and host["headers"])
@@ -260,6 +263,18 @@ def diagnose() -> Report:
 
 _MARK = {OK: "ok  ", NOTE: "--  ", WARN: "warn", FAIL: "FAIL"}
 
+# What --require-tools asks for: what HLS synthesis, cppsim and rtlsim run.
+REQUIRED_TOOLS = {
+    "vivado": "Vivado",
+    "xelab": "xelab",
+    "hls": "Vitis HLS",
+    "headers": "HLS headers",
+}
+
+
+def missing_tools(report) -> list[str]:
+    return [name for key, name in REQUIRED_TOOLS.items() if not report.tools.get(key)]
+
 
 def render(report) -> str:
     sections: dict[str, list[str]] = {}
@@ -275,6 +290,11 @@ def main(argv=None) -> int:
         description="Report what this environment gives FINN. Changes nothing.",
     )
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
+    parser.add_argument(
+        "--require-tools",
+        action="store_true",
+        help="exit with 1 unless Vivado and Vitis HLS are usable (for CI)",
+    )
     args = parser.parse_args(argv)
     report = diagnose()
     if args.json:
@@ -289,7 +309,12 @@ def main(argv=None) -> int:
         )
     else:
         print(render(report))
-    return 1 if report.failed() else 0
+    missing = missing_tools(report) if args.require_tools else []
+    if missing:
+        set_up = any(launcher.amd_path(name) for name in launcher.AMD_VARIABLES)
+        hint = "" if set_up else " " + launcher.setup_hint()
+        print(f"finn doctor: not usable: {', '.join(missing)}.{hint}", file=sys.stderr)
+    return 1 if report.failed() or missing else 0
 
 
 if __name__ == "__main__":

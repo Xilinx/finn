@@ -3,6 +3,8 @@
 
 import pytest
 
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -105,6 +107,37 @@ def test_finn_doctor_runs_as_a_command(clean):
     )
     assert result.returncode == 0, result.stderr
     assert '"findings"' in result.stdout
+
+
+@pytest.mark.util
+def test_require_tools_fails_without_them_and_names_what_to_source(clean, capsys):
+    fake_amd_release(clean, "2025.2")
+    assert doctor.main(["--require-tools"]) == 1
+    error = capsys.readouterr().err
+    assert "not usable: Vivado, xelab, Vitis HLS, HLS headers" in error
+    assert f"source {clean}/2025.2/Vivado/settings64.sh" in error
+    assert doctor.main([]) == 0
+
+
+@pytest.mark.util
+def test_require_tools_passes_with_a_sourced_release(clean, monkeypatch, capsys):
+    source_fake_release(monkeypatch, *fake_amd_release(clean, "2025.2"))
+    assert doctor.main(["--require-tools"]) == 0
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.util
+def test_require_tools_names_the_tool_a_release_lacks(clean, monkeypatch, capsys):
+    tools = ("vivado", "vitis-run", "vitis_hls", "v++")
+    # Another xelab on PATH (a site's shim, say) would stand in for the missing one.
+    path = os.environ["PATH"].split(os.pathsep)
+    monkeypatch.setenv(
+        "PATH", os.pathsep.join(d for d in path if not shutil.which("xelab", path=d))
+    )
+    source_fake_release(monkeypatch, *fake_amd_release(clean, "2025.2", tools=tools))
+    assert doctor.main(["--require-tools"]) == 1
+    error = capsys.readouterr().err
+    assert "not usable: xelab." in error and "source" not in error
 
 
 @pytest.mark.util

@@ -31,7 +31,7 @@
 # using FINN. The custom build can be launched from its folder like this:
 # cd /path/to/folder && python build.py
 # or, in FINN's container:
-# cd /path/to/folder && /path/to/finn/docker/run --fpga -- python build.py
+# cd /path/to/folder && /path/to/finn/docker/run -- python build.py
 
 
 import finn.builder.build_dataflow as build

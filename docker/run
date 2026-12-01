@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Run a command in FINN's container, as a native shell would run it.
 
-    docker/run [--fpga | --no-tools] [--runtime NAME] [--release] [--notebook]
+    docker/run [--no-tools] [--runtime NAME] [--release] [--notebook]
                [--build | --no-build] [--dry-run] [--hostname NAME] [-v SRC:DST]
                [-e VAR[=VALUE]] [-- COMMAND...]
     docker/run --explain-site
@@ -15,7 +15,7 @@ shell, as natively: with XILINX_VIVADO set (a sourced settings64.sh, a site modu
 or a CI job's environment), the install root is mounted read-only and the container
 sources that release's settings64.sh. Without it, a job's FINN_XILINX_PATH and
 FINN_XILINX_VERSION (run-docker.sh's variables) do the same: the container finds the
-release under the install root. --fpga requires the tools; --no-tools leaves them out.
+release under the install root. --no-tools leaves them out.
 
 The image is built with `docker buildx bake` when it is missing (--build rebuilds
 it): finn:dev, finn:dev-<runtime> with --runtime (xrt, slash), finn:release with
@@ -65,9 +65,7 @@ def parse_args(argv):
         usage="%(prog)s [OPTIONS] [-- COMMAND...]",
         description=__doc__.split("\n\n")[0],
     )
-    tools = parser.add_mutually_exclusive_group()
-    tools.add_argument("--fpga", action="store_true", help="require the AMD tools")
-    tools.add_argument("--no-tools", action="store_true", help="leave the AMD tools out")
+    parser.add_argument("--no-tools", action="store_true", help="leave the AMD tools out")
     parser.add_argument("--runtime", action="append", default=[], help="image with this runtime")
     parser.add_argument(
         "--release", action="store_true", help="FINN from its wheel, not the checkout"
@@ -103,11 +101,6 @@ def amd_tools(args, env):
     vivado = None if args.no_tools else os.environ.get("XILINX_VIVADO")
     install = None if args.no_tools else job_install_root()
     if not vivado and not install:
-        if args.fpga:
-            fail(
-                "--fpga needs the AMD tools, but XILINX_VIVADO is not set. Source a release's "
-                "settings64.sh (or load the site's Vivado module) first."
-            )
         return False, []
     if vivado:
         # <root>/<release>/Vivado and <root>/Vivado/<release> alike: two levels up.

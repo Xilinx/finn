@@ -128,7 +128,7 @@ def unavailable_message() -> str:
             not_set_up(
                 "vivado",
                 "RTL simulation needs Vivado, but XILINX_VIVADO is not set "
-                "(in a container, use `docker/run --fpga`)",
+                "(in a container, set it up in the shell that runs `docker/run`)",
             )
         )
     if _build_failed:

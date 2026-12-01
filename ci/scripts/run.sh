@@ -5,6 +5,7 @@
 # environments remain separate.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-args=(--fpga --runtime "${FINN_RUNTIMES:-xrt}")
+args=(--runtime "${FINN_RUNTIMES:-xrt}")
 [ -z "${FINN_IMAGE:-}" ] || args+=(--no-build)
-exec "$root/docker/run" "${args[@]}" -- "$@"
+# finn doctor stops here, with its report, when the AMD tools are not usable.
+exec "$root/docker/run" "${args[@]}" -- bash -c 'finn doctor --require-tools && exec "$@"' run.sh "$@"

@@ -212,12 +212,12 @@ start it with the script ``docker/run`` in that checkout.
 
 5. Verify the installation with a few tests::
 
-     ./docker/run --fpga -- bash docker/quicktest.sh verify
+     ./docker/run -- bash docker/quicktest.sh verify
 
    This runs cppsim and RTL simulation and takes about half an hour. It is normal to see
    warnings during the tests: FINN uses warnings to inform users about certain conditions.
    Success: the last lines read ``All validation tests passed!``.
-   If ``docker/run`` says ``--fpga needs the AMD tools``, go back to step 3. Without the
+   If it stops with ``finn doctor: not usable``, go back to step 3. Without the
    AMD tools, run ``./docker/run -- ./scripts/quicktest-local.sh`` instead: it checks
    everything that needs no tools, in about a minute.
 
@@ -308,9 +308,8 @@ Running FINN
 ============
 
 Without Docker, run FINN's commands in the activated environment, in a shell where you
-set up the AMD tools. In the container, put ``./docker/run --fpga --`` before the same
-commands. ``--fpga`` makes the container require the AMD tools; leave it out for runs
-that need no tools.
+set up the AMD tools. In the container, put ``./docker/run --`` before the same
+commands; the container takes the AMD tools your shell has set up.
 
 Launch a Build with ``build_dataflow``
 **************************************
@@ -323,8 +322,8 @@ Without Docker, run a build from anywhere::
 The container sees the FINN checkout and the directory you start it from, at their own
 paths. For a model directory elsewhere, start it from there, or mount the directory::
 
-  cd /path/to/model && /path/to/finn/docker/run --fpga -- build_dataflow /path/to/model
-  ./docker/run --fpga -v "/path/to/model:/path/to/model" -- python /path/to/model/build.py
+  cd /path/to/model && /path/to/finn/docker/run -- build_dataflow /path/to/model
+  ./docker/run -v "/path/to/model:/path/to/model" -- python /path/to/model/build.py
 
 For Vitis/Alveo builds, add ``--runtime xrt`` in the container, which adds AMD's XRT
 runtime to it. Without Docker, source XRT's ``setup.sh`` as well. See :ref:`command_line`
@@ -350,7 +349,7 @@ Jupyter from.
 
 In the container, which serves them with token authentication, run::
 
-  ./docker/run --fpga --notebook
+  ./docker/run --notebook
 
 Open the token URL printed by Jupyter. ``JUPYTER_PORT`` defaults to 8888 and
 ``NETRON_PORT``, the port of the model views in the notebooks, to 8081. FINN serves
@@ -388,10 +387,11 @@ run::
   export XILINXD_LICENSE_FILE=2100@licence-server
   ./docker/run
 
-To require the tools (failing early if none are set up), or to leave them out::
+To leave the tools out, even when your shell has them::
 
-  ./docker/run --fpga
   ./docker/run --no-tools
+
+``./docker/run -- finn doctor`` shows what the container found.
 
 Environment variables
 *********************
@@ -420,7 +420,7 @@ This section is for existing users. FINN's earlier ``run-docker.sh`` and
 tools of your shell:
 
 * ``./run-docker.sh`` becomes ``./docker/run``; ``./run-docker.sh build_dataflow DIR``
-  becomes ``./docker/run --fpga -v DIR:DIR -- build_dataflow DIR``; ``./run-docker.sh notebook``
+  becomes ``./docker/run -v DIR:DIR -- build_dataflow DIR``; ``./run-docker.sh notebook``
   becomes ``./docker/run --notebook``.
 * Instead of ``FINN_XILINX_PATH`` and ``FINN_XILINX_VERSION``, source the release's
   ``settings64.sh`` before ``docker/run``. ``docker/run`` still reads the two variables when
