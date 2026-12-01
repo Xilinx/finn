@@ -172,12 +172,6 @@ def main(argv=None):
     volumes += tool_volumes
     crossing = container.TEST_VARIABLES + (container.TOOL_VARIABLES if tools else ())
     volumes += container.path_volumes(os.environ, crossing)
-    if os.environ.get("COMPOSE_FILE"):
-        fail(
-            "COMPOSE_FILE is not read: docker/run starts the container with `docker run`; "
-            f"pass a site's settings in a site file ({container.SITE}), or as --hostname, "
-            "--volume and --env"
-        )
     try:
         site, remote = site_arguments(tools)
         if remote:

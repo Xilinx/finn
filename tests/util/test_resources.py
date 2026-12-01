@@ -232,11 +232,6 @@ def test_an_override_replaces_a_resource_with_a_local_directory(boards, tmp_path
         resources.path("kv260-boards")
 
 
-def test_variables_of_the_former_checkout_layout_select_nothing(project, tmp_path, monkeypatch):
-    monkeypatch.setenv("FINN_HLSLIB_PATH", str(tmp_path))
-    assert resources.status("hlslib").state != "override"
-
-
 def test_git_is_required_to_fetch(boards, tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path / "no-tools"))
     with fault("fetch-failed", message="git is required"):

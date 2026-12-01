@@ -250,11 +250,6 @@ def test_xilinx_vivado_wins_and_a_missing_install_root_stops(tmp_path):
     assert "FINN_XILINX_ROOT" not in variables
 
 
-def test_compose_file_is_refused(tmp_path):
-    error = dry_run(tmp_path, env={"COMPOSE_FILE": "site.yaml"})
-    assert "COMPOSE_FILE is not read" in error and "--volume" in error
-
-
 def test_the_host_name(tmp_path):
     variables, argv = dry_run(tmp_path, "--hostname", "agent7")
     assert variables["FINN_HOSTNAME"] == "agent7"
