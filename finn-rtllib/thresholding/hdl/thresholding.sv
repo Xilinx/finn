@@ -326,9 +326,7 @@ module thresholding #(
 			// the stage has slots beyond N. A register here, even reset, would be
 			// merged into one high-fanout flip-flop on the critical path.
 			uwire  scope;
-			if(SCOPE_REDUCE == 0) begin : genScopeAll
-				assign	scope = 1;
-			end : genScopeAll
+			if(SCOPE_REDUCE == 0)  assign  scope = 1;
 			else begin : genScope
 				logic  Scope = 'x;
 				always_ff @(posedge clk)  Scope <= p.ptr[M-1:SN+1] < 2**stage - SCOPE_REDUCE;
