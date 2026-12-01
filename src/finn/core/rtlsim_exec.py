@@ -47,7 +47,8 @@ from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 from finn.util.launcher import run_tool
 from finn.util.rtlsim import dat_file_to_numpy_array, mlo_prehook_func_factory
 
-finnxsi = xsi if xsi.is_available() else None
+# loads finn_xsi on first use; raises with xsi.unavailable_reason() if it cannot
+finnxsi = xsi
 
 
 def has_s_axis_port(node_onnx: NodeProto, node_inp_ind: int) -> bool:
@@ -177,7 +178,6 @@ def rtlsim_exec_cppxsi(
     LIVENESS_THRESHOLD can only increase it.
     throttle_cycles will be used to pause the input stream every time an input frame is finished.
     """
-    assert finnxsi is not None, "finn_xsi not available. Run: python -m finn.xsi.setup"
     # TODO: support running functional rtlsim with real I/O data
     # TODO: support running with multiple inputs/outputs
     timeout_estimate = timeout_cycles
@@ -374,7 +374,6 @@ def rtlsim_exec_finnxsi(
     - pre_hook : hook function to be called before sim start (after reset)
     - post_hook : hook function to be called after sim end
     """
-    assert finnxsi is not None, "finn_xsi not available. Run: python -m finn.xsi.setup"
     # ensure stitched ip project already exists
     assert os.path.isfile(
         model.get_metadata_prop("wrapper_filename")

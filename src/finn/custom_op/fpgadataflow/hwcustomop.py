@@ -38,7 +38,8 @@ from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import get_tr
 from finn.util.basic import get_watchdog_timeout_cycles, is_versal
 from finn.util.mlo import DMA_DATA_BITS
 
-finnxsi = xsi if xsi.is_available() else None
+# loads finn_xsi on first use; raises with xsi.unavailable_reason() if it cannot
+finnxsi = xsi
 
 # Clock period (ns) up to which the on-chip memstream selects its high-performance
 # implementation by default, i.e. for target clocks of at least 400 MHz.
