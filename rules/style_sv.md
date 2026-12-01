@@ -12,7 +12,7 @@ Do not use `` `timescale`` directives. Simulation time units are set globally by
 
 ## Naming
 
-Signals that represent registers are named in capital camel case. They are always initialized. The initialization value must be identical to the value assigned in the reset branch of the corresponding always_ff block. If the reset value is semantically irrelevant, `'x` is used in both places, granting the synthesis tool full freedom in control set assignment.
+Signals that represent registers are named in capital camel case. They are always initialized. The initialization value must be identical to the value assigned in the reset branch of the corresponding always_ff block. If the reset value is semantically irrelevant, `'x` is used in both places, granting the synthesis tool full freedom in control set assignment. Memory read pipelines are the exception, see [Memory Read Pipelines](#memory-read-pipelines).
 
 Signals that represent combinatorial compute are named in lower snake case. Their pure declarations have no initializer. For simple combinatorial computations by a single expression, continuous assigns are preferred over always_comb blocks. If all inputs to such a computation are available at the point of declaration, a uwire declaration fused with an immediate continuous assignment is used. The declaration as a uwire net is preferred over a logic variable if allowed by the use of the signal, i.e. when it is not the target of a procedural assignment.
 
@@ -33,6 +33,26 @@ Modules designated for instantiation by the Vivado IP Integrator use standard AX
 ## Resets
 
 Resets are always synchronous. Non-AXI modules use active-high `rst`. AXI IP Integrator modules use active-low `aresetn`.
+
+## Memory Read Pipelines
+
+On-chip memories (LUTRAM, BRAM, and URAM on Versal) can be initialized but offer no reset of their contents. Memories with undefined initial contents are declared without an initializer, and so are the registers of a memory read pipeline that the synthesis tool is to merge into the RAM primitive: the read latch and the output registers of a BRAM or URAM, and likewise the register after an asynchronous LUTRAM read when the same code serves both. These registers have no reset either. An initializer on the read latch keeps Vivado from merging the output register into the BRAM (`[Synth 8-7052] ... no optional output register could be merged`), which leaves a fabric register per bit and a slower path. The validity of the data is tracked by a separate, resettable valid pipeline. Comment the declarations as merged registers:
+
+```
+(* RAM_STYLE = RAM_STYLE *)  dat_t  Mem[DEPTH];
+always_ff @(posedge clk) begin
+	if(we)  Mem[wr_addr] <= idat;
+end
+
+// read pipeline merged into the RAM: neither initializer nor reset
+dat_t  Reg[PIPE_DEPTH];
+always_ff @(posedge clk) begin
+	if(re) begin
+		for(int unsigned  i = 0; i < PIPE_DEPTH-1; i++)  Reg[i] <= Reg[i+1];
+		Reg[PIPE_DEPTH-1] <= Mem[rd_addr];
+	end
+end
+```
 
 ## Formatting
 
@@ -91,6 +111,20 @@ localparam int unsigned  NUM_PHASES = 1 + (A > 0) + (B > 0);
 logic [$clog2(NUM_PHASES)-1:0]  Phase;
 ```
 
+## Beware of int'() of Narrow Signed Operands in Unsigned Expressions
+
+A cast `int'(j)` of a narrow signed operand must sign-extend it (IEEE 1800-2017 §6.24.1). Vivado synthesis (up to 2026.2) zero-extends it instead when the surrounding expression is unsigned, e.g. through an unsigned literal or an `int unsigned` parameter, while simulation is correct and no warning is issued. A computed index such as `tap[(S-2-int'(j))*G + g]` with `int unsigned` generics thus reads the wrong element for every negative `j`. Use `32'(j)`, `int'(signed'(j))` or an all-signed expression, or select with constant indices:
+
+```systemverilog
+// WRONG in synthesis: j = -1 becomes 3 under the unsigned S and G
+ODat <= tap[(S-2-int'(j))*G + g];
+
+// OK: constant indices
+for(int unsigned  k = 0; k < S; k++) begin
+	if(j == int'(S)-2-int'(k))  ODat <= tap[k*G + g];
+end
+```
+
 ## Operator Ordering: MUX before ADD
 
 When a conditional selects between advancing a value or keeping it, prefer MUX-then-ADD over ADD-then-MUX. That is, mux the addend and feed a single adder rather than computing both sums and muxing the results. An input MUX can typically be merged into the same LUT level that implements the addition. A terminal MUX always costs an extra LUT level.
@@ -101,6 +135,38 @@ Avoid: `result = sel? (base + inc) : base`
 The same principle applies to any associative operator (subtraction, OR-combine, etc.) where one branch is the identity element.
 
 ## Design Patterns
+
+### Counters
+
+A counter that only marks the end of a period of N steps (a wrapping modulo counter whose value is not used otherwise) is a signed down counter through `N-2, ..., 1, 0, -1`. The sign bit of `-1` marks the last step, a register bit without any comparator, and the reload follows the MUX-before-ADD rule. Declared as `[$clog2(N-1):0]`, the counter has at least one bit and needs no width workaround; for N = 1 it degenerates into a constant `-1`, i.e. every step is the last.
+
+```
+logic signed [$clog2(N-1):0]  Cnt = N-2;
+uwire  last = Cnt[$left(Cnt)];
+always_ff @(posedge clk) begin
+	if(rst)      Cnt <= N-2;
+	else if(en)  Cnt <= Cnt + (last? N-1 : -1);
+end
+```
+
+Periods of varying length, such as a first distance different from the stride that follows, use the same scheme with the respective reload addend.
+
+If the count itself matters and must run through `0, 1, ..., N-1`, the end of the period is detected by the one-bits of `N-1` alone: within this range, `N-1` is the first value that has all of them set.
+
+```
+uwire  last = !((N-1) & ~Cnt);
+...	Cnt <= Cnt + (last? 1-N : 1);
+```
+
+For timing, the detection can be registered into a flag `Lst` beside the count. It then detects `N-2` instead, by the one-bits of `N-2` and always the LSB, which would otherwise trigger a second time at `N-1` whenever `N-2` is even. For N = 1, `Lst` is a constant 1.
+
+```
+localparam int unsigned  MASK = (N-2) | 1;
+...	if(en) begin
+		Cnt <= Cnt + (Lst? 1-N : 1);
+		Lst <= (Cnt & MASK) == ((N-2) & MASK);
+	end
+```
 
 ### Free-Running Pipeline
 

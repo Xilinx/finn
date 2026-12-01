@@ -163,7 +163,8 @@ module swg_cyclic_buffer_addressable #(
 );
 
     (*ram_style=RAM_STYLE*) logic [WIDTH-1:0] Ram[DEPTH];
-    logic [WIDTH-1:0]  Out = 'x;
+    // read latch merged into the RAM: no initializer (style_sv.md)
+    logic [WIDTH-1:0]  Out;
     always_ff @(posedge clk) begin
         if (read_enable)  Out <= Ram[read_addr];
         if (write_enable) Ram[write_addr] <= data_in;
