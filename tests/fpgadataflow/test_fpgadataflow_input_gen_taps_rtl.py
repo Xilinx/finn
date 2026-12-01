@@ -3,9 +3,9 @@
 
 """Run finn-rtllib/input_gen/tb/input_gen_taps_tb.sv in xsim for parallel-tap
 specifications with the bank mapping, phase and capacity finn.util.taps
-derives: InnerShuffle transposes (also against the dedicated inner_shuffle),
-depthwise pixel lanes and parallel windows. With full-rate handshakes, the
-testbench also checks that the capacity is stall-free."""
+derives: InnerShuffle transposes, depthwise pixel lanes and parallel windows.
+With full-rate handshakes, the testbench also checks that the capacity is
+stall-free."""
 
 import pytest
 
@@ -17,19 +17,12 @@ from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
 
 RTLLIB = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib")
-SOURCES = [
-    "input_gen/hdl/input_gen.sv",
-    "skid/skid.sv",
-    "fifo/hdl/fifo.sv",
-    "inner_shuffle/elasticmem.sv",
-    "inner_shuffle/inner_shuffle.sv",
-    "input_gen/tb/input_gen_taps_tb.sv",
-]
+SOURCES = ["input_gen/hdl/input_gen.sv", "input_gen/tb/input_gen_taps_tb.sv"]
 
 
-def inner_shuffle(r, j, s, dut=0):
+def inner_shuffle(r, j, s):
     "InnerShuffle (R, J) -> (J, R) with S elements per beat (testbench MODE 1)."
-    return taps.inner_shuffle_spec(r, j, s), {"MODE": 1, "DUT": dut, "R": r, "J": j, "S": s}
+    return taps.inner_shuffle_spec(r, j, s), {"MODE": 1, "R": r, "J": j, "S": s}
 
 
 def lanes(h, w, cf, kh, kw, sh, sw, dh, dw, n_lanes):
@@ -70,7 +63,10 @@ def window(h, w, kh, kw, s, d, par_rows):
         pytest.param(inner_shuffle(8, 4, 4), id="is-r8-j4-s4"),
         pytest.param(inner_shuffle(16, 12, 8), id="is-r16-j12-s8"),
         pytest.param(inner_shuffle(16, 16, 16), id="is-r16-j16-s16"),
-        pytest.param(inner_shuffle(6, 4, 2, dut=1), id="is-r6-j4-s2-dedicated"),
+        # skew mod a non-power-of-two bank count
+        pytest.param(inner_shuffle(9, 12, 3), id="is-r9-j12-s3"),
+        pytest.param(inner_shuffle(15, 20, 5), id="is-r15-j20-s5"),
+        pytest.param(inner_shuffle(6, 4, 2), id="is-r6-j4-s2"),
         pytest.param(lanes(6, 6, 1, 3, 3, 1, 1, 1, 1, 2), id="lanes-6x6-k3-L2"),
         pytest.param(lanes(9, 9, 3, 3, 3, 2, 2, 1, 1, 2), id="lanes-9x9-cf3-s2-L2"),
         pytest.param(lanes(12, 9, 1, 3, 2, 1, 2, 2, 3, 3), id="lanes-12x9-d2x3-L3"),
@@ -90,8 +86,7 @@ def test_fpgadataflow_input_gen_taps_rtl(case, full_rate, finn_test_seed):
         "SEED": finn_test_seed % (1 << 31),
         "FULL_RATE": int(full_rate),
     }
-    if generics.get("DUT", 0) == 0:
-        generics.update(taps.generics(spec))
+    generics.update(taps.generics(spec))
 
     sim_dir = make_build_dir("input_gen_taps_tb_")
     with open(os.path.join(sim_dir, "tb.prj"), "w") as f:

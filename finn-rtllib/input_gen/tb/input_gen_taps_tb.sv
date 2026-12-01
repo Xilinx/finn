@@ -9,10 +9,8 @@
  *  The specification is a generic nest (MODE 0: NEST_*, PAR_*), the
  *  InnerShuffle transpose (MODE 1: R x J, S elements per beat) or the
  *  depthwise pixel lanes (MODE 2: H, W, CF, KH, KW, SH, SW, DH, DW, L).
- *  DUT 0 is input_gen, DUT 1 (MODE 1 only) the dedicated inner_shuffle on
- *  the same specification. Atom values are their global input index. Every
- *  output beat (all taps), and for input_gen the olst/odone flags, are
- *  checked against the nest; FULL_RATE checks the
+ *  Atom values are their global input index. Every output beat (all taps)
+ *  and its olst/odone flags are checked against the nest; FULL_RATE checks the
  *  stall-free schedule (read k at max(read k-1 + 1, arrival of its last
  *  atom's input beat) plus a constant), otherwise both handshakes are
  *  randomized (~70% active).
@@ -20,7 +18,6 @@
 
 module input_gen_taps_tb #(
 	int unsigned  MODE = 0,
-	int unsigned  DUT  = 0,
 	int unsigned  FRAMES = 3,
 	int unsigned  SEED = 1,
 	bit  FULL_RATE = 0,
@@ -136,35 +133,16 @@ module input_gen_taps_tb #(
 	uwire [D-1:0]  olst;
 	uwire [D-1:0]  odone;
 	logic  ordy;
-	localparam bit  CHECK_FLAGS = DUT == 0;
-	initial begin
-		if((DUT == 1) && (MODE != 1)) begin
-			$error("DUT 1 (inner_shuffle) only exists for MODE 1.");
-			$finish;
-		end
-	end
-
-	if(DUT == 0) begin : genInputGen
-		input_gen #(
-			.DATA_WIDTH(ATOM_BITS), .I(I), .FM_SIZE(FM_SIZE),
-			.D(D), .DIMS(DIMS), .COEFS(COEFS),
-			.P(P), .PDIMS(PDIMS), .PCOEFS(PCOEFS), .B(B),
-			.NB(NB), .K(K), .SKEW(SKEW), .Q(Q), .G(G), .PHASE(PHASE), .ROW_OR(ROW_OR), .ADDR_REG(ADDR_REG), .CAP(CAP)
-		) dut (
-			.clk, .rst,
-			.idat, .ivld, .irdy,
-			.odat, .ovld, .olst, .odone, .ordy
-		);
-	end : genInputGen
-	else begin : genShuffle
-		inner_shuffle #(.BITS(ATOM_BITS), .I(R), .J(J), .SIMD(S)) dut (
-			.clk, .rst,
-			.idat, .ivld, .irdy,
-			.odat, .ovld, .ordy
-		);
-		assign	olst  = 'x;
-		assign	odone = 'x;
-	end : genShuffle
+	input_gen #(
+		.DATA_WIDTH(ATOM_BITS), .I(I), .FM_SIZE(FM_SIZE),
+		.D(D), .DIMS(DIMS), .COEFS(COEFS),
+		.P(P), .PDIMS(PDIMS), .PCOEFS(PCOEFS), .B(B),
+		.NB(NB), .K(K), .SKEW(SKEW), .Q(Q), .G(G), .PHASE(PHASE), .ROW_OR(ROW_OR), .ADDR_REG(ADDR_REG), .CAP(CAP)
+	) dut (
+		.clk, .rst,
+		.idat, .ivld, .irdy,
+		.odat, .ovld, .olst, .odone, .ordy
+	);
 
 	//=== Expected Output ===================================================
 	typedef struct {
@@ -248,7 +226,7 @@ module input_gen_taps_tb #(
 						if(odat[t] !== e.base + OFS[t])  bad = 1;
 						if(e.base + OFS[t] > last)  last = e.base + OFS[t];
 					end
-					if(CHECK_FLAGS && ((olst !== e.lst) || (odone !== e.done)))  bad = 1;
+					if((olst !== e.lst) || (odone !== e.done))  bad = 1;
 					if(bad) begin
 						if(Errors < 5) begin
 							$write("Output #%0d: got", OutCnt);
@@ -266,7 +244,7 @@ module input_gen_taps_tb #(
 						ofs = Cycle - ideal;
 						FirstOut = Cycle;
 					end
-					else if(FULL_RATE && (DUT == 0) && (Cycle - ideal != ofs)) begin
+					else if(FULL_RATE && (Cycle - ideal != ofs)) begin
 						if(Errors < 5)  $error("Output #%0d at cycle %0d, %0d cycle(s) behind the stall-free schedule.", OutCnt, Cycle, Cycle - ideal - ofs);
 						Errors++;
 					end
@@ -280,8 +258,8 @@ module input_gen_taps_tb #(
 
 		if(InCnt  != IN_WORDS)   begin $error("Accepted %0d of %0d input beats.", InCnt, IN_WORDS); Errors++; end
 		if(OutCnt != OUT_TOTAL)  begin $error("Observed %0d of %0d outputs.", OutCnt, OUT_TOTAL); Errors++; end
-		$display("RESULT %s MODE=%0d DUT=%0d B=%0d I=%0d DIMS=%p COEFS=%p PDIMS=%p PCOEFS=%p: %0d/%0d out, %0d/%0d in, %0d error(s), cycles %0d..%0d",
-			Errors? "FAIL" : "PASS", MODE, DUT, B, I, DIMS, COEFS, PDIMS, PCOEFS, OutCnt, OUT_TOTAL, InCnt, IN_WORDS, Errors, FirstOut, LastOut);
+		$display("RESULT %s MODE=%0d B=%0d I=%0d DIMS=%p COEFS=%p PDIMS=%p PCOEFS=%p: %0d/%0d out, %0d/%0d in, %0d error(s), cycles %0d..%0d",
+			Errors? "FAIL" : "PASS", MODE, B, I, DIMS, COEFS, PDIMS, PCOEFS, OutCnt, OUT_TOTAL, InCnt, IN_WORDS, Errors, FirstOut, LastOut);
 		$finish;
 	end
 

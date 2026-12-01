@@ -348,7 +348,8 @@ module input_gen #(
 		d.dml    = rem / K;
 		d.dr     = rem % K;
 		d.dq     = drow - dh*int'(Q);
-		d.dhs    = ((dh % int'(GM)) + GM) % GM;
+		// all signed: an unsigned GM would make dh unsigned as well
+		d.dhs    = ((dh % int'(GM)) + int'(GM)) % int'(GM);
 		d.dalpha = drow*int'(K) + d.dr;
 		return  d;
 	endfunction : decomp
@@ -911,6 +912,17 @@ module input_gen #(
 		if(!rst) begin
 			assert(longint'(ptr_t'(Rp - Wp)) == SRp - SWp)                   else $error("%m: Rp/Wp difference wrapped.");
 			assert(longint'(Cap) == SWp - SFp + I - longint'(BUF_SIZE) - 1) else $error("%m: capacity count wrapped.");
+			// the bank digits of Rd against those of the unbounded read pointer
+			begin
+				automatic longint  row = SRp / (K*NB);
+				automatic dig_t  e = '{ default: 0 };
+				e.r     = K  > 1? SRp % K : 0;
+				e.ml    = NB > 1? (SRp / K) % NB : 0;
+				e.qr    = Q  > 1? row % Q : 0;
+				e.hs    = GM > 1? (row / Q) % GM : 0;
+				e.alpha = row*K + SRp % K;
+				assert(Rd == e) else $error("%m: read digits %p, expected %p at Rp %0d.", Rd, e, SRp);
+			end
 		end
 	end
 	// synthesis translate_on
