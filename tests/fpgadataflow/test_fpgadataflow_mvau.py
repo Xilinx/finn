@@ -909,14 +909,25 @@ def test_fpgadataflow_rtl_mvau(
     )
 
 
-@pytest.mark.parametrize("mh", [32])
-@pytest.mark.parametrize("mw", [16])
-@pytest.mark.parametrize("n_vectors", [32])
+@pytest.mark.parametrize(
+    "shape_fold",
+    [
+        # mh, mw, n_vectors, pe, simd, th.
+        (32, 16, 32, 1, 1, 1),
+        (32, 16, 32, 1, 8, 1),
+        (32, 16, 32, 1, 16, 1),
+        (32, 16, 32, 32, 1, 1),
+        (32, 16, 32, 32, 8, 1),
+        (32, 16, 32, 32, 16, 1),
+        # TH > 1 cases.
+        (729, 52, 6, 9, 4, 3),
+        (52, 729, 6, 4, 9, 3),
+    ],
+    ids=lambda v: "mh%d-mw%d-nv%d-pe%d-simd%d-th%d" % v,
+)
 # leading dims of both operands: [1, 1] gives 4D (batch, heads) inputs, [1] gives 3D
 # inputs as in per-head attention matmuls
 @pytest.mark.parametrize("lead_dims", [[1, 1], [1]])
-@pytest.mark.parametrize("pe", [1, 32])
-@pytest.mark.parametrize("simd", [1, 8, 16])
 @pytest.mark.parametrize(
     "idt_wdt", [[DataType["INT8"], DataType["INT8"]], [DataType["INT4"], DataType["INT4"]]]
 )
@@ -928,12 +939,19 @@ def test_fpgadataflow_rtl_mvau(
 @pytest.mark.fpgadataflow
 @pytest.mark.slow
 @pytest.mark.vivado
-def test_fpgadataflow_rtl_dynamic_mvau(
-    mh, mw, n_vectors, lead_dims, pe, simd, idt_wdt, part, impl_style
-):
+def test_fpgadataflow_rtl_dynamic_mvau(shape_fold, lead_dims, idt_wdt, part, impl_style):
+    mh, mw, n_vectors, pe, simd, th = shape_fold
+
     # if 7 series and rtl selected, skip because narrow range can't be ensured for the second input
     if part == "xc7z020clg400-1" and impl_style == "rtl":
         pytest.skip("Skip test because narrow range can't be ensured for the second input")
+
+    # Tiled MVAU (TH>1) only exists in the RTL backend and requires DSP58 (Versal).
+    if th > 1:
+        if impl_style != "rtl":
+            pytest.skip("Tiled MVAU (TH>1) is only implemented by the RTL backend")
+        if part != "xcvc1902-vsva2197-2MP-e-S":
+            pytest.skip("Tiled MVAU (TH>1) is only supported on Versal (DSP58)")
 
     clk_ns = 4
 
@@ -983,10 +1001,16 @@ def test_fpgadataflow_rtl_dynamic_mvau(
         % impl_style: {
             "PE": pe,
             "SIMD": simd,
+            "TH": th,
             "resType": "auto",
         },
     }
     model = model.transform(ApplyConfig(folding_config))
+    inst = getCustomOp(model.graph.node[0])
+    for attr, expected in folding_config["MVAU_%s_0" % impl_style].items():
+        assert (
+            inst.get_nodeattr(attr) == expected
+        ), f"Config not applied: {attr}={inst.get_nodeattr(attr)}, expected {expected}"
     model = model.transform(MinimizeWeightBitWidth())
     model = model.transform(MinimizeAccumulatorWidth())
     # make sure the changed datatypes are propagated through the network
