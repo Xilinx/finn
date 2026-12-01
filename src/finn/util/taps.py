@@ -132,17 +132,23 @@ def full_period_frames(spec: Spec, bm: BankMap) -> int:
 def conflict(spec: Spec, bm: BankMap, frames: int) -> str | None:
     """None if the mapping is conflict-free over ``frames`` frames, else the reason."""
     rd = spec.reads(frames)
-    bk = bm.bank(rd)
-    for t in range(rd.shape[0]):
-        if len(np.unique(rd[t])) < rd.shape[1]:
-            return "overlap"  # the same atom twice in one beat, no mapping helps
-        if len(np.unique(bk[t])) < rd.shape[1]:
-            return f"read conflict at beat {t}"
+    if _row_has_duplicate(rd).any():
+        return "overlap"  # the same atom twice in one beat, no mapping helps
+    hit = _row_has_duplicate(bm.bank(rd))
+    if hit.any():
+        return f"read conflict at beat {int(np.argmax(hit))}"
     if spec.i > 1:
         w = np.arange(spec.fm * frames // spec.i)[:, None] * spec.i + np.arange(spec.i)[None, :]
-        if any(len(np.unique(x)) < spec.i for x in bm.bank(w)):
+        if _row_has_duplicate(bm.bank(w)).any():
             return "write conflict"
     return None
+
+
+def _row_has_duplicate(a: np.ndarray) -> np.ndarray:
+    """Per row of ``a``, whether any value occurs twice."""
+    if a.shape[1] < 2:
+        return np.zeros(a.shape[0], dtype=bool)
+    return np.asarray((np.diff(np.sort(a, axis=1), axis=1) == 0).any(axis=1))
 
 
 def constant_delta(spec: Spec, bm: BankMap, frames: int) -> bool:
@@ -208,18 +214,32 @@ def phase_table(spec: Spec, bm: BankMap, mask: int) -> dict[tuple[int, ...], dic
     return table
 
 
-def phase_ok(spec: Spec, bm: BankMap, mask: int, frames: int) -> bool:
-    """Whether the phase table gives the row of every tap of every beat."""
+def _phase_lookup(
+    spec: Spec, bm: BankMap, mask: int, frames: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per beat and tap: the row offset the phase table gives (None as
+    INT64 minimum), the actual row offset, and the row of the beat's base."""
     sel = [d for n, d in enumerate(DIGITS) if mask >> n & 1]
     table = phase_table(spec, bm, mask)
+    radices = [bm.radix(d) for d in sel]
+    missing = np.iinfo(np.int64).min
+    flat = np.full((max(1, math.prod(radices)), bm.nb), missing, dtype=np.int64)
+    for vals, row in table.items():
+        idx = int(np.ravel_multi_index(vals, radices)) if sel else 0
+        for bank, ofs in row.items():
+            flat[idx, bank] = ofs
     base = spec.bases(frames)
     dg = bm.digits(base)
-    for n, b in enumerate(base.tolist()):
-        row = table[tuple(int(dg[d][n]) for d in sel)]
-        for o in spec.offsets().tolist():
-            if row.get(int(bm.bank(b + o))) != int(bm.row(b + o) - bm.row(b)):
-                return False
-    return True
+    idx = np.ravel_multi_index([dg[d] for d in sel], radices) if sel else np.zeros_like(base)
+    rd = base[:, None] + spec.offsets()[None, :]
+    given = flat[np.asarray(idx)[:, None], bm.bank(rd)]
+    return given, bm.row(rd) - bm.row(base)[:, None], bm.row(base)
+
+
+def phase_ok(spec: Spec, bm: BankMap, mask: int, frames: int) -> bool:
+    """Whether the phase table gives the row of every tap of every beat."""
+    given, actual, _ = _phase_lookup(spec, bm, mask, frames)
+    return bool((given == actual).all())
 
 
 def phase_bits(bm: BankMap, mask: int) -> int:
@@ -241,16 +261,9 @@ def phase_mask(spec: Spec, bm: BankMap) -> int | None:
 def row_or_ok(spec: Spec, bm: BankMap, mask: int) -> bool:
     """Whether the row offsets never share a bit with the row of the read
     pointer, so that the RTL may OR them instead of adding."""
-    sel = [d for n, d in enumerate(DIGITS) if mask >> n & 1]
-    table = phase_table(spec, bm, mask)
-    base = spec.bases(full_period_frames(spec, bm))
-    dg = bm.digits(base)
-    for n, b in enumerate(base.tolist()):
-        row = int(bm.row(b))
-        for ofs in table[tuple(int(dg[d][n]) for d in sel)].values():
-            if ofs < 0 or (row & ofs):
-                return False
-    return True
+    given, _, row = _phase_lookup(spec, bm, mask, full_period_frames(spec, bm))
+    used = given != np.iinfo(np.int64).min
+    return bool(((given >= 0) & ((given & row[:, None]) == 0) | ~used).all())
 
 
 def r_flags(fm: int, dims: list[int], coefs: list[int]) -> list[bool]:
@@ -280,12 +293,14 @@ def _free_after(spec: Spec, frames: int) -> np.ndarray:
     return np.append(base[1:], spec.fm * frames)
 
 
-def schedule(spec: Spec, cap: int, frames: int, lat: int, fp_delay: int) -> np.ndarray:
+def schedule_rw(
+    spec: Spec, cap: int, frames: int, lat: int, fp_delay: int
+) -> tuple[np.ndarray, np.ndarray]:
     """Read issue cycles of the banked input_gen with input always valid and
     output always ready: a read issues once its last atom has been written
     ``lat`` cycles before; an input beat is written while the atoms held,
     freed ``fp_delay`` cycles after their last read issued, plus the beat
-    fit ``cap``."""
+    fit ``cap``. Returns the read issue cycles and the input write cycles."""
     need = spec.reads(frames).max(axis=1)
     fpa = _free_after(spec, frames)
     nwords = spec.fm * frames // spec.i
@@ -308,7 +323,22 @@ def schedule(spec: Spec, cap: int, frames: int, lat: int, fp_delay: int) -> np.n
         t += 1
         if t > 100 * (len(need) + nwords) + 1000:
             raise RuntimeError("input_gen schedule deadlocks")
-    return tau
+    return tau, wtime
+
+
+def schedule(spec: Spec, cap: int, frames: int, lat: int, fp_delay: int) -> np.ndarray:
+    """The read issue cycles of ``schedule_rw``."""
+    return schedule_rw(spec, cap, frames, lat, fp_delay)[0]
+
+
+def _fp_history(
+    spec: Spec, tau: np.ndarray, frames: int, fp_delay: int, horizon: int
+) -> np.ndarray:
+    """Free pointer seen by the write side at each cycle below ``horizon``:
+    the one after the reads issued ``fp_delay`` cycles before (nondecreasing)."""
+    fpa = _free_after(spec, frames)
+    last = np.searchsorted(tau, np.arange(horizon) - fp_delay, side="right") - 1
+    return np.where(last >= 0, fpa[np.maximum(last, 0)], 0)
 
 
 def stall_free_cap(spec: Spec, addr_reg: bool = False, frames: int = 4) -> int:
@@ -318,16 +348,30 @@ def stall_free_cap(spec: Spec, addr_reg: bool = False, frames: int = 4) -> int:
     bank addresses of ADDR_REG) and frees the atoms then, which admits the
     next write a cycle later; writes are visible to the issue a cycle after
     they happen.
+
+    Closed form of ``schedule_rw``: unbounded, word w is written in cycle w
+    and read k issues at max(tau[k-1] + 1, need[k] // I + lat). A capacity
+    keeps this schedule iff the writes it delays under the resulting free
+    pointer history still precede the reads that need them.
     """
     lat, fp_delay = 1, 1 + int(addr_reg)
+    wn = spec.reads(frames).max(axis=1) // spec.i
+    nwords = spec.fm * frames // spec.i
+    k = np.arange(len(wn))
+    tau = np.maximum.accumulate(wn + lat - k) + k
+    tau = tau - min(0, int(tau[0]))
+    horizon = int(max(tau[-1], nwords)) + fp_delay + 2
+    fpd = _fp_history(spec, tau, frames, fp_delay, horizon)
+    w = np.arange(nwords)
 
     def ok(cap: int) -> bool:
-        try:
-            return bool(np.array_equal(schedule(spec, cap, frames, lat, fp_delay), ref))
-        except RuntimeError:
+        lim = (w + 1) * spec.i - cap
+        if lim[-1] > fpd[-1]:
             return False
+        t_w = np.maximum(np.searchsorted(fpd, lim, side="left"), w)
+        wt = np.maximum.accumulate(t_w - w) + w
+        return bool(np.all(wt[wn] <= tau - lat))
 
-    ref = schedule(spec, 1 << 40, frames, lat, fp_delay)
     hi = max(1, spec.i)
     while not ok(hi):
         hi *= 2
