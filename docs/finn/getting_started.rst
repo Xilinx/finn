@@ -4,438 +4,95 @@
 Getting Started
 ***************
 
-FINN is a Python package. You install it once, then you use it from a shell, a Python
-script or a Jupyter notebook.
+.. note::
 
-FINN uses the AMD tools (Vivado, Vitis HLS and Vitis) for synthesis and simulation.
-It does not install them. It uses the release that your shell has set up, as every
-AMD tool does. Without the AMD tools, FINN still imports, transforms and estimates
-models, and generates code.
+   **This page is a temporary placeholder.** The Getting Started guide is being
+   rewritten for FINN's new installation and will replace this page soon. Until then,
+   the install and run sections give the commands only, without explanation.
+   ``docker/README.md`` in the repository describes the container and every variable,
+   and ``finn doctor`` reports what FINN finds on your machine.
+
+FINN is a Python package for Linux (Python 3.12 or later). It uses the AMD tools
+(Vivado, Vitis HLS and Vitis) that your shell has set up, and does not install them.
+Without them, FINN still transforms and estimates models and generates code.
 
 Install FINN
 ============
 
-Choose how to install
-*********************
-
-There are three ways. Most users install FINN with uv.
-
-* **With uv (recommended).** FINN installs as a Python package, into an environment in
-  your home directory. It needs no root access and no Docker, so it works the same on
-  your own Linux machine, a shared server, a cluster or a university workstation. See
-  `Install FINN with uv`_.
-* **From a checkout.** Use this to run the notebook tutorials and the tests, or to work
-  on FINN itself. It installs the exact package versions FINN is tested with. See
-  `Install from a checkout`_.
-* **FINN's container.** Use this if you prefer Docker, if you want the exact environment
-  FINN's own tests run in (Ubuntu 24.04), or to build for Alveo cards without installing
-  XRT yourself. It needs Docker that you can use without ``sudo``. See
-  `Install FINN's container`_.
-
-Terms used below
-****************
-
-* An AMD **release** is one version of the AMD tools, such as 2025.2. FINN needs
-  Vivado and Vitis HLS 2024.2 or later; Alveo builds also need Vitis.
-* **settings64.sh** is the script each release installs, for example
-  ``/tools/Xilinx/2025.2/Vivado/settings64.sh``. Sourcing it (``source …/settings64.sh``)
-  sets up that release's tools in your shell: it puts them on your ``PATH`` and sets
-  ``XILINX_VIVADO``. FINN reads that setup, with or without Docker.
-* An **environment module** is how many shared servers and clusters offer the AMD tools
-  instead: ``module load vivado/2025.2`` or similar. Loading the module does what
-  sourcing ``settings64.sh`` does. Ask your administrator for its name.
-* **XILINXD_LICENSE_FILE** is AMD's variable for your licence: a licence server as
-  ``port@host`` (for example ``2100@licence-server``), or the path of a licence file.
-  Many smaller parts need no licence; see `Vivado/Vitis licence`_.
-* `uv <https://docs.astral.sh/uv/>`_ is a tool that creates Python environments and
-  installs packages into them. It installs into your home directory, without root, and
-  can fetch Python itself.
-
-On a shared machine: what to ask your administrator for
-*******************************************************
-
-* **For synthesis and simulation:** an installed AMD release, 2024.2 or later, and how
-  to set it up: the path of its ``settings64.sh``, or the name of its environment module.
-* **For parts that need a licence:** the licence server, as ``port@host``.
-* **For FINN itself:** ``g++`` and ``git``. Most servers have both; check with
-  ``g++ --version`` and ``git --version``.
-* **Only for the container:** permission to use Docker without ``sudo`` (membership of
-  the ``docker`` group, or rootless Docker). You do not need it to install FINN with uv.
-
 Install FINN with uv
 ********************
 
-This installs FINN into a Python environment in your home directory. It needs no root
-access and no checkout of FINN's repository.
+::
 
-1. Install uv::
-
-     curl -LsSf https://astral.sh/uv/install.sh | sh
-
-   Success: ``uv --version`` prints a version. If your shell says
-   ``uv: command not found``, open a new shell, or add ``~/.local/bin`` to your ``PATH``.
-
-2. Create a Python 3.12 environment called ``finn-env``, and activate it::
-
-     uv venv --python 3.12 finn-env
-     source finn-env/bin/activate
-
-   uv downloads Python 3.12 if your system has none. Success: your prompt starts with
-   ``(finn-env)``.
-
-3. Install FINN::
-
-     uv pip install --torch-backend cpu "finn[brevitas] @ git+https://github.com/Xilinx/finn.git@dev"
-
-   ``[brevitas]`` adds Brevitas, the PyTorch library that trains and exports the
-   quantized models FINN compiles. Leave it out if you only compile QONNX models you
-   already have. ``--torch-backend cpu`` installs the CPU build of PyTorch: FINN does not
-   use a GPU, and with the default build the environment is about five times larger
-   (5 GB rather than 1 GB).
-   Success: uv ends with a list of installed packages, ``finn`` among them.
-
-4. Set up the AMD tools in your shell, and name your licence server if you use one::
-
-     source /tools/Xilinx/2025.2/Vivado/settings64.sh
-     export XILINXD_LICENSE_FILE=2100@licence-server
-
-   Use the path of your own release, or load its environment module instead. Skip this
-   step if you do not have the AMD tools yet. One shell uses one release: to switch,
-   open a new shell and set up the other release there.
-
-5. Check what FINN finds::
-
-     finn doctor
-
-   Success: as in `Checking the installation`_. If a line under ``Host`` reports no
-   ``g++`` or no Python headers, ask your administrator for ``g++``; uv's Python brings
-   its own headers.
-
-Each time you open a new shell, activate the environment and set up the AMD tools again
-(steps 2 and 4, without ``uv venv``).
-
-If you prefer pip to uv: ``python3.12 -m venv finn-env``, then
-``pip install "finn[brevitas] @ git+https://github.com/Xilinx/finn.git@dev"``. pip installs
-PyTorch's larger GPU build, and a distribution's Python needs its headers package as well
-(``python3.12-dev`` on Ubuntu) for RTL simulation.
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+  uv venv --python 3.12 finn-env
+  source finn-env/bin/activate
+  uv pip install --torch-backend cpu "finn[brevitas] @ git+https://github.com/Xilinx/finn.git@dev"
 
 Install from a checkout
 ***********************
 
-The notebooks and the tests live in FINN's repository. A checkout installs them, with the
-exact package versions FINN is tested with (recorded in its ``uv.lock`` file). It needs
-no root access and no Docker.
+For the notebooks and the tests. The checkout requires uv 0.10.0::
 
-1. Install uv 0.10.0, the version the checkout requires::
-
-     curl -LsSf https://astral.sh/uv/0.10.0/install.sh | sh
-
-   If you already have another version of uv, ``uv self update 0.10.0`` changes it.
-   Success: ``uv --version`` prints ``uv 0.10.0``.
-
-2. Clone FINN, and install its environment into ``.venv`` in the checkout::
-
-     git clone -b dev https://github.com/Xilinx/finn.git
-     cd finn
-     uv sync
-
-   Success: uv ends with a list of installed packages. If uv says
-   ``Required uv version `==0.10.0` does not match``, go back to step 1.
-
-3. Activate the environment::
-
-     source .venv/bin/activate
-
-   The environment holds FINN, Brevitas, the CPU build of PyTorch, Jupyter, and the
-   tools for tests and documentation.
-
-4. Set up the AMD tools as in step 4 of `Install FINN with uv`_.
-
-5. Check and verify the installation::
-
-     finn doctor
-     ./scripts/quicktest-local.sh vivado
-
-   With the AMD tools, the script runs cppsim and RTL simulation and takes about half an
-   hour. Success: ``finn doctor`` reports as in `Checking the installation`_, and the
-   script ends with ``All validation tests passed!``. Without the AMD tools, the script
-   skips the simulation tests, says so, and takes about a minute.
-
-Each time you open a new shell, go into the checkout, activate the environment and set up
-the AMD tools again. ``docker/README.md`` in the checkout describes the environment in more
-depth: updating packages, a GPU build of PyTorch, and every variable FINN reads.
+  curl -LsSf https://astral.sh/uv/0.10.0/install.sh | sh
+  git clone -b dev https://github.com/Xilinx/finn.git
+  cd finn
+  uv sync
+  source .venv/bin/activate
 
 Install FINN's container
 ************************
 
-The container needs Docker on your machine, and a checkout of FINN's repository. You
-start it with the script ``docker/run`` in that checkout.
+Requires Docker usable without ``sudo``::
 
-1. Install Docker, then set it up so that you can use it without ``sudo``, as described
-   in `Docker's post-installation steps <https://docs.docker.com/engine/install/linux-postinstall/#manage-docker-as-a-non-root-user>`_.
-   Check it::
+  git clone -b dev https://github.com/Xilinx/finn.git
+  cd finn
+  ./docker/run -- finn doctor
 
-     docker run --rm hello-world
+``./docker/run`` alone starts a shell in the container. ``docker/README.md`` describes
+its options and variables, and how ``run-docker.sh`` maps to it.
 
-   Success: the output starts with ``Hello from Docker!``.
-   If it says ``permission denied``, you cannot use Docker without ``sudo`` yet: log out
-   and in again after the post-installation steps, or ask your administrator.
-
-2. Clone FINN, and go into the checkout::
-
-     git clone -b dev https://github.com/Xilinx/finn.git
-     cd finn
-
-3. Set up the AMD tools in your shell, and name your licence server if you use one.
-   The container takes both from your shell::
-
-     source /tools/Xilinx/2025.2/Vivado/settings64.sh
-     export XILINXD_LICENSE_FILE=2100@licence-server
-
-   Use the path of your own release, or load its environment module instead. Skip this
-   step if you do not have the AMD tools yet.
-
-4. Check what FINN finds::
-
-     ./docker/run -- finn doctor
-
-   The first run builds the container's image, which takes some minutes.
-   Success: the report ends with a list under ``FINN can run``. With the AMD tools set
-   up, every line but ``Alveo builds`` starts with ``ok``. See `Checking the installation`_.
-
-   If it fails:
-
-   * ``docker/run: docker is not installed`` or ``cannot use the Docker daemon``: go back
-     to step 1, or install FINN with uv instead (`Install FINN with uv`_).
-   * The image build fails because ``buildx`` is unknown: install Docker Buildx
-     (``docker-buildx-plugin`` from Docker's packages, ``docker-buildx`` from Ubuntu's).
-
-5. Verify the installation with a few tests::
-
-     ./docker/run -- bash docker/quicktest.sh verify
-
-   This runs cppsim and RTL simulation and takes about half an hour. It is normal to see
-   warnings during the tests: FINN uses warnings to inform users about certain conditions.
-   Success: the last lines read ``All validation tests passed!``.
-   If it stops with ``finn doctor: not usable``, go back to step 3. Without the
-   AMD tools, run ``./docker/run -- ./scripts/quicktest-local.sh`` instead: it checks
-   everything that needs no tools, in about a minute.
-
-``./docker/run`` on its own starts a shell in the container. See `Running FINN`_ for
-builds and notebooks, and `The container`_ for its options. Each time you open a new
-shell, repeat step 3 before you use the container.
-
-Checking the installation
-*************************
-
-``finn doctor`` reports what FINN finds, and changes nothing. It lists the AMD release in
-your shell, the compiler, licence settings, FINN's resources, and what FINN can run. With
-Vivado 2025.2 set up, the end of its report reads::
-
-  FINN can run
-    ok    transformations, estimates, code generation
-    ok    cppsim
-    ok    HLS synthesis
-    ok    rtlsim
-    ok    stitched IP, Zynq and Versal bitfiles
-    --    Alveo builds: needs PLATFORM_REPO_PATHS, XILINX_XRT
-
-Without the AMD tools, only the first line starts with ``ok``. Each other line says what
-it needs. Without Docker, the ``AMD tools`` section also names the ``settings64.sh`` of a release
-it finds installed under ``/tools/Xilinx``, ``/opt/Xilinx`` or ``~/Xilinx``. A build step that
-needs a tool says the same.
-
-``finn doctor`` exits with an error only when the setup is broken, for example when your
-shell has tools from two releases. Open a new shell, set up one release, and run it again.
-
-The first time a build needs them, FINN downloads finn-hlslib, board files and its other
-resources into ``~/.finn``, and builds its link to the Vivado simulator for your release.
-To prepare a machine that will be offline, run ``finn resources fetch --all`` and
-``python -m finn.xsi.setup`` while it is online.
-
-``finn doctor`` also lists what FINN knows about your release that its installation does
-not show: a release's own behaviour, and what FINN does about it. With Vitis 2026.2, for
-example, ``settings64.sh`` makes every Python load an older C++ runtime, so extensions you
-compile yourself may fail to import there; FINN's own extension is not affected.
-
-Vivado/Vitis licence
+Set up the AMD tools
 ********************
 
-If you target FPGA parts that need a licence (outside the free Standard edition), set
-AMD's licence variable before you start FINN, with or without Docker. The
-container mounts a licence file at the same path::
+Before starting FINN or ``docker/run``, source a release's ``settings64.sh``, and set a
+licence if your parts need one::
 
-  export XILINXD_LICENSE_FILE=2100@licence-server      # or /path/to/licence.lic
+  source /tools/Xilinx/2025.2/Vivado/settings64.sh
+  export XILINXD_LICENSE_FILE=2100@licence-server
 
-Board setup
-***********
-
-To run accelerators on a board, follow :ref:`getting_started:PYNQ board first-time setup`,
-:ref:`getting_started:Vitis-based Alveo first-time setup` or
-:ref:`getting_started:Slash-based Alveo first-time setup`.
-
-How do I use FINN?
-==================
-
-We strongly recommend that you first watch one of the pre-recorded `FINN tutorial <https://www.youtube.com/watch?v=zw2aG4PhzmA&amp%3Bindex=2>`_
-videos, then follow the Jupyter notebook tutorials for `training and deploying an MLP for network intrusion detection <https://github.com/Xilinx/finn/tree/main/notebooks/end2end_example/cybersecurity>`_ .
-You may also want to check out the other :ref:`tutorials`, and the `FINN examples repository <https://github.com/Xilinx/finn-examples>`_ .
-
-Our aim in FINN is *not* to accelerate common off-the-shelf neural networks, but instead provide you with a set of tools
-to train *customized* networks and create highly-efficient FPGA implementations from them.
-In general, the approach for using the FINN framework is as follows:
-
-1. Train your own quantized neural network (QNN) in `Brevitas <https://github.com/Xilinx/brevitas>`_. We have some `guidelines <https://bit.ly/finn-hls4ml-qat-guidelines>`_ on quantization-aware training (QAT).
-2. Export to QONNX and convert to FINN-ONNX by following `this tutorial <https://github.com/Xilinx/finn/blob/main/notebooks/basics/1_brevitas_network_import_via_QONNX.ipynb>`_ .
-3. Use FINN's ``build_dataflow`` system on the exported model by following this `tutorial <https://github.com/Xilinx/finn/blob/main/notebooks/end2end_example/cybersecurity/3-build-accelerator-with-finn.ipynb>`_ or for advanced settings have a look at this `tutorial <https://github.com/Xilinx/finn/blob/main/notebooks/advanced/4_advanced_builder_settings.ipynb>`_ .
-4. Adjust your QNN topology, quantization settings and ``build_dataflow`` configuration to get the desired results.
-
-Please note that the framework is still under development, and how well this works will depend on how similar your custom network is to the examples we provide.
-If there are substantial differences, the default build flow may need additional transformations for your network,
-or new functions (including Vitis HLS layers) may be required.
-In that case, keep using the builder and add the transformations your network needs as custom build steps,
-which you can insert at any point of the default flow with ``inject_steps_before`` and ``inject_steps_after``,
-as shown in the `advanced builder settings tutorial <https://github.com/Xilinx/finn/blob/main/notebooks/advanced/4_advanced_builder_settings.ipynb>`_.
-To find out where the flow needs to change, inspect the intermediate models that the builder saves after every step
-and enable its verification steps.
-The `BNN-PYNQ notebooks <https://github.com/Xilinx/finn/tree/main/notebooks/end2end_example/bnn-pynq>`_ explain what each builder step does
-and how to simulate the intermediate models, and the other `advanced FINN tutorials <https://github.com/Xilinx/finn/tree/main/notebooks/advanced>`_
-show how to write your own transformations and custom operations.
-Once you have a working flow, you can run it from the command line
-by using the "advanced mode" described in the :ref:`command_line` section.
+``finn doctor`` reports what FINN finds. ``finn doctor --require-tools`` fails unless
+the AMD tools are usable.
 
 Running FINN
 ============
 
-Without Docker, run FINN's commands in the activated environment, in a shell where you
-set up the AMD tools. In the container, put ``./docker/run --`` before the same
-commands; the container takes the AMD tools your shell has set up.
-
-Launch a Build with ``build_dataflow``
-**************************************
-
-Without Docker, run a build from anywhere::
+::
 
   build_dataflow /path/to/model
-  cd /path/to/model && python build.py
+  ./docker/run -v /path/to/model:/path/to/model -- build_dataflow /path/to/model
+  jupyter lab notebooks          # in a checkout
+  ./docker/run --notebook        # in the container
 
-The container sees the FINN checkout and the directory you start it from, at their own
-paths. For a model directory elsewhere, start it from there, or mount the directory::
-
-  cd /path/to/model && /path/to/finn/docker/run -- build_dataflow /path/to/model
-  ./docker/run -v "/path/to/model:/path/to/model" -- python /path/to/model/build.py
-
-For Vitis/Alveo builds, add ``--runtime xrt`` in the container, which adds AMD's XRT
-runtime to it. Without Docker, source XRT's ``setup.sh`` as well. See :ref:`command_line`
-for the build modes.
-
-Launch Jupyter notebooks
-************************
-
-The notebooks are in the checkout. They need FINN's ``notebooks`` extra: JupyterLab,
-Netron and the packages the notebooks import. The environment of
-`Install from a checkout`_ includes it. In a pip environment of your own, install it in
-the checkout with::
-
-  pip install --extra-index-url https://download.pytorch.org/whl/cpu ".[notebooks]"
-
-The extra index gives pip the CPU build of PyTorch, as ``--torch-backend cpu`` does for
-uv. Then, without Docker, run this in the checkout::
-
-  jupyter lab notebooks
-
-The notebooks that build hardware need the AMD tools set up in the shell you start
-Jupyter from.
-
-In the container, which serves them with token authentication, run::
-
-  ./docker/run --notebook
-
-Open the token URL printed by Jupyter. ``JUPYTER_PORT`` defaults to 8888 and
-``NETRON_PORT``, the port of the model views in the notebooks, to 8081. FINN serves
-those views itself, to this machine only and without Netron's telemetry. On a remote
-machine, forward both ports over SSH::
-
-  ssh -L 8888:localhost:8888 -L 8081:localhost:8081 HOST
+See :ref:`command_line` for the build modes. For Alveo builds, add ``--runtime xrt`` to
+``docker/run``, or source XRT's ``setup.sh`` without Docker.
 
 Where FINN keeps files
 **********************
 
-FINN reads these environment variables, without Docker and in the container:
+* ``FINN_BUILD_DIR``: build output, ``/tmp/finn_build_<uid>`` by default.
+* ``FINN_HOME``: downloaded resources and the simulator binding, ``~/.finn`` by default.
+* ``NUM_DEFAULT_WORKERS``: processes for parallel work, 1 by default (4 in the container).
 
-* ``FINN_BUILD_DIR`` is the directory for build output, by default ``/tmp/finn_build_<uid>``.
-  For larger networks it may need tens of GB, and a fast SSD gives quicker builds. Many
-  systems clear ``/tmp`` at reboot, and the generated projects refer to this directory,
-  so set it to a directory elsewhere to keep builds.
-* ``FINN_HOME`` is the directory where FINN keeps what it downloads and builds once:
-  finn-hlslib, board files, and its link to the Vivado simulator. It is ``~/.finn`` by
-  default. Deleting it costs only downloads and rebuilds.
-* ``NUM_DEFAULT_WORKERS`` sets how many processes FINN uses for work it parallelizes,
-  such as HLS synthesis. It is 1 unless you set it; the container sets it to 4.
+``docker/README.md`` lists every variable.
 
-``docker/README.md`` in the checkout lists every variable.
+Board setup
+***********
 
-The container
-=============
-
-``docker/run`` builds the container's image when it is missing, and uses the FINN
-checkout it is in, so your changes to the checkout take effect at once. To start a
-shell in the container, with the AMD tools and your licence settings from your shell,
-run::
-
-  source /tools/Xilinx/2025.2/Vivado/settings64.sh
-  export XILINXD_LICENSE_FILE=2100@licence-server
-  ./docker/run
-
-To leave the tools out, even when your shell has them::
-
-  ./docker/run --no-tools
-
-``./docker/run -- finn doctor`` shows what the container found.
-
-Environment variables
-*********************
-
-The container takes AMD's own variables from your shell: ``XILINX_VIVADO`` (the
-container mounts the AMD installation it lies in, read-only, and sources that
-release's ``settings64.sh``), ``XILINXD_LICENSE_FILE`` and ``LM_LICENSE_FILE``
-(licence files are mounted), ``PLATFORM_REPO_PATHS`` and
-``FINN_TOOL_DIR_OVERRIDE`` (a directory of your site's tool wrappers, such as for a
-compute farm). Runs that need no tools work without them.
-
-* ``FINN_BUILD_DIR`` and ``FINN_HOME`` are read from your shell and mounted at their own paths.
-* ``-e NAME[=VALUE]`` passes further variables (``NUM_DEFAULT_WORKERS``, ``FINN_XELAB_MT``), ``-v SOURCE:TARGET`` further mounts.
-* The checkout's ``ssh_keys`` directory, where it exists, is mounted read-only as the container's ``~/.ssh``.
-* ``finn resources golden`` builds the optional VCK190 golden reference into ``FINN_HOME``.
-
-``docker/run`` starts the container with plain ``docker run``, so Docker Compose is
-not needed. ``docker/run --dry-run`` prints what it would run.
-See ``docker/README.md`` for images and runtime packages.
-
-Moving from run-docker.sh
-*************************
-
-This section is for existing users. FINN's earlier ``run-docker.sh`` and
-``FINN_XILINX_PATH``/``FINN_XILINX_VERSION`` are replaced by ``docker/run`` and the AMD
-tools of your shell:
-
-* ``./run-docker.sh`` becomes ``./docker/run``; ``./run-docker.sh build_dataflow DIR``
-  becomes ``./docker/run -v DIR:DIR -- build_dataflow DIR``; ``./run-docker.sh notebook``
-  becomes ``./docker/run --notebook``.
-* Instead of ``FINN_XILINX_PATH`` and ``FINN_XILINX_VERSION``, source the release's
-  ``settings64.sh`` before ``docker/run``. ``docker/run`` still reads the two variables when
-  no release is set up, so existing CI jobs keep working.
-* ``fetch-repos.sh`` and the ``deps/`` directory are gone: FINN fetches what it needs into
-  ``FINN_HOME`` on first use.
-
-``docker/README.md`` in the checkout has the full table, every old variable included.
-
-General container tips
-**********************
-* The FINN checkout, the working directory, ``FINN_HOME`` and ``FINN_BUILD_DIR`` are mounted into the container at their own paths and can be used to exchange files.
-* Do not use ``sudo`` to launch the container. Instead, set up Docker to run `without root <https://docs.docker.com/engine/install/linux-postinstall/#manage-docker-as-a-non-root-user>`_.
-* If you want a new terminal on an already-running container, you can do this with ``docker exec -it <name_of_container> bash``.
-* The container is started with the ``--rm`` option, so make sure that any important files you created inside the container are in one of the mounted directories or otherwise backed up.
+The board setup and hardware sections below are carried over from the previous guide.
+To run accelerators on a board, follow :ref:`getting_started:PYNQ board first-time setup`,
+:ref:`getting_started:Vitis-based Alveo first-time setup` or
+:ref:`getting_started:Slash-based Alveo first-time setup`.
 
 Supported FPGA Hardware
 =======================

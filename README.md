@@ -47,8 +47,7 @@ source /tools/Xilinx/2025.2/Vivado/settings64.sh   # your release; skip without 
 ```
 
 The [Getting Started](https://finn.readthedocs.io/en/latest/getting_started.html) page
-explains each step, what to ask an administrator for on a shared machine, how to check
-the installation, and how to install from a checkout for the notebooks and tests.
+lists the ways to install FINN, including from a checkout for the notebooks and tests.
 
 ## What's New in FINN?
 
