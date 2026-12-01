@@ -121,7 +121,7 @@ class MVAU_rtl(MVAU, RTLBackend):
             if mem_mode in ["external", "dynamic", "internal_decoupled", "external_mem"]:
                 wnbits = self.get_instream_width(1)
                 if mem_mode == "dynamic":
-                    wnbits = wnbits * self.get_nodeattr("SIMD")
+                    wnbits = self.get_weight_stream_simd() * self.get_input_datatype(1).bitwidth()
                 export_wdt = self.get_input_datatype(1)
 
                 wei = npy_to_rtlsim_input("{}/input_1.npy".format(code_gen_dir), export_wdt, wnbits)
@@ -370,6 +370,16 @@ class MVAU_rtl(MVAU, RTLBackend):
                     "%s: TH=%d does not divide numInputVectors=%d. The tiled MVU "
                     "requires TH | numInputVectors; choose a divisor (valid: %s)."
                     % (self.onnx_node.name, theight, num_inp_vec, valid_th)
+                )
+            # The dynamic weight loader replays each matrix numInputVectors[-1] / TH
+            # times, so a group of TH vectors must not straddle two matrices.
+            n_inner = int(self.get_nodeattr("numInputVectors")[-1])
+            if self.get_nodeattr("mem_mode") == "dynamic" and n_inner % theight != 0:
+                valid_th = [t for t in range(1, n_inner + 1) if n_inner % t == 0]
+                raise Exception(
+                    "%s: TH=%d does not divide numInputVectors[-1]=%d. The dynamic "
+                    "weight loader requires TH | numInputVectors[-1]; choose a divisor "
+                    "(valid: %s)." % (self.onnx_node.name, theight, n_inner, valid_th)
                 )
 
         dsp_block = resolve_dsp_block(self, fpgapart)

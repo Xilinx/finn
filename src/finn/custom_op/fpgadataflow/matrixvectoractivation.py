@@ -1108,6 +1108,48 @@ class MVAU(HWCustomOp):
                     fpgapart, clk, pumped_memory=self.get_nodeattr("pumpedMemory")
                 )
 
+    def generate_hdl_dynload(self):
+        """Generate the wrapper of the dynamic weight loader (mem_mode dynamic)."""
+        template_path = (
+            os.environ["FINN_ROOT"] + "/finn-rtllib/dynload/hdl/dynamic_load_wrapper_template.v"
+        )
+        mname = self.onnx_node.name
+        pe = self.get_nodeattr("PE")
+        simd = self.get_nodeattr("SIMD")
+        mh = self.get_nodeattr("MH")
+        mw = self.get_nodeattr("MW")
+        theight = self.get_nodeattr("TH")
+        code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
+
+        # the tiled core takes WSIMD weights per beat and reuses each tile for TH
+        # input vectors, so the loader replays a matrix numInputVectors[-1] / TH
+        # times (TH divides it, checked by MVAU_rtl.generate_hdl)
+        wsimd = self.get_weight_stream_simd()
+        n_inp_vecs = self.get_nodeattr("numInputVectors")[-1]
+
+        code_gen_dict = {
+            "$MODULE_NAME$": [mname],
+            "$PE$": [str(pe)],
+            "$SIMD$": [str(simd)],
+            "$MH$": [str(mh)],
+            "$MW$": [str(mw)],
+            "$WSIMD$": [str(wsimd)],
+            "$WEIGHT_WIDTH$": [str(self.get_input_datatype(1).bitwidth())],
+            "$N_REPS$": [str(n_inp_vecs // theight)],
+        }
+        # apply code generation to template
+        with open(template_path, "r") as f:
+            template_wrapper = f.read()
+        for key, value in code_gen_dict.items():
+            # transform list into long string separated by '\n'
+            code_gen_line = "\n".join(value)
+            template_wrapper = template_wrapper.replace(key, code_gen_line)
+        with open(
+            os.path.join(code_gen_dir, mname + "_dynamic_load_wrapper.v"),
+            "w",
+        ) as f:
+            f.write(template_wrapper)
+
     def code_generation_ipi(self):
         cmd = []
 
@@ -1177,6 +1219,14 @@ class MVAU(HWCustomOp):
                         os.path.join(code_gen_dir, strm_tmpl),
                         dyn_rtllib_dir + "dynamic_load.sv",
                     ]
+                    if self.get_weight_stream_simd() < self.get_nodeattr("PE") * self.get_nodeattr(
+                        "SIMD"
+                    ):
+                        # the tiled core takes a tile in several beats (genSplit)
+                        dwc_rtllib_dir = os.path.join(
+                            os.environ["FINN_ROOT"], "finn-rtllib/dwc/hdl/"
+                        )
+                        sourcefiles += [dwc_rtllib_dir + "vpc.sv", dwc_rtllib_dir + "dwc_axi.sv"]
                     for f in sourcefiles:
                         cmd += ["add_files -norecurse %s" % f]
                     strm_inst = node_name + "_wdynld"
