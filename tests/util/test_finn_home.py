@@ -16,6 +16,7 @@ from pathlib import Path
 from finn import resources, xsi
 from finn.resources import _cli, _store, prepare
 from finn.util.basic import get_pynq_golden_dir, make_build_dir, tcl_string
+from finn.util.launcher import xilinx_tool
 from finn.util.paths import home, scratch
 from finn.xsi import paths
 
@@ -418,16 +419,38 @@ def test_site_golden_directory_is_used_as_supplied(state, tmp_path, monkeypatch)
     assert prepare.golden() == str(site / "vck190")
 
 
+def test_an_incomplete_site_golden_directory_is_reported_not_rebuilt(state, tmp_path, monkeypatch):
+    monkeypatch.setenv("XILINX_VIVADO", str(vivado(tmp_path)))
+    site = tmp_path / "site"
+    (site / "vck190").mkdir(parents=True)
+    (site / "vck190" / "golden_ref.tcl").write_text("supplied")
+    (site / "vck190" / "notes").write_text("the site's own")
+    monkeypatch.setenv("FINN_GOLDEN_DIR", str(site))
+    with pytest.raises(RuntimeError, match="golden_noc.ncr, golden_routed.dcp"):
+        prepare.golden()
+    assert sorted(p.name for p in (site / "vck190").iterdir()) == ["golden_ref.tcl", "notes"]
+
+
 def test_a_built_golden_reference_is_read_from_a_read_only_cache(state, tmp_path, monkeypatch):
     monkeypatch.setenv("XILINX_VIVADO", str(vivado(tmp_path)))
+    # The Makefile's bare `vivado` is the one FINN resolves, here a site's wrapper.
+    wrappers = tmp_path / "site"
+    wrappers.mkdir()
+    (wrappers / "vivado").write_text("#!/bin/sh\n")
+    (wrappers / "vivado").chmod(0o755)
+    monkeypatch.setenv("FINN_TOOL_DIR_OVERRIDE", str(wrappers))
+    xilinx_tool.cache_clear()
     pynq = tmp_path / "pynq"
     pynq.mkdir()
     (pynq / "Makefile").write_text(
-        "all:\n\tfor f in golden_noc.ncr golden_routed.dcp golden.tcl; do echo $$f > $$f; done\n"
+        "all:\n\tfor f in golden_noc.ncr golden_routed.dcp; do echo $$f > $$f; done\n"
+        "\tcommand -v vivado > golden.tcl\n"
     )
     monkeypatch.setenv("FINN_RESOURCES_PYNQ", str(pynq))
     built = prepare.golden()
+    xilinx_tool.cache_clear()
     assert all((Path(built) / f).is_file() for f in prepare.GOLDEN_FILES)
+    assert (Path(built) / "golden_ref.tcl").read_text().strip() == str(wrappers / "vivado")
     paths = [state / "golden", *(state / "golden").rglob("*")]
     for path in paths:
         path.chmod(0o555 if path.is_dir() else 0o444)

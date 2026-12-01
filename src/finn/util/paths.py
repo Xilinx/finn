@@ -16,7 +16,8 @@ def home(environ=None) -> Path:
     Deleting it only costs rebuilds and downloads.
     """
     env = os.environ if environ is None else environ
-    return Path(env.get("FINN_HOME") or Path.home() / ".finn").expanduser()
+    # Absolute: tools that change directory get paths under it.
+    return Path(env.get("FINN_HOME") or Path.home() / ".finn").expanduser().absolute()
 
 
 def scratch(environ=None) -> Path:

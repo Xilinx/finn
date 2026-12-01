@@ -176,8 +176,7 @@ class MakePYNQProject(Transformation):
             clk_pin = "smartconnect_0/aclk"
             rst_pin = "smartconnect_0/aresetn"
             template = templates.custom_zynq_shell_template
-
-        template = template.replace("$BOARD_FILES$", tcl_string(board_files()))
+            template = template.replace("$BOARD_FILES$", tcl_string(board_files()))
 
         # create a config file and empty list of xo files
         config = []
@@ -336,7 +335,7 @@ class MakePYNQProject(Transformation):
             "@CONFIG@": config,
             "@ENABLE_DEBUG@": self.enable_debug,
             "@NUM_WORKERS@": num_workers,
-            "@GOLDEN_DIR@": golden_dir,
+            "@GOLDEN_DIR@": tcl_string(golden_dir) if golden_dir else None,
         }
         for key, val in template_repl.items():
             if val is not None:

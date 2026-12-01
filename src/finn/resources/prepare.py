@@ -12,7 +12,7 @@ from pathlib import Path
 
 from finn import resources
 from finn.resources import _store
-from finn.util.launcher import amd_path, not_set_up
+from finn.util.launcher import amd_path, not_set_up, xilinx_tool
 from finn.util.paths import home
 
 GOLDEN_FILES = ("golden_ref.tcl", "golden_noc.ncr", "golden_routed.dcp")
@@ -116,7 +116,7 @@ def golden_dir(board: str = "vck190") -> Path:
     """
     override = os.environ.get("FINN_GOLDEN_DIR")
     if override:
-        return Path(override) / board.lower()
+        return Path(override).expanduser().absolute() / board.lower()
     key = _golden_digest(_golden_identity()).removeprefix("sha256:")[:16]
     return golden_root() / f"{board.lower()}-{key}"
 
@@ -124,8 +124,14 @@ def golden_dir(board: str = "vck190") -> Path:
 def golden() -> str:
     """Build the optional VCK190 reference from pinned sources using Vivado."""
     output = golden_dir()
-    if os.environ.get("FINN_GOLDEN_DIR") and all((output / f).is_file() for f in GOLDEN_FILES):
-        # A site-supplied reference is used as is.
+    if os.environ.get("FINN_GOLDEN_DIR"):
+        # A site-supplied reference is used as is, and never built into.
+        missing = [f for f in GOLDEN_FILES if not (output / f).is_file()]
+        if missing:
+            raise RuntimeError(
+                f"FINN_GOLDEN_DIR: {output} lacks {', '.join(missing)}; complete it, or "
+                "unset FINN_GOLDEN_DIR to build the reference under FINN_HOME"
+            )
         return str(output)
     if not amd_path("XILINX_VIVADO"):
         raise not_set_up(
@@ -143,9 +149,16 @@ def golden() -> str:
             with tempfile.TemporaryDirectory(dir=output.parent, prefix=".golden-") as work:
                 tree = Path(work) / "source"
                 shutil.copytree(source, tree, symlinks=True)
+                # The Makefile calls bare `vivado`: the one FINN resolves (a site's wrapper
+                # in FINN_TOOL_DIR_OVERRIDE, say) comes first on its PATH.
+                vivado_dir = os.path.dirname(xilinx_tool("vivado"))
+                env = {
+                    **os.environ,
+                    "PATH": os.pathsep.join([vivado_dir, os.environ.get("PATH", "")]),
+                }
                 with (tree / "finn-make.log").open("w") as log:
                     result = subprocess.run(
-                        ["make", "-C", str(tree)], stdout=log, stderr=subprocess.STDOUT
+                        ["make", "-C", str(tree)], stdout=log, stderr=subprocess.STDOUT, env=env
                     )
                 if result.returncode:
                     failure_log = output.parent / f"{output.name}-failed.log"

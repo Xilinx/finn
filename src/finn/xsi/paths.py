@@ -79,4 +79,4 @@ def build_dir() -> Path:
 def root() -> Path:
     """Where finn_xsi builds are kept: FINN_XSI_PATH, by default ``$FINN_HOME/xsi``."""
     value = os.environ.get("FINN_XSI_PATH")
-    return Path(value).expanduser() if value else home() / "xsi"
+    return Path(value).expanduser().absolute() if value else home() / "xsi"

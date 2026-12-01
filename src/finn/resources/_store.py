@@ -69,10 +69,10 @@ def _file_sha256(path):
 def roots():
     """Cache roots as (path, writable), in search order."""
     own = os.environ.get(PREFIX + "DIR")
-    result = [(Path(own).expanduser() if own else home() / "resources", True)]
+    result = [(Path(own).expanduser().absolute() if own else home() / "resources", True)]
     system = os.environ.get(PREFIX + "SYSTEM_CACHE") or DEFAULT_SYSTEM_CACHE
     if Path(system).is_dir():
-        result.append((Path(system), False))
+        result.append((Path(system).absolute(), False))
     return result
 
 
