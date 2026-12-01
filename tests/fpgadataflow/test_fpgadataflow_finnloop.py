@@ -41,7 +41,7 @@ from finn.util.basic import (
     robust_rmtree,
 )
 from finn.util.rtlsim import check_fifo_log_consistency, read_fifo_log_snapshot
-from finn.util.test import stage_hw_deployment
+from finn_test_helpers import stage_hw_deployment
 
 verif_steps = [
     "folded_hls_cppsim",
@@ -1514,7 +1514,7 @@ def test_finnloop_end2end_mlo_ddr(
         if missing:
             pytest.skip(
                 f"VCK190 golden reference files missing from {golden_dir}: "
-                f"{', '.join(missing)}. Build them with FINN_VCK190_GOLDEN=1 ./run-docker.sh"
+                f"{', '.join(missing)}. Build them with `finn resources golden`"
             )
     loop_body_models = create_chained_loop_bodies(
         dim,

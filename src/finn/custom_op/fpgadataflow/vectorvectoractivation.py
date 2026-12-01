@@ -40,7 +40,9 @@ from qonnx.util.basic import (
     roundup_to_integer_multiple,
 )
 
+from finn import resources
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
+from finn.util.basic import tcl_list
 from finn.util.data_packing import (
     hls_datatype_str,
     numpy_to_hls_code,
@@ -809,8 +811,8 @@ class VVAU(HWCustomOp):
 
             # Instantiate a streamer and connect it to the IP
             code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-            axi_dir = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/axi/hdl/")
-            ms_rtllib_dir = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/memstream/hdl/")
+            axi_dir = resources.join("rtllib", "axi/hdl/")
+            ms_rtllib_dir = resources.join("rtllib", "memstream/hdl/")
             file_suffix = "_memstream_wrapper.v"
             # automatically find memstream verilog component in code generation directory
             for fname in os.listdir(code_gen_dir):
@@ -824,7 +826,7 @@ class VVAU(HWCustomOp):
                 ms_rtllib_dir + "memstream.sv",
             ]
             for f in sourcefiles:
-                cmd += ["add_files -norecurse %s" % f]
+                cmd += ["add_files -norecurse %s" % tcl_list(f)]
             strm_inst = node_name + "_wstrm"
             cmd.append(
                 "create_bd_cell -type hier -reference %s /%s/%s"

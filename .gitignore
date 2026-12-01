@@ -71,6 +71,7 @@ sdist/*
 docs/api/*
 docs/_rst/*
 docs/_build/*
+docs/finn/_build/
 cover/*
 MANIFEST
 
@@ -104,3 +105,10 @@ MANIFEST
 /tests/benchmark/models/*.onnx
 /tests/benchmark/models/*.zip
 /tests/benchmark/verification_io/*.npy
+
+# CI environment evidence
+/image-metadata/
+/brevitas-provenance/
+
+/docker/packages/*.deb
+/docker/packages/*.rpm

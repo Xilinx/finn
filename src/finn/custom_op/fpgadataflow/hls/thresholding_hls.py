@@ -33,9 +33,11 @@ from math import ceil, log2
 from qonnx.core.datatype import DataType
 from qonnx.util.basic import roundup_to_integer_multiple
 
+from finn import resources
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
 from finn.custom_op.fpgadataflow.thresholding import Thresholding
-from finn.util.basic import get_vivado_version, is_versal
+from finn.util import releases
+from finn.util.basic import get_vivado_version, is_versal, tcl_list
 from finn.util.data_packing import (
     hls_datatype_str,
     npy_to_rtlsim_input,
@@ -166,10 +168,10 @@ class Thresholding_hls(Thresholding, HLSBackend):
                         "URAM thresholds with internal_embedded mode are not supported "
                         "on non-Versal devices, as URAM cannot be initialized from bitfile."
                     )
-                vivado_version = get_vivado_version()
-                assert vivado_version is None or vivado_version >= (2024, 2), (
-                    "URAM thresholds with internal_embedded mode require Vitis HLS 2024.2 "
-                    "or newer because older versions cannot initialize URAM-backed arrays."
+                assert not releases.affects("uram-init", get_vivado_version()), (
+                    "URAM thresholds with internal_embedded mode require Vitis HLS "
+                    f"{releases.minimum('uram-init')} or newer because older versions cannot "
+                    "initialize URAM-backed arrays."
                 )
             elif mem_mode == "internal_decoupled":
                 if not is_versal(fpgapart):
@@ -532,7 +534,7 @@ class Thresholding_hls(Thresholding, HLSBackend):
         npy_type = "half" if elem_hls_type == "half" else "float"
         npy_out = "%s/output_0.npy" % code_gen_dir
         shape = self.get_folded_output_shape()
-        shape_cpp_str = str(shape).replace("(", "{").replace(")", "}")
+        shape_cpp_str = str(tuple(int(x) for x in shape)).replace("(", "{").replace(")", "}")
 
         self.code_gen_dict["$DATAOUTSTREAM$"] = [
             'tensorstream2npy<%s>(strm0, %s, "%s");'
@@ -628,8 +630,8 @@ class Thresholding_hls(Thresholding, HLSBackend):
             )
             # instantiate a streamer and connect it to the IP
             code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-            axi_dir = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/axi/hdl/")
-            ms_rtllib_dir = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/memstream/hdl/")
+            axi_dir = resources.join("rtllib", "axi/hdl/")
+            ms_rtllib_dir = resources.join("rtllib", "memstream/hdl/")
             file_suffix = "_memstream_wrapper.v"
             # automatically find memstream verilog component in code generation directory
             for fname in os.listdir(code_gen_dir):
@@ -643,7 +645,7 @@ class Thresholding_hls(Thresholding, HLSBackend):
                 ms_rtllib_dir + "memstream.sv",
             ]
             for f in sourcefiles:
-                cmd += ["add_files -norecurse %s" % f]
+                cmd += ["add_files -norecurse %s" % tcl_list(f)]
             strm_inst = node_name + "_wstrm"
             cmd.append(
                 "create_bd_cell -type hier -reference %s /%s/%s"

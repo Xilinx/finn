@@ -40,9 +40,10 @@ from qonnx.util.basic import (
     roundup_to_integer_multiple,
 )
 
+from finn import resources
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 from finn.transformation.fpgadataflow.fifo_sizing.tav import load_tav_npy, save_tav_npy
-from finn.util.basic import fifo_rtl_files, is_versal, least_divisor_at_most
+from finn.util.basic import fifo_rtl_files, is_versal, least_divisor_at_most, tcl_list
 from finn.util.data_packing import (
     hls_datatype_str,
     numpy_to_hls_code,
@@ -543,10 +544,12 @@ class MVAU(HWCustomOp):
         (local_weight_buffer replays it numInputVectors times) and
         numInputVectors/TH times per frame for TH>1. Each fetch is limited by the
         slower of two stages that each move one transfer per cycle:
-          - the AXI bus: ceil(MH*MW / (DATA_BITS // wbits)) bus words
-          - the VPC into the weight buffer: MH*MW / IWSIMD weight groups,
-            with IWSIMD = SIMD for TH=1 and WSIMD for TH>1 (the smallest divisor
-            of PE*SIMD with PE*SIMD/WSIMD <= TH)
+
+        - the AXI bus: ceil(MH*MW / (DATA_BITS // wbits)) bus words
+        - the VPC into the weight buffer: MH*MW / IWSIMD weight groups,
+          with IWSIMD = SIMD for TH=1 and WSIMD for TH>1 (the smallest divisor
+          of PE*SIMD with PE*SIMD/WSIMD <= TH)
+
         For TH=1 this is slower than the compute whenever PE > numInputVectors,
         for TH>1 whenever WSIMD*wbits > DATA_BITS.
         This is a best case: one AXI beat per cycle, no memory latency."""
@@ -1164,9 +1167,7 @@ class MVAU(HWCustomOp):
                     )
 
                     # dynamic loader
-                    dyn_rtllib_dir = os.path.join(
-                        os.environ["FINN_ROOT"], "finn-rtllib/dynload/hdl/"
-                    )
+                    dyn_rtllib_dir = resources.join("rtllib", "dynload/hdl/")
                     file_suffix = "_dynamic_load_wrapper.v"
                     # automatically find memstream verilog component in code generation directory
                     for fname in os.listdir(code_gen_dir):
@@ -1178,7 +1179,7 @@ class MVAU(HWCustomOp):
                         dyn_rtllib_dir + "dynamic_load.sv",
                     ]
                     for f in sourcefiles:
-                        cmd += ["add_files -norecurse %s" % f]
+                        cmd += ["add_files -norecurse %s" % tcl_list(f)]
                     strm_inst = node_name + "_wdynld"
                     strm_out_name = "m_axis_0"
 
@@ -1204,18 +1205,16 @@ class MVAU(HWCustomOp):
                             )
 
                     # instantiate a fetch weights component and connect it to the IP
-                    reg_rtllib_dir = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/skid/")
-                    fwg_rtllib_dir = os.path.join(
-                        os.environ["FINN_ROOT"], "finn-rtllib/fetch_weights/"
-                    )
-                    dma_rtllib_dir = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/cdma/")
+                    reg_rtllib_dir = resources.join("rtllib", "skid/")
+                    fwg_rtllib_dir = resources.join("rtllib", "fetch_weights/")
+                    dma_rtllib_dir = resources.join("rtllib", "cdma/")
                     file_suffix = "_fetch_weights_wrapper.v"
                     # automatically find memstream verilog component in code generation directory
                     for fname in os.listdir(code_gen_dir):
                         if fname.endswith(file_suffix):
                             strm_tmpl = fname
                     strm_tmpl_name = strm_tmpl[:-2]
-                    dwc_rtllib_dir = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/dwc/hdl/")
+                    dwc_rtllib_dir = resources.join("rtllib", "dwc/hdl/")
                     sourcefiles = [
                         os.path.join(code_gen_dir, strm_tmpl),
                         reg_rtllib_dir + "skid.sv",
@@ -1239,7 +1238,7 @@ class MVAU(HWCustomOp):
                         if file.endswith(".sv") or file.endswith(".svh"):
                             sourcefiles.append(os.path.join(dma_rtllib_dir + "cdma_x/", file))
                     for f in sourcefiles:
-                        cmd += ["add_files -norecurse %s" % f]
+                        cmd += ["add_files -norecurse %s" % tcl_list(f)]
                     strm_inst = node_name + "_fetch_weights"
                     strm_out_name = "out0_V"
                     # update intf dict to remove weights input and replace with index/tap input
@@ -1249,10 +1248,8 @@ class MVAU(HWCustomOp):
                 # Memstream instantiation
                 case "internal_decoupled":
                     # instantiate a streamer and connect it to the IP
-                    axi_dir = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/axi/hdl/")
-                    ms_rtllib_dir = os.path.join(
-                        os.environ["FINN_ROOT"], "finn-rtllib/memstream/hdl/"
-                    )
+                    axi_dir = resources.join("rtllib", "axi/hdl/")
+                    ms_rtllib_dir = resources.join("rtllib", "memstream/hdl/")
                     file_suffix = "_memstream_wrapper.v"
                     # automatically find memstream verilog component in code generation directory
                     for fname in os.listdir(code_gen_dir):
@@ -1266,7 +1263,7 @@ class MVAU(HWCustomOp):
                         ms_rtllib_dir + "memstream.sv",
                     ]
                     for f in sourcefiles:
-                        cmd += ["add_files -norecurse %s" % f]
+                        cmd += ["add_files -norecurse %s" % tcl_list(f)]
                     strm_inst = node_name + "_wstrm"
                     strm_out_name = "m_axis_0"
 

@@ -90,17 +90,14 @@ int finnCiMinFreeGB() {
 @Field
 static final String FINN_BUILD_LABEL = 'finn-build'
 
-// The commit every stage checks out. Resolved once from the branch tip on the
-// first checkoutPinned() call (Validate) and reused unchanged for the rest of
-// the build, so `git describe` — and therefore the Docker tag baked by
-// run-docker.sh — is identical in the Build Docker Image stage and its
-// consumers. Without this, each stage's checkout re-resolves the branch head;
-// a push mid-build desyncs the tag and hard-fails the PREBUILT check in
-// run-docker.sh. @Field so the SHA survives CPS replay across stages/agents.
+// Resolve the source commit once and reuse it across stages/agents. Dependency
+// images can be reused across source commits, but every shard in this build
+// must test the same source recorded in its provenance and hardware handoff.
+// @Field keeps the source pin across CPS replay.
 @Field
 String PINNED_SCM_COMMIT = ''
 
-// Optional setup-local.sh stage label and cache root.
+// Optional native (non-Docker) stage label and cache root.
 // Read via helpers, not @Field, so env resolution happens
 // inside the running pipeline rather than at script load.
 String finnLocalBuildLabel() { return (env.FINN_LOCAL_BUILD_LABEL ?: FINN_BUILD_LABEL) }
@@ -156,7 +153,7 @@ pipeline {
     booleanParam(name: 'local_setup',  defaultValue: false,
                  description: 'Run the non-Docker Vivado setup test on the finn-local-build host. ' +
                               'Slow and orthogonal to STAGES. Leave off unless you are working ' +
-                              'on setup-local.sh itself.')
+                              'on native installation itself.')
     string(name: 'STAGE_FILTER', defaultValue: '',
            description: 'Substring filter for debugging a single shard. ' +
                         'Leave empty for a normal build.')
@@ -169,6 +166,7 @@ pipeline {
           checkoutPinned()
           wipeStaleWorkspace()
           announceCiMode()
+          announceDockerExtra()
           loadStageConfig()
           prepareTimingState()
           validateShards()
@@ -180,7 +178,6 @@ pipeline {
     }
     stage('Build Docker Image') {
       agent { label "${FINN_BUILD_LABEL}" }
-      environment { FINN_DOCKER_PREBUILT = '0' }
       steps { script { checkoutPinned(); wipeStaleWorkspace(); withAgentNfsEnv(exposeSharedImage: false) { buildAndPublishDockerImage() } } }
     }
     stage('Run Tests') {
@@ -218,8 +215,15 @@ void announceCiMode() {
 [finn-ci]   - no shared Docker images (each agent builds locally)
 [finn-ci]   - no build-to-HW artifact handoff (HW pipeline cannot test this build)
 [finn-ci]   - no persistent timing master (cold-start round-robin each build)
-[finn-ci]   - no per-agent NFS caches (network downloads run fresh)"""
+[finn-ci]   - no per-agent NFS caches (downloads are cached per workspace only)"""
   }
+}
+
+// The site settings docker/run applies (the job's FINN_SITE, or its deprecated
+// FINN_DOCKER_EXTRA), summarized without their values; a site file or string it
+// cannot use stops the build here.
+void announceDockerExtra() {
+  sh './docker/run --explain-site'
 }
 
 // One subprocess loads the full Validate-time config bundle. validate_config()
@@ -376,13 +380,17 @@ void buildAndPublishDockerImage() {
   // -a -f reclaims the whole local image cache. The FINN builder agent is
   // assumed single-tenant so this will not evict another job's images.
   sh 'docker system prune -a -f'
-  sh "./run-docker.sh echo 'Docker image build complete'"
+  withEnv(["FINN_RUNTIMES=${env.FINN_RUNTIMES ?: 'xrt'}"]) {
+    sh "${CI_TOOL} image build"
+    sh './ci/scripts/image_metadata.sh'
+  }
   String imageDir = buildDockerImageDir()
   if (imageDir) {
     publishSharedDockerImage(imageDir)
   } else {
     echo "buildAndPublishDockerImage: local fallback mode, skipping image publish"
   }
+  archiveArtifacts artifacts: 'image-metadata/*', allowEmptyArchive: false
 }
 
 // Build-scoped image directory under FINN_CI_NFS_ROOT, or '' in local fallback.
@@ -393,17 +401,16 @@ String buildDockerImageDir() {
 }
 
 // Other agents docker-load this image instead of rebuilding. Tag comes from
-// `./run-docker.sh print-tag`. The build-scoped imageDir keeps cross-build
-// readers away from in-progress writes. publish_docker_image.sh handles the
+// `finn_ci image tag`. The build-scoped imageDir keeps cross-build readers
+// away from in-progress writes. publish_docker_image.sh handles the
 // same-build-retry serialisation.
 void publishSharedDockerImage(String imageDir) {
-  def tag = sh(returnStdout: true, script: './run-docker.sh print-tag').trim()
+  def tag = sh(returnStdout: true,
+               script: "FINN_RUNTIMES=\${FINN_RUNTIMES:-xrt} ${CI_TOOL} image tag").trim()
   if (!tag || tag.contains('\n')) {
-    error "run-docker.sh print-tag must emit exactly one Docker tag line. Got: ${tag}"
+    error "finn_ci image tag must emit exactly one Docker tag line. Got: ${tag}"
   }
-  sh "mkdir -p ${shellQuote(imageDir)}"
-  sh "ci/scripts/publish_docker_image.sh " +
-     "${shellQuote(imageDir)} ${shellQuote(tag)} ${shellQuote(env.BUILD_NUMBER ?: '')}"
+  sh "ci/scripts/publish_docker_image.sh ${shellQuote(imageDir)} ${shellQuote(tag)}"
 }
 
 
@@ -453,7 +460,7 @@ void runShard(Map entry) {
         String stageMap = "[stage-map] build=${env.BUILD_NUMBER} stage='${stageName}' stash=${stashName} shard=${(entry.shardId as int) + 1}/${entry.numShards} node=${env.NODE_NAME} workspace=${env.WORKSPACE} build_dir=${buildDir}"
         echo stageMap
         writeFile file: "${stashName}.stagemap", text: "${stageMap}\n"
-        withEnv(["FINN_HOST_BUILD_DIR=${buildDir}"]) {
+        withEnv(["FINN_BUILD_DIR=${buildDir}"]) {
           sh "mkdir -p ${shellQuote(perBuildRoot)}"
           sh "touch ${shellQuote(startMarker)}"
           checkAgentFreeSpace(finnCiMinFreeGB())
@@ -520,8 +527,9 @@ void stageZipArtifacts(Map entry, String buildDir, String stashName) {
   }
 }
 
-// setup-local.sh expects apt + python3.10 on the agent. Override
-// FINN_LOCAL_BUILD_LABEL when the main build pool lacks those.
+// The native stage needs apt prerequisites, Python 3.12 and pyproject.toml's uv on PATH,
+// and the AMD release FINN_XILINX_PATH and FINN_XILINX_VERSION name on the node.
+// Override FINN_LOCAL_BUILD_LABEL when the main build pool lacks those.
 void runLocalSetupTest() {
   node(finnLocalBuildLabel()) {
     withAgentNfsEnv {
@@ -532,34 +540,39 @@ void runLocalSetupTest() {
         String buildDir = "${perBuildRoot}/local_setup"
         echo "[stage-map] build=${env.BUILD_NUMBER} stage='Local Setup (non-Docker) with Vivado' stash=local_setup shard=1/1 node=${env.NODE_NAME} workspace=${env.WORKSPACE} build_dir=${buildDir}"
         // Cache key tracks the dep inputs so changes force a fresh download.
-        String pipCacheKey = sh(
+        String uvCacheKey = sh(
           returnStdout: true,
-          script: 'sha256sum requirements.txt setup.py setup.cfg pyproject.toml 2>/dev/null | sha256sum | cut -c1-16'
+          script: 'sha256sum pyproject.toml uv.lock | sha256sum | cut -c1-16'
         ).trim()
-        if (!pipCacheKey) { pipCacheKey = "build-${env.BUILD_NUMBER}" }
+        if (!uvCacheKey) { uvCacheKey = "build-${env.BUILD_NUMBER}" }
         String cacheRoot   = finnCiLocalCacheRoot()
-        String pipCacheRoot = "${cacheRoot}/pip"
-        String pipCacheDir  = "${pipCacheRoot}/${pipCacheKey}"
+        String uvCacheRoot = "${cacheRoot}/uv"
+        String uvCacheDir  = "${uvCacheRoot}/${uvCacheKey}"
         String xdgCacheDir  = "${cacheRoot}/xdg"
         withEnv([
-          "FINN_HOST_BUILD_DIR=${buildDir}",
-          "PIP_CACHE_DIR=${pipCacheDir}",
+          "FINN_BUILD_DIR=${buildDir}",
+          "UV_CACHE_DIR=${uvCacheDir}",
           "XDG_CACHE_HOME=${xdgCacheDir}",
         ]) {
-          // prune-pip-cache keeps pipCacheDir and deletes cache-key dirs older
+          // The directory-based prune-pip-cache helper also retains uvCacheDir and deletes keys older
           // than 14 days. It tolerates concurrent deletion, so two builds
           // GC'ing at once needs no lock (flock is local-only on NFS anyway).
           sh """
-mkdir -p ${shellQuote(perBuildRoot)} ${shellQuote(pipCacheDir)} ${shellQuote(xdgCacheDir)}
+mkdir -p ${shellQuote(perBuildRoot)} ${shellQuote(uvCacheDir)} ${shellQuote(xdgCacheDir)}
 ${CI_TOOL} prune-pip-cache \\
-  ${shellQuote(pipCacheRoot)} ${shellQuote(pipCacheDir)} 14 || true
+  ${shellQuote(uvCacheRoot)} ${shellQuote(uvCacheDir)} 14 || true
 """
           cleanPreviousBuildFiles(buildDir)
           catchError(stageResult: 'FAILURE') {
-            sh './setup-local.sh'
+            sh 'uv sync --locked'
+            // The job names the release as for run-docker.sh (FINN_XILINX_PATH and
+            // FINN_XILINX_VERSION): the container's own lookup gives XILINX_VIVADO and
+            // AMD's environment here too, and fails the stage when that release is not
+            // there. The venv after it, so its Python comes ahead of the release's tools.
             sh '''#!/bin/bash
 set -eo pipefail
-source scripts/finn-env.sh
+. scripts/xilinx-release.sh
+source .venv/bin/activate
 ./scripts/quicktest-local.sh vivado
 '''
           }
@@ -619,7 +632,9 @@ void runPytest(Map opts) {
   // tests/benchmark/models/, which are deliberately not committed to git. Fetch
   // them inside the container (needs the brevitas+finn runtime) before pytest.
   // Every shard provisions its own @N workspace, so each downloads once.
-  def preCmds = []
+  // Compiler tests require the AMD tools: a shard on an agent without them stops here,
+  // with doctor's report, instead of failing test by test.
+  def preCmds = ['finn doctor --require-tools']
   if ((opts.marker as String).contains('finn_examples')) {
     preCmds << 'bash tests/benchmark/models/download_models.sh'
   }
@@ -632,7 +647,7 @@ void runPytest(Map opts) {
       "#!/bin/bash\nset -eo pipefail\n${scriptLines}\n"
   // invoke via bash so we do not depend on the workspace file having the
   // execute bit set (writeFile creates 0644 by default).
-  runDockerCommand('./run-docker.sh bash run-tests.sh')
+  runDockerCommand('-- bash run-tests.sh')
 }
 
 
@@ -658,7 +673,7 @@ void aggregateReports() {
   publishStageMap()
   catchError(buildResult: null, stageResult: 'UNSTABLE',
              message: 'pytest_html_merger failed, per-stage HTMLs still archived') {
-    runDockerCommand('./run-docker.sh pytest_html_merger -i reports/ -o reports/test_report_final.html')
+    runDockerCommand('-- pytest_html_merger -i reports/ -o reports/test_report_final.html')
   }
   catchError(buildResult: null, stageResult: 'UNSTABLE',
              message: 'archiveArtifacts (xml) failed') {
@@ -700,7 +715,7 @@ done
     '''
     // pytest-cov ships its own coverage. Run via the same docker image so
     // the merge uses the same Python/library versions as the per-shard runs.
-    runDockerCommand("./run-docker.sh bash -c 'cd coverage_data && coverage combine && " +
+    runDockerCommand("-- bash -c 'cd coverage_data && coverage combine && " +
                      "coverage html -d ../coverage_combined'")
     archiveArtifacts artifacts: 'coverage_combined/**/*', allowEmptyArchive: true
   }
@@ -1020,55 +1035,57 @@ void reapOrphanedLsfJobs() {
   }
 }
 
-// Pre-create the per-agent NFS cache subtree. Split out from
-// agentCachesDockerExtra so the env-map builder stays free of side effects
-// and can be called from any context without an sh side effect.
-void prepareAgentCaches(String node) {
+// The agent's caches: finn_cache holds the container's torch, Hugging Face and uv
+// downloads (runDockerCommand mounts it), finn_home is the agents' FINN_HOME.
+// Under FINN_CI_NFS_ROOT both persist per agent. Without it the download cache is
+// host-local under finnCiLocalCacheRoot() and FINN_HOME is docker/run's default.
+String agentCacheDir(String node) {
   String cachesDir = finnAgentCachesDir(node)
-  if (!cachesDir) { return }
-  sh "mkdir -p ${shellQuote(cachesDir + '/xrt')} " +
-     "${shellQuote(cachesDir + '/finn_cache')} " +
-     "${shellQuote(cachesDir + '/vivado_ip_cache')}"
+  return cachesDir ? "${cachesDir}/finn_cache" : "${finnCiLocalCacheRoot()}/finn_cache"
 }
 
-// Pure compute: returns the env-var list and FINN_DOCKER_EXTRA addition
-// implied by the per-agent NFS caches plus the unconditional hostname pin.
-// Hostname pin is required because bsub's gethostbyname() on the default
-// finn_dev_<user> fails with "Error 0".
-Map agentCachesDockerExtra() {
+// Pre-create the agent's caches, so that Docker does not create the mount
+// sources as root. Split out from agentCachesEnv so the env-list builder stays
+// free of side effects.
+void prepareAgentCaches(String node) {
+  sh "mkdir -p ${shellQuote(agentCacheDir(node))}"
+  String cachesDir = finnAgentCachesDir(node)
+  if (!cachesDir) { return }
+  sh "mkdir -p ${shellQuote(cachesDir + '/finn_home')}"
+  // finn_home keeps content-keyed XSI builds, assembled board files and golden
+  // references across builds; report its size so growth is visible in the log.
+  // `finn resources clean --unused` inside the container prunes stale entries.
+  sh "du -sh ${shellQuote(cachesDir)}/* 2>/dev/null || true"
+}
+
+// Pure compute: the env-var list for the agent's caches. runDockerCommand mounts
+// FINN_CI_CACHES and pins the container's hostname to the agent's
+// (agentDockerRunOptions, in ci/common.groovy).
+List<String> agentCachesEnv() {
   String node = env.NODE_NAME ?: 'localhost'
-  String dockerExtra = "${env.FINN_DOCKER_EXTRA ?: ''} --hostname ${node}"
-  List<String> envList = []
+  List<String> envList = [
+    "FINN_CI_CACHES=${agentCacheDir(node)}",
+  ]
   String cachesDir = finnAgentCachesDir(node)
   if (cachesDir) {
-    dockerExtra += " -v ${cachesDir}/vivado_ip_cache:/tmp/vivado_ip_cache"
-    envList << "FINN_XRT_PATH=${cachesDir}/xrt"
-    envList << "FINN_DOCKER_CACHE_DIR=${cachesDir}/finn_cache"
+    envList << "FINN_HOME=${cachesDir}/finn_home"
   }
-  return [envList: envList, dockerExtra: dockerExtra]
+  return envList
 }
 
 void withAgentNfsEnv(Closure body) { withAgentNfsEnv([:], body) }
 
-// Must run after node binding so ${NODE_NAME} resolves before
-// FINN_DOCKER_EXTRA is interpolated. Composes prepareAgentCaches +
-// agentCachesDockerExtra with the shared-image-dir or local-build toggle.
-// The Build-Docker-Image stage passes exposeSharedImage:false because imageDir
-// is not published there yet, so exposing it would make run-docker.sh log a
-// spurious "no usable shared image" fallback. That stage relies on its own
-// FINN_DOCKER_PREBUILT=0 to build locally.
+// Must run after node binding so NODE_NAME and WORKSPACE resolve. Composes
+// prepareAgentCaches + agentCachesEnv with the shared image directory. The
+// Build-Docker-Image stage passes exposeSharedImage:false because imageDir is
+// not published there yet; it builds the image itself.
 void withAgentNfsEnv(Map opts, Closure body) {
   String node = env.NODE_NAME ?: 'localhost'
   prepareAgentCaches(node)
-  Map agentEnv = agentCachesDockerExtra()
-  List<String> envList = agentEnv.envList as List<String>
-  envList << "FINN_DOCKER_EXTRA=${agentEnv.dockerExtra}"
+  List<String> envList = agentCachesEnv()
   String imageDir = buildDockerImageDir()
-  boolean exposeSharedImage = opts.get('exposeSharedImage', true)
-  if (imageDir && exposeSharedImage) {
-    envList << "FINN_DOCKER_SHARED_IMAGE_DIR=${imageDir}"
-  } else if (!imageDir) {
-    envList << "FINN_DOCKER_PREBUILT=0"
+  if (imageDir && opts.get('exposeSharedImage', true)) {
+    envList << "FINN_CI_IMAGE_DIR=${imageDir}"
   }
   withEnv(envList) { body() }
 }
@@ -1143,7 +1160,7 @@ String finnCiPerBuildRoot() {
 // Fail fast on low scratch space so pytest does not hit ENOSPC mid-run.
 void checkAgentFreeSpace(int minFreeGB) {
   if (minFreeGB <= 0) { return }
-  String target = env.FINN_HOST_BUILD_DIR ?: '/scratch'
+  String target = env.FINN_BUILD_DIR ?: '/scratch'
   // Climb to the nearest existing ancestor so df works on a path that has
   // not yet been mkdir'd. -P forces single-line records so a long device
   // name cannot wrap and push the data onto a third line, which would make
@@ -1211,7 +1228,7 @@ void archiveFailureLogs(String buildDir, String stashName, String startMarker) {
 void safeStashReport(String stashName)        { loadCommonOnce().safeStashShardReport(stashName) }
 void unstashIfPresent(String stashName)       { loadCommonOnce().unstashIfPresent(stashName) }
 void cleanPreviousBuildFiles(String buildDir) { loadCommonOnce().cleanPreviousBuildFiles(buildDir) }
-void runDockerCommand(String command)         { loadCommonOnce().runDockerCommand(command) }
+void runDockerCommand(String args)            { loadCommonOnce().runDockerCommand(args) }
 boolean paramBool(String name)                { return loadCommonOnce().paramBool(name) }
 String  paramString(String name)              { return loadCommonOnce().paramString(name) }
 String  shellQuote(String s)                  { return loadCommonOnce().shellQuote(s) }

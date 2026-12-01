@@ -35,19 +35,19 @@ from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from typing import Any
 
-from finn import xsi
+from finn import resources, xsi
 from finn.util.basic import (
-    get_finn_root,
     get_rtlsim_timeout_error_message,
     get_vivado_root,
     get_watchdog_timeout_cycles,
     make_build_dir,
+    verilog_sources,
 )
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 from finn.util.launcher import run_tool
 from finn.util.rtlsim import dat_file_to_numpy_array, mlo_prehook_func_factory
 
-finnxsi = xsi if xsi.is_available() else None
+finnxsi = xsi
 
 
 def has_s_axis_port(node_onnx: NodeProto, node_inp_ind: int) -> bool:
@@ -207,8 +207,7 @@ def rtlsim_exec_cppxsi(
     top_module_name = top_module_file_name.strip(".v")
     if (rtlsim_so is None) or (not os.path.isfile(rtlsim_so)):
         vivado_stitch_proj_dir = model.get_metadata_prop("vivado_stitch_proj")
-        with open(vivado_stitch_proj_dir + "/all_verilog_srcs.txt", "r") as f:
-            all_verilog_srcs = f.read().split()
+        all_verilog_srcs = verilog_sources(vivado_stitch_proj_dir)
         single_src_dir = make_build_dir("rtlsim_" + top_module_name + "_")
         debug = not (trace_file is None or trace_file == "")
         rtlsim_so = finnxsi.compile_sim_obj(
@@ -224,7 +223,7 @@ def rtlsim_exec_cppxsi(
         sim_base, sim_rel = rtlsim_so.split("xsim.dir")
         sim_rel = "xsim.dir" + sim_rel
     # prepare the C++ sim driver template
-    finnxsi_dir = get_finn_root() + "/finn_xsi"
+    finnxsi_dir = resources.path("finn-xsi")
     fifosim_config_fname = finnxsi_dir + "/rtlsim_config.hpp.template"
     with open(fifosim_config_fname, "r") as f:
         fifsom_config_template = f.read()
@@ -241,7 +240,7 @@ def rtlsim_exec_cppxsi(
         if not has_s_axis_port(first_node, top_ind):
             continue
         ishape_folded = fnode_inst.get_folded_input_shape(ind=top_ind)
-        instream_iters.append(np.prod(ishape_folded[:-1]))
+        instream_iters.append(int(np.prod(ishape_folded[:-1])))
     for top_out in model.graph.output:
         oname = top_out.name
         last_node = model.find_producer(oname)
@@ -249,7 +248,7 @@ def rtlsim_exec_cppxsi(
         lnode_inst = getCustomOp(last_node)
         top_ind = list(last_node.output).index(oname)
         oshape_folded = lnode_inst.get_folded_output_shape(ind=top_ind)
-        outstream_iters.append(np.prod(oshape_folded[:-1]))
+        outstream_iters.append(int(np.prod(oshape_folded[:-1])))
 
     # retrieve the number of inputs from execution_context
     n_inferences = execution_context[model.get_first_global_in()]
@@ -271,7 +270,7 @@ def rtlsim_exec_cppxsi(
         len(instream_iters),
     )
     instream_descrs = [
-        (instream_names[i], instream_iters[i], instream_iters[i] + throttle_cycles)
+        (instream_names[i], instream_iters[i], instream_iters[i] + int(throttle_cycles))
         for i in range(len(instream_names))
     ]
     instream_descrs_str = str(instream_descrs).replace("[", "").replace("]", "")
@@ -393,8 +392,7 @@ def rtlsim_exec_finnxsi(
     rtlsim_so = model.get_metadata_prop("rtlsim_so")
     if (rtlsim_so is None) or (not os.path.isfile(rtlsim_so)):
         vivado_stitch_proj_dir = model.get_metadata_prop("vivado_stitch_proj")
-        with open(vivado_stitch_proj_dir + "/all_verilog_srcs.txt", "r") as f:
-            all_verilog_srcs = f.read().split()
+        all_verilog_srcs = verilog_sources(vivado_stitch_proj_dir)
         top_module_file_name = file_to_basename(model.get_metadata_prop("wrapper_filename"))
         top_module_name = top_module_file_name.strip(".v")
         single_src_dir = make_build_dir("rtlsim_" + top_module_name + "_")

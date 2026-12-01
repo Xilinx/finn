@@ -64,14 +64,15 @@ build_subdirs='/(project_|finn_zynqbuild_|vitis_proj/|vivado_stitch_proj_|vitis_
       -name '*.fcnmap.xml' -o \
       -name 'xd_ip_index.xml' \
     \) -print0 2>/dev/null | grep -zE "$build_subdirs"
-  # Standalone XSI setup builds in the source tree rather than the build dir.
+  # Standalone XSI setup builds in its content-keyed cache rather than the build dir.
   # Restrict that extra scan to its own diagnostic files and the shard marker.
-  if [ -n "${FINN_ROOT:-}" ] && [ -d "$FINN_ROOT/finn_xsi" ]; then
+  xsi_root=${FINN_XSI_PATH:-${FINN_HOME:-$HOME/.finn}/xsi}
+  if [ -d "$xsi_root" ]; then
     xsi_newer=()
     if [ -n "$newer_ref" ]; then
       xsi_newer=(-newer "$newer_ref")
     fi
-    find "$FINN_ROOT/finn_xsi" -maxdepth 1 -type f "${xsi_newer[@]}" \( \
+    find "$xsi_root" -mindepth 2 -maxdepth 2 -type f "${xsi_newer[@]}" \( \
         -name 'compile_xsi.stdout.log' -o \
         -name 'compile_xsi.stderr.log' -o \
         -name 'compile_xsi.sh' \

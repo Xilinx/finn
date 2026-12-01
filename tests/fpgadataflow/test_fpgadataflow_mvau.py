@@ -71,14 +71,14 @@ from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.transformation.general import ApplyConfig
 from finn.transformation.streamline.round_thresholds import RoundAndClipThresholds
 from finn.util.basic import is_versal
-from finn.util.test import (
+from finn_test_helpers import (
     get_hls_synth_interval,
     make_runtime_weight_stream,
     tree_model_test,
     tree_model_test_up_to_rotation,
 )
 
-finnxsi = xsi if xsi.is_available() else None
+finnxsi = xsi
 
 
 def make_single_fclayer_modelwrapper(W, pe, simd, wdt, idt, odt, T=None, tdt=None):
