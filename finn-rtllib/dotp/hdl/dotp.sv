@@ -154,9 +154,9 @@ module dotp import dotp_pkg::*; #(
 	 *	 - The one but leftmost lane (#NUM_LANES-2) has the minimum internal width and, hence,
 	 *	   the maximum external high extension.
 	 */
-	typedef int unsigned  lane_offset_v[NUM_LANES:0];
-	function lane_offset_v sliceLanes();
-		automatic lane_offset_v  res;
+	typedef int unsigned  lane_offset_t[NUM_LANES:0];
+	function lane_offset_t sliceLanes();
+		automatic lane_offset_t  res;
 
 		// Determine number of bits beyond accommodating minimum lane width:
 		// guard bit, leftmost x, minimum for the rest of the lanes
@@ -185,7 +185,7 @@ module dotp import dotp_pkg::*; #(
 
 		return  res;
 	endfunction : sliceLanes
-	localparam lane_offset_v  OFFSETS = sliceLanes();
+	localparam lane_offset_t  OFFSETS = sliceLanes();
 
 	function int unsigned sum_width(input int unsigned  n, input int unsigned  w);
 		return  w <= 16? $clog2(1 + n*(2**w - 1)) : w + $clog2(n);
