@@ -537,51 +537,6 @@ class HWCustomOp(CustomOp):
         else:
             pass
 
-    def generate_hdl_dynload(self):
-        template_path = (
-            os.environ["FINN_ROOT"] + "/finn-rtllib/dynload/hdl/dynamic_load_wrapper_template.v"
-        )
-        mname = self.onnx_node.name
-        pe = self.get_nodeattr("PE")
-        simd = self.get_nodeattr("SIMD")
-        mh = self.get_nodeattr("MH")
-        mw = self.get_nodeattr("MW")
-        theight = self.get_nodeattr("TH")
-        code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-
-        # WSIMD can change depending on TH.
-        wsimd = self.get_weight_stream_simd()
-        # Tiled core replays each weight tile across TH input vectors.
-        n_inp_vecs = self.get_nodeattr("numInputVectors")[-1]
-        assert n_inp_vecs % theight == 0, (
-            "%s: TH=%d does not divide numInputVectors[-1]=%d; the dynamic weight "
-            "loader cannot be replayed a whole number of times."
-            % (self.onnx_node.name, theight, n_inp_vecs)
-        )
-
-        code_gen_dict = {
-            "$MODULE_NAME$": [mname],
-            "$PE$": [str(pe)],
-            "$SIMD$": [str(simd)],
-            "$MH$": [str(mh)],
-            "$MW$": [str(mw)],
-            "$WSIMD$": [str(wsimd)],
-            "$WEIGHT_WIDTH$": [str(self.get_input_datatype(1).bitwidth())],
-            "$N_REPS$": [str(n_inp_vecs // theight)],
-        }
-        # apply code generation to template
-        with open(template_path, "r") as f:
-            template_wrapper = f.read()
-        for key, value in code_gen_dict.items():
-            # transform list into long string separated by '\n'
-            code_gen_line = "\n".join(value)
-            template_wrapper = template_wrapper.replace(key, code_gen_line)
-        with open(
-            os.path.join(code_gen_dir, mname + "_dynamic_load_wrapper.v"),
-            "w",
-        ) as f:
-            f.write(template_wrapper)
-
     def derive_token_access_vectors_using_rtlsim(self, pre_hook=None, periods_to_simulate=5):
         """Derive the token access vectors for this node using rtlsim, driven
         with ``get_tav_io_dict`` repeated for ``periods_to_simulate`` periods.

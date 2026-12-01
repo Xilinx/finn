@@ -96,8 +96,7 @@ if(WSIMD == PE*SIMD) begin : genWhole
 	assign  m_axis_0_TDATA = tile_dat;
 end
 else begin : genSplit
-	// Tiled core: 1 beat = (PE * SIMD) / WSIMD.
-        // Needs DWC.
+	// Tiled core: a tile in (PE*SIMD)/WSIMD beats of WSIMD weights.
 	wire [TILE_WIDTH_BA-1:0]  tile_dat_ba = tile_dat;
 	dwc_axi #(
 		.IBITS(TILE_WIDTH),
