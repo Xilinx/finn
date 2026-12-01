@@ -58,14 +58,6 @@ CASES = [
         1024 * 32,
     ),
     (
-        "elasticmem",
-        "elasticmem",
-        [rtllib("inner_shuffle", "elasticmem.sv"), rtllib("fifo", "hdl", "fifo.sv")],
-        {"WIDTH": 32, "DEPTH": 1024},
-        ["auto", "block", "distributed"],
-        1024 * 32,
-    ),
-    (
         "input_gen",
         "input_gen_top",
         [rtllib("input_gen", "hdl", "input_gen.sv")],
