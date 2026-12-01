@@ -36,7 +36,7 @@ Resets are always synchronous. Non-AXI modules use active-high `rst`. AXI IP Int
 
 ## Memory Read Pipelines
 
-State held in on-chip memories has neither an initializer nor a reset. This includes the registers of a memory read pipeline that the synthesis tool is to merge into the RAM primitive: the read latch and the output registers of a BRAM or URAM, and likewise the register after an asynchronous LUTRAM read when the same code serves both. An initializer on the read latch keeps Vivado from merging the output register into the BRAM (`[Synth 8-7052] ... no optional output register could be merged`), which leaves a fabric register per bit and a slower path. The validity of the data is tracked by a separate, resettable valid pipeline. Comment the declarations as merged registers:
+On-chip memories (LUTRAM, BRAM, and URAM on Versal) can be initialized but offer no reset of their contents. Memories with undefined initial contents are declared without an initializer, and so are the registers of a memory read pipeline that the synthesis tool is to merge into the RAM primitive: the read latch and the output registers of a BRAM or URAM, and likewise the register after an asynchronous LUTRAM read when the same code serves both. These registers have no reset either. An initializer on the read latch keeps Vivado from merging the output register into the BRAM (`[Synth 8-7052] ... no optional output register could be merged`), which leaves a fabric register per bit and a slower path. The validity of the data is tracked by a separate, resettable valid pipeline. Comment the declarations as merged registers:
 
 ```
 (* RAM_STYLE = RAM_STYLE *)  dat_t  Mem[DEPTH];
