@@ -208,6 +208,8 @@ module dotp_axi_tb;
 			@(posedge clk iff !rst);
 
 			forever begin
+				// occasional bursts of backpressure fill the output queues
+				if(($urandom() % 13) == 0)  repeat($urandom() % 32) @(posedge clk);
 				while(($urandom() % 59) == 0) @(posedge clk);
 
 				ordy <= 1;
@@ -368,6 +370,8 @@ module dotp_axi_tb;
 			forever begin
 				automatic accu_t [PE-1:0]  p;
 
+				// occasional bursts of backpressure fill the output queues
+				if(($urandom() % 13) == 0)  repeat($urandom() % 32) @(posedge clk);
 				while(($urandom() % 59) == 0) @(posedge clk);
 
 				ordy <= 1;
