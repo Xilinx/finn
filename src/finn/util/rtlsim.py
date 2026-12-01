@@ -54,8 +54,9 @@ from finn.util.mlo import mlo_set_select_bits
 
 log = logging.getLogger(__name__)
 
-SimEngine = xsi.SimEngine if xsi.is_available() else None
-finnxsi = xsi if xsi.is_available() else None
+SimEngine = xsi.SimEngine
+# loads finn_xsi on first use; raises with xsi.unavailable_reason() if it cannot
+finnxsi = xsi
 
 
 def parse_fifo_log(path: str) -> Dict[str, Any]:

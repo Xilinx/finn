@@ -31,25 +31,15 @@ def is_available() -> bool:
     Returns:
         bool: True if finn_xsi can be imported, False otherwise
     """
-    # Check if xsi.so exists
-    xsi_path = Path(os.environ["FINN_ROOT"]) / "finn_xsi"
-    xsi_so = xsi_path / "xsi.so"
-    if not xsi_so.exists():
-        _record_unavailable(
-            f"xsi.so not found at {xsi_so}. Build it with: python -m finn.xsi.setup"
-        )
-        return False
-
     # Try loading the modules (this will cache them if successful)
     return _load_modules()
 
 
 def unavailable_reason() -> Optional[str]:
-    """Why the last is_available()/_load_modules() call failed, or None if it did not.
+    """Why finn_xsi could not be loaded, or None if the last attempt succeeded.
 
-    Callers that cache `xsi if xsi.is_available() else None` lose the ImportError
-    raised by the function wrappers below, and only fail much later with an
-    unhelpful 'NoneType' has no attribute ... -- use this to report the cause.
+    The function wrappers and SimEngine below quote it in their ImportError, so
+    callers can use them without checking is_available() first.
     """
     return _load_error
 
@@ -102,7 +92,7 @@ def _diagnose_import_error(exc: ImportError, xsi_so: Path) -> str:
 
 def _load_modules() -> bool:
     """Load finn_xsi modules if available."""
-    global _adapter_module, _sim_engine_module, _xsi_module
+    global _adapter_module, _sim_engine_module, _xsi_module, _load_error
 
     if _adapter_module is not None:
         return True
@@ -131,6 +121,7 @@ def _load_modules() -> bool:
         _xsi_module = xsi
         _adapter_module = finn_xsi.adapter
         _sim_engine_module = finn_xsi.sim_engine
+        _load_error = None
 
         return True
     except ImportError as e:
@@ -175,7 +166,7 @@ def __getattr__(name: str) -> Any:
         return wrapper
     if name == "SimulationError":
         if not _load_modules():
-            raise ImportError("finn_xsi not available. Run: python -m finn.xsi.setup")
+            raise ImportError(f"finn_xsi not available: {unavailable_reason()}")
         assert _sim_engine_module is not None
         return _sim_engine_module.SimulationError
     raise AttributeError(f"module '{__name__}' has no attribute '{name}'")
