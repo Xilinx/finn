@@ -66,7 +66,7 @@ def collect_ip_dirs(model, ipstitch_path):
         ), """The directory that should
         contain the generated ip blocks doesn't exist."""
         ip_dirs += [ip_dir_value]
-        if node.op_type.startswith("MVAU"):
+        if node.op_type.startswith(("MVAU", "DotProd")):
             if node_inst.get_nodeattr("mem_mode") == "internal_decoupled":
                 need_memstreamer = True
     ip_dirs += [ipstitch_path + "/ip"]
@@ -462,9 +462,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
                 inst.generate_params(loop_body, path)
                 param_file = "{}/memblock.dat".format(path)
                 new_param_file = "{}/{}_memblock_{}.dat".format(path, param_node.op_type, iter)
-                if param_node.op_type.startswith("MVAU") or param_node.op_type.startswith(
-                    "Elementwise"
-                ):
+                if param_node.op_type.startswith(("MVAU", "DotProd", "Elementwise")):
                     # rename so it doesn't get overwritten
                     shutil.move(param_file, new_param_file)
                 elif param_node.op_type.startswith("Thresholding"):
@@ -491,7 +489,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
                 else:
                     raise Exception
 
-            if param_node.op_type.startswith("MVAU"):
+            if param_node.op_type.startswith(("MVAU", "DotProd")):
                 # Concatenate the per-iteration weights, padding each layer up to the
                 # AXI-bus offset (LAYER_OFFS in fetch_weights.sv) so that the DDR
                 # image built from this .dat reads layer i from i*LAYER_OFFS. The
@@ -918,7 +916,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
                 and any(attr.name == "mlo_max_iter" and attr.i > 0 for attr in node.attribute)
             )
             or (
-                node.op_type == "MVAU_rtl"
+                node.op_type in ("MVAU_rtl", "DotProd_rtl")
                 and any(attr.name == "mlo_max_iter" and attr.i > 0 for attr in node.attribute)
             )
             or (

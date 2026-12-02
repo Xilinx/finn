@@ -112,6 +112,7 @@ def make_loop_modelwrapper(
     weight_bitwidth=None,
     pumped_compute=False,
     fpgapart=fpga_part,
+    mm_op="MVAU",
 ):
     is_float = eltw_param_dtype == "FLOAT32"
 
@@ -173,6 +174,24 @@ def make_loop_modelwrapper(
         helper.make_tensor_value_info(f"bias{name_suffix}", TensorProto.FLOAT, [1]),
     ]
 
+    def mm_node(inputs, outputs, name):
+        """A matrix-vector product of the loop body, MVAU_rtl or DotProd_rtl."""
+        attrs = {
+            "SIMD": mvau_simd,
+            "PE": mvau_pe,
+            "TH": mvau_th,
+            "inputDataType": dtype.name,
+            "weightDataType": wdtype.name,
+            "outputDataType": "INT32",
+            "pumpedCompute": int(pumped_compute),
+        }
+        if mm_op == "DotProd":
+            attrs.update(Kind="fc", IFMChannels=mw, OFMChannels=mh)
+            name = name.replace("MVAU", "DotProd")
+            return create_node("DotProd_rtl", inputs, outputs, name, attrs)
+        attrs.update(MW=mw, MH=mh, ActVal=0, noActivation=1)
+        return create_node("MVAU_rtl", inputs, outputs, name, attrs)
+
     nodes = [
         create_node(
             "DuplicateStreams_hls",
@@ -187,24 +206,10 @@ def make_loop_modelwrapper(
                 "outFIFODepths": [2, 2],
             },
         ),
-        create_node(
-            "MVAU_rtl",
+        mm_node(
             [f"ifm_1{name_suffix}", f"weights0{name_suffix}"],
             [f"mm0_out{name_suffix}"],
             f"MVAU_rtl_0{name_suffix}",
-            {
-                "MW": mw,
-                "MH": mh,
-                "SIMD": mvau_simd,
-                "PE": mvau_pe,
-                "TH": mvau_th,
-                "inputDataType": dtype.name,
-                "weightDataType": wdtype.name,
-                "outputDataType": "INT32",
-                "ActVal": 0,
-                "noActivation": 1,
-                "pumpedCompute": int(pumped_compute),
-            },
         ),
         create_node(
             "Thresholding_rtl",
@@ -221,24 +226,10 @@ def make_loop_modelwrapper(
                 "numSteps": dtype.get_num_possible_values() - 1,
             },
         ),
-        create_node(
-            "MVAU_rtl",
+        mm_node(
             [f"mt0_out{name_suffix}", f"weights1{name_suffix}"],
             [f"mm1_out{name_suffix}"],
             f"MVAU_rtl_1{name_suffix}",
-            {
-                "MW": mw,
-                "MH": mh,
-                "SIMD": mvau_simd,
-                "PE": mvau_pe,
-                "TH": mvau_th,
-                "inputDataType": dtype.name,
-                "weightDataType": wdtype.name,
-                "outputDataType": "INT32",
-                "ActVal": 0,
-                "noActivation": 1,
-                "pumpedCompute": int(pumped_compute),
-            },
         ),
         create_node(
             "Thresholding_rtl",
@@ -255,24 +246,10 @@ def make_loop_modelwrapper(
                 "numSteps": dtype.get_num_possible_values() - 1,
             },
         ),
-        create_node(
-            "MVAU_rtl",
+        mm_node(
             [f"ifm_2{name_suffix}", f"weights2{name_suffix}"],
             [f"mm2_out{name_suffix}"],
             f"MVAU_rtl_2{name_suffix}",
-            {
-                "MW": mw,
-                "MH": mh,
-                "SIMD": mvau_simd,
-                "PE": mvau_pe,
-                "TH": mvau_th,
-                "inputDataType": dtype.name,
-                "weightDataType": wdtype.name,
-                "outputDataType": "INT32",
-                "ActVal": 0,
-                "noActivation": 1,
-                "pumpedCompute": int(pumped_compute),
-            },
         ),
         create_node(
             "Thresholding_rtl",
@@ -555,6 +532,7 @@ def create_chained_loop_bodies(
     weight_bitwidth=None,
     pumped_compute=False,
     fpgapart=fpga_part,
+    mm_op="MVAU",
 ):
     loop_body_models = []
 
@@ -576,6 +554,7 @@ def create_chained_loop_bodies(
             weight_bitwidth=weight_bitwidth,
             pumped_compute=pumped_compute,
             fpgapart=fpgapart,
+            mm_op=mm_op,
         )
         loop_body_models.append(loop_body_model)
 
@@ -760,13 +739,25 @@ def _assert_logs_cover_fifos(logs, expected_counts, scope):
 @pytest.mark.parametrize("eltw_param_dtype", ["INT8", "FLOAT32"])
 # insert non-MLO head/tail nodes (and a non-HW parent node) around the FINNLoop
 @pytest.mark.parametrize("non_mlo_nodes", [False, True])
+# the matrix-vector products of the loop body
+@pytest.mark.parametrize("mm_op", ["MVAU", "DotProd"])
 @pytest.mark.fpgadataflow
 @pytest.mark.vivado
 @pytest.mark.slow
 def test_finnloop_end2end_mlo(
-    mvau_cfg, iteration, elemwise_optype, rhs_shape, eltw_param_dtype, non_mlo_nodes
+    mvau_cfg, iteration, elemwise_optype, rhs_shape, eltw_param_dtype, non_mlo_nodes, mm_op
 ):
     dim, mvau_pe, mvau_simd, mvau_th, helper_pe = mvau_cfg[:5]
+    # DotProd_rtl (fetch_weights over AXI-MM) on the canonical config, a tiled
+    # one and the pumped one, without outer nodes
+    if mm_op == "DotProd" and not (
+        mvau_cfg[:5] in ((16, 2, 2, 1, 2), (12, 4, 4, 3, 4))
+        and elemwise_optype == "ElementwiseMul_hls"
+        and rhs_shape == [1]
+        and eltw_param_dtype == "INT8"
+        and not non_mlo_nodes
+    ):
+        pytest.skip("DotProd only exercised on the canonical, a tiled and the pumped config")
     pumped_compute = "pumpedCompute" in mvau_cfg[5:]
     # The pumped config runs on the canonical elementwise config only, with and
     # without the outer nodes (i.e. with both heuristic FIFO sizing strategies).
@@ -810,6 +801,7 @@ def test_finnloop_end2end_mlo(
         mvau_th=mvau_th,
         helper_pe=helper_pe,
         pumped_compute=pumped_compute,
+        mm_op=mm_op,
     )
     nodes_per_body = len(loop_body_models[0].graph.node)
     model = loop_body_models[0]

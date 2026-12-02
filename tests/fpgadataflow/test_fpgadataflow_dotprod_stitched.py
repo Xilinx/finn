@@ -8,7 +8,8 @@ InferDotProd puts around convolutions), stitches it with FIFOs and simulates
 the stitched IP against the Python execution of the node, which that test
 holds against the ONNX layer. Covered: the memstream hierarchy
 (internal_decoupled), the HLS core alone (internal_embedded), the weight
-stream as a graph input (external) and the dynamic loader with one matrix per
+stream as a graph input (external), fetch_weights over AXI-MM
+(external_mem) and the dynamic loader with one matrix per
 vector group (dynamic); pumped compute and memory, runtime-writeable
 weights over AXI-lite, and the weight IODMA of external weights. A chain of
 two layers needs a width converter and FIFOs between them. CreateStitchedIP
@@ -135,6 +136,10 @@ CASES = [
     ("depthwise_window", "hls", "internal_decoupled", PART),
     ("grouped", "rtl", "external", PART),
     ("conv_xnor", "hls", "external", PART),
+    # weights fetched over AXI-MM from the image in memblock.dat
+    ("fc", "rtl", "external_mem", PART),
+    ("fc_th", "rtl", "external_mem", PART),
+    ("conv", "rtl", "external_mem", PART_DSP58),
 ]
 
 

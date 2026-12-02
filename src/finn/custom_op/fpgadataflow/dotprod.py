@@ -40,6 +40,7 @@ from qonnx.core.datatype import BaseDataType, DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.util.basic import (
     calculate_matvec_accumulator_range,
+    get_by_name,
     roundup_to_integer_multiple,
 )
 from typing import Any
@@ -47,7 +48,7 @@ from typing import Any
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 from finn.transformation.fpgadataflow.fifo_sizing.tav import load_tav_npy, save_tav_npy
 from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import model_for
-from finn.util.basic import is_versal
+from finn.util.basic import fifo_rtl_files, is_versal
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 from finn.util.dotp_lowering import (
     ConvLowering,
@@ -59,23 +60,31 @@ from finn.util.dotp_lowering import (
     deconv_lowering,
     execute,
 )
+from finn.util.mlo import DMA_DATA_BITS
 from finn.util.resource_models import (
     memory_cost,
     resolve_delay_style,
     resolve_memory_style,
 )
-from finn.util.weight_layout import WeightLayout
+from finn.util.weight_layout import WeightLayout, to_hex
 from finn.util.window import Window
 
 #: mem_modes with a weight stream into the dot-product kernel (in1)
-STREAMED_MEM_MODES = ("internal_decoupled", "external", "dynamic")
+STREAMED_MEM_MODES = ("internal_decoupled", "external", "dynamic", "external_mem")
+
+#: mem_modes whose weights may change after the build
+CHANGEABLE_MEM_MODES = ("external", "dynamic", "external_mem")
 
 #: mem_modes whose weight server sits next to the kernel in a block-design
 #: hierarchy of the layer, by the suffix of the server's wrapper module
 SERVER_WRAPPERS = {
     "internal_decoupled": "_memstream_wrapper",
     "dynamic": "_dynamic_load_wrapper",
+    "external_mem": "_fetch_weights_wrapper",
 }
+
+#: Upper bound on the layers of a multi-layer offload a fetch_weights unit serves
+FETCH_MAX_LAYERS = 64
 
 _AXIS = "xilinx.com:interface:axis_rtl:1.0"
 _AXIMM = "xilinx.com:interface:aximm_rtl:1.0"
@@ -122,7 +131,7 @@ class DotProd(HWCustomOp):
                 "s",
                 False,
                 "internal_decoupled",
-                {"internal_embedded", "internal_decoupled", "external", "dynamic"},
+                {"internal_embedded", "internal_decoupled", "external", "dynamic", "external_mem"},
             ),
             "ram_style": ("s", False, "auto", {"auto", "block", "distributed", "ultra"}),
             "runtime_writeable_weights": ("i", False, 0, {0, 1}),
@@ -424,12 +433,36 @@ class DotProd(HWCustomOp):
         if mem_mode == "internal_embedded":
             with open(f"{path}/params.h", "w") as f:
                 f.write(layout.hls_header(self.get_logical_weights(w)))
+        elif mem_mode == "external_mem":
+            # the external memory image, one bus word per line
+            words = layout.ddr_image(self.get_logical_weights(w))
+            with open(f"{path}/memblock.dat", "w") as f:
+                f.write("\n".join(to_hex(words, DMA_DATA_BITS)) + "\n")
         elif mem_mode == "internal_decoupled":
             lines = layout.memstream_init(
                 self.get_logical_weights(w), pumped=bool(self.get_pumped_memory())
             )
             with open(f"{path}/memblock.dat", "w") as f:
                 f.write("\n".join(lines) + "\n")
+
+    def get_weight_mem_bytes(self) -> tuple[int, int]:
+        """(size, offset) in bytes of the layer's weights in external memory
+        (mem_mode external_mem): whole bus words, so the offset between the
+        matrices of consecutive layers (LAYER_OFFS of fetch_weights) equals
+        the size."""
+        size = self.get_weight_layout().ddr_layer_bytes()
+        return size, size
+
+    def adapt_for_loop_body(self, input_types: Any) -> None:
+        """Weights indexed per loop iteration (mlo_max_iter, set by
+        LoopRolling) are fetched from external memory, which only DotProd_rtl
+        does. LoopRolling swallows KeyError and AttributeError from this hook,
+        hence a plain Exception."""
+        if self.get_nodeattr("mlo_max_iter") > 0:
+            raise Exception(
+                f"{self.onnx_node.name}: multi-layer offload fetches the weights over AXI-MM, "
+                "which needs DotProd_rtl; specialize before loop rolling"
+            )
 
     def make_weight_file(self, w: np.ndarray, weight_file_mode: str, weight_file_name: str) -> None:
         """Write the weights w for the runtime: "decoupled_runtime" as the
@@ -572,6 +605,12 @@ class DotProd(HWCustomOp):
         mem_mode = self.get_nodeattr("mem_mode")
         if mem_mode in ("external", "dynamic"):
             intf["s_axis"].append(("in1_V", self.get_instream_width_padded(1)))
+        elif mem_mode == "external_mem":
+            intf["aximm"].append(("axi_mm", 64))
+            if self.get_nodeattr("mlo_max_iter") > 0:
+                intf["s_axis"].append(("in_idx0_V", 32))
+                if get_by_name(self.onnx_node.attribute, "address_offset") is not None:
+                    intf["ap_none"].append("base_address")
         elif mem_mode == "internal_decoupled" and self.get_nodeattr("runtime_writeable_weights"):
             intf["axilite"] = ["s_axilite"]
         if self.uses_clk2x():
@@ -609,6 +648,16 @@ class DotProd(HWCustomOp):
         elif mem_mode == "dynamic":
             passes = self.get_weight_passes() // self.get_weight_matrices()
             layout.write_dynload_wrapper(name, path, passes)
+        elif mem_mode == "external_mem":
+            layout.write_fetch_weights_wrapper(
+                name,
+                path,
+                self.get_weight_passes(),
+                n_layers=FETCH_MAX_LAYERS,
+                mlo=self.get_nodeattr("mlo_max_iter") > 0,
+                address_offset=self.get_nodeattr("address_offset"),
+                base_address=get_by_name(self.onnx_node.attribute, "address_offset") is not None,
+            )
 
     def get_pumped_memory(self) -> int:
         """1 if the memstream runs on ap_clk2x, two lines per weight beat."""
@@ -636,6 +685,19 @@ class DotProd(HWCustomOp):
         if mem_mode == "internal_decoupled":
             files = ["axi/hdl/axilite.sv", "memstream/hdl/memstream_axi.sv"]
             files.append("memstream/hdl/memstream.sv")
+        elif mem_mode == "external_mem":
+            # the wrapper converts the DMA width to the weight width with vpc
+            files = ["skid/skid.sv", "fetch_weights/fetch_weights.sv"]
+            files += ["fetch_weights/local_weight_buffer.sv", "dwc/hdl/vpc.sv"]
+            cdma = os.path.join(rtllib, "cdma")
+            for sub in ("", "cdma_a", "cdma_u", "cdma_x"):
+                d = os.path.join(cdma, sub)
+                files += [
+                    os.path.join("cdma", sub, f)
+                    for f in sorted(os.listdir(d))
+                    if f.endswith((".sv", ".svh"))
+                ]
+            return [wrapper] + [os.path.join(rtllib, f) for f in files] + fifo_rtl_files()
         else:
             files = ["dynload/hdl/dynamic_load.sv"]
             layout = self.get_weight_layout()
@@ -692,18 +754,37 @@ class DotProd(HWCustomOp):
         cmd.append(f"connect_bd_intf_net {ipin(dout)} {ipin(rel + '/' + dout)}")
 
         # the weight server, feeding the kernel's in1_V
-        srv = name + ("_wstrm" if mem_mode == "internal_decoupled" else "_wdynld")
+        srv = (
+            name
+            + {
+                "internal_decoupled": "_wstrm",
+                "dynamic": "_wdynld",
+                "external_mem": "_fetch_weights",
+            }[mem_mode]
+        )
+        srv_out = "out0_V" if mem_mode == "external_mem" else "m_axis_0"
         cmd += ["add_files -norecurse %s" % f for f in self.get_server_files()]
         cmd.append(
             f"create_bd_cell -type hier -reference {self.get_server_wrapper()} /{name}/{srv}"
         )
-        cmd.append(f"connect_bd_intf_net {ipin(srv + '/m_axis_0')} {ipin(rel + '/in1_V')}")
+        cmd.append(f"connect_bd_intf_net {ipin(srv + '/' + srv_out)} {ipin(rel + '/in1_V')}")
         cmd.append(f"connect_bd_net {pin(clk)} {pin(srv + '/ap_clk')}")
         cmd.append(f"connect_bd_net {pin(rst)} {pin(srv + '/ap_rst_n')}")
         if mem_mode == "dynamic":
             win = intf["s_axis"][1][0]
             cmd.append(f"create_bd_intf_pin -mode Slave -vlnv {_AXIS} /{name}/{win}")
             cmd.append(f"connect_bd_intf_net {ipin(win)} {ipin(srv + '/s_axis_0')}")
+        elif mem_mode == "external_mem":
+            # weights over AXI-MM; with MLO the layer index stream selects them
+            cmd.append(f"create_bd_intf_pin -mode Master -vlnv {_AXIMM} /{name}/axi_mm")
+            cmd.append(f"connect_bd_intf_net {ipin('axi_mm')} {ipin(srv + '/axi_mm')}")
+            if self.get_nodeattr("mlo_max_iter") > 0:
+                cmd.append(f"create_bd_intf_pin -mode Slave -vlnv {_AXIS} /{name}/in_idx0_V")
+                cmd.append(f"connect_bd_intf_net {ipin('in_idx0_V')} {ipin(srv + '/in_idx0_V')}")
+                if intf["ap_none"]:
+                    ba = intf["ap_none"][0]
+                    cmd.append(f"create_bd_pin -dir I -from 63 -to 0 /{name}/{ba}")
+                    cmd.append(f"connect_bd_net {pin(ba)} {pin(srv + '/' + ba)}")
         else:
             # the 2x port of the memstream runs on ap_clk unless pumped
             mem_clk = clk2x if self.get_pumped_memory() and clk2x else clk
@@ -810,7 +891,7 @@ class DotProd(HWCustomOp):
         fixed = not (
             datatype_only
             or self.get_nodeattr("runtime_writeable_weights")
-            or self.get_nodeattr("mem_mode") in ("external", "dynamic")
+            or self.get_nodeattr("mem_mode") in CHANGEABLE_MEM_MODES
             or w is None
         )
         if fixed:
@@ -846,9 +927,10 @@ class DotProd(HWCustomOp):
         weights; BIPOLAR stays."""
         wdt = self.get_input_datatype(1)
         w = model.get_initializer(self.onnx_node.input[1])
-        changeable = self.get_nodeattr("runtime_writeable_weights") or self.get_nodeattr(
-            "mem_mode"
-        ) in ("external", "dynamic")
+        changeable = (
+            self.get_nodeattr("runtime_writeable_weights")
+            or self.get_nodeattr("mem_mode") in CHANGEABLE_MEM_MODES
+        )
         if datatype_only or wdt == DataType["BIPOLAR"] or changeable or w is None:
             return wdt
         w_min, w_max = float(np.min(w)), float(np.max(w))
@@ -939,6 +1021,19 @@ class DotProd(HWCustomOp):
     # -----------------------------------------------------------------------
     # Performance
 
+    def get_exp_weight_fetch_cycles(self) -> int:
+        """Cycles of an inference fetch_weights needs (mem_mode external_mem,
+        0 otherwise), a best case of one bus word per cycle without memory
+        latency: per fetch the slower of the bus words and the beats into its
+        weight buffer. The local weight buffer replays a fetched matrix for
+        TH = 1; tiling fetches it once per pass."""
+        if self.get_nodeattr("mem_mode") != "external_mem":
+            return 0
+        layout = self.get_weight_layout()
+        fetches = self.get_weight_passes() if layout.th > 1 else 1
+        beats = layout.tiles * layout.pe * layout.simd // layout.fetch_simd
+        return int(fetches * max(layout.ddr_words(), beats))
+
     def get_compute_beats(self) -> int:
         """Activation beats into the dot-product kernel per inference."""
         if self.uses_window():
@@ -956,7 +1051,7 @@ class DotProd(HWCustomOp):
         waits for."""
         model = model_for(self)
         if hasattr(model, "cycles") and not self.get_config_errors():
-            return int(model.cycles(self))
+            return max(int(model.cycles(self)), self.get_exp_weight_fetch_cycles())
         if self.uses_window():
             return self.get_window().stream_cycles(self.get_frames())
         nest = self.get_lowering().read_nest(self.get_nodeattr("SIMD"), self.get_nodeattr("PE"))

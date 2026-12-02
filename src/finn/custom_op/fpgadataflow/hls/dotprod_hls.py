@@ -69,6 +69,8 @@ class DotProd_hls(DotProd, HLSBackend):
         errs = super().get_config_errors()
         if self.get_tile_height() > 1 or self.get_pixel_lanes() > 1:
             errs.append("the HLS backend has neither tiling nor pixel lanes")
+        if self.get_nodeattr("mem_mode") == "external_mem":
+            errs.append("mem_mode external_mem (fetch_weights) needs DotProd_rtl")
         return errs
 
     # -----------------------------------------------------------------------

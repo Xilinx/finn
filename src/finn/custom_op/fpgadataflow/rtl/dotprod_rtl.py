@@ -488,6 +488,14 @@ class DotProd_rtl(DotProd, RTLBackend):
             f"{code_gen_dir}{top}.v",
         ]
 
+    def adapt_for_loop_body(self, input_types: Any) -> None:
+        """Weights indexed per loop iteration (mlo_max_iter, set by
+        LoopRolling) are fetched from external memory: mem_mode external_mem
+        with the layer index input of fetch_weights. Streamed activations as
+        weights (dynamic) are not indexed and keep their mem_mode."""
+        if self.get_nodeattr("mlo_max_iter") > 0:
+            self.set_nodeattr("mem_mode", "external_mem")
+
     def get_kernel_clk2x(self) -> bool:
         return bool(self.get_nodeattr("pumpedCompute"))
 

@@ -335,8 +335,8 @@ def gather_mlo_weight_images(node):
     images = []
     for idx, lb_inp in enumerate(finnloop_body.graph.input):
         downstream = finnloop_body.find_consumer(lb_inp.name)
-        if downstream.op_type.startswith("MVAU"):
-            datfile = f"{code_gen_dir}/memblock_MVAU_rtl_id_{idx}.dat"
+        if downstream.op_type.startswith(("MVAU", "DotProd")):
+            datfile = f"{code_gen_dir}/memblock_{downstream.op_type}_id_{idx}.dat"
             # memblock.dat already holds the per-layer weights padded to LAYER_OFFS
             weight_bytes = dat_file_to_numpy_array(datfile)
             offset = getCustomOp(downstream).get_nodeattr("address_offset")

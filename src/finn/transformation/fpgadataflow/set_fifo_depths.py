@@ -324,6 +324,7 @@ class InsertAndSetFIFODepths(Transformation):
         mlo_optypes = [
             "MVAU_hls",
             "MVAU_rtl",
+            "DotProd_rtl",
             "Thresholding_rtl",
             "ElementwiseAdd_hls",
             "ElementwiseMul_hls",
@@ -383,7 +384,7 @@ class InsertAndSetFIFODepths(Transformation):
                         "saved_initializer": None,
                     }
                     node.set_nodeattr("mlo_max_iter", 0)
-                    if node.onnx_node.op_type.startswith("MVAU"):
+                    if node.onnx_node.op_type.startswith(("MVAU", "DotProd")):
                         node.set_nodeattr("mem_mode", "external")
                         # If the weight tensor has an initializer and is not
                         # already a graph input, we must promote it so that
@@ -538,7 +539,9 @@ class InsertAndSetFIFODepths(Transformation):
                         modified_extw_nodes.remove(node.name)
                 # do the same resetting for mlo / external_mem nodes
                 if node.op_type in mlo_optypes:
-                    if node.name in modified_mlo_nodes and node.op_type.startswith("MVAU"):
+                    if node.name in modified_mlo_nodes and node.op_type.startswith(
+                        ("MVAU", "DotProd")
+                    ):
                         node_inst = getCustomOp(node)
                         node_mlo_info = modified_mlo_nodes[node.name]
                         node_inst.set_nodeattr("mlo_max_iter", node_mlo_info["orig_mlo_max_iter"])
