@@ -114,6 +114,32 @@ CASES = [
         ["block", "distributed"],
         64 * 64 * 8,
     ),
+    (
+        # the output queue of the dot-product wrapper is an addressed shift
+        # register: (CORE_PIPELINE_DEPTH + 2 = 8) x PE x ACCU_WIDTH bits as SRLs
+        "dotp_axi",
+        "dotp_axi",
+        [
+            rtllib("dotp", "hdl", "dotp_pkg.sv"),
+            rtllib("dotp", "hdl", "dotp_add_multi.sv"),
+            rtllib("dotp", "hdl", "dotp.sv"),
+            rtllib("dotp", "hdl", "dotp_8sx9_dsp58.sv"),
+            rtllib("skid", "skid.sv"),
+            rtllib("dotp", "hdl", "dotp_weights_tile.sv"),
+            rtllib("dotp", "hdl", "dotp_axi.sv"),
+        ],
+        {
+            "VERSION": 2,
+            "ACTIVATION_BROADCASTING": 1,
+            "PE": 32,
+            "SIMD": 1,
+            "WEIGHT_WIDTH": 8,
+            "ACTIVATION_WIDTH": 8,
+            "ACCU_WIDTH": 32,
+        },
+        ["srl"],
+        8 * 32 * 32,
+    ),
 ]
 
 PARAMS = [(c, s) for c in CASES for s in c[4]]
@@ -132,8 +158,9 @@ def test_rtl_memory_inference(case, ram_style):
             f.write(INPUT_GEN_WRAPPER)
         sources.append(wrapper)
     generics = dict(generics)
-    if name == "thresholding":
-        # the depth trigger selects the storage; ram_style names what to expect
+    if name == "thresholding" or ram_style == "srl":
+        # the depth trigger selects the storage, or the queue has no choice;
+        # ram_style names what to expect
         pass
     else:
         generics["RAM_STYLE"] = ram_style
