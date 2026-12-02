@@ -309,7 +309,14 @@ class InsertAndSetFIFODepths(Transformation):
         # these optypes may potentially use external weights
         # but don't have the param input exposed as a graph input
         # we'll temporarily change them to use decoupled mode for FIFO sizing
-        extw_optypes = ["MVAU_hls", "MVAU_rtl", "VVAU_hls", "VVAU_rtl"]
+        extw_optypes = [
+            "MVAU_hls",
+            "MVAU_rtl",
+            "VVAU_hls",
+            "VVAU_rtl",
+            "DotProd_hls",
+            "DotProd_rtl",
+        ]
         modified_extw_nodes = []
 
         # these optypes may potentially be param nodes in an mlo

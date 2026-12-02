@@ -11,6 +11,7 @@ reorder and crop of a transposed convolution."""
 
 import numpy as np
 from onnx import GraphProto
+from qonnx.core.modelwrapper import ModelWrapper
 from typing import Any
 
 from finn.custom_op.fpgadataflow.dotprod import STREAMED_MEM_MODES, DotProd
@@ -219,15 +220,17 @@ class DotProd_hls(DotProd, HLSBackend):
             pragmas.append("#pragma HLS INTERFACE axis port=in1_V")
             pragmas.append("#pragma HLS aggregate variable=in1_V compact=bit")
 
-    def code_generation_ipi(self) -> list[str]:
-        """The HLS core as a block (embedded or outside weight stream). The
-        weight servers of the other mem_modes join with the flow integration."""
-        mem_mode = self.get_nodeattr("mem_mode")
-        if mem_mode not in ("internal_embedded", "external"):
-            raise NotImplementedError(
-                f"{self.onnx_node.name}: block design of mem_mode {mem_mode} not available yet"
-            )
-        return HLSBackend.code_generation_ipi(self)
+    def code_generation_ipgen(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
+        """The HLS kernel and the wrapper of its weight server."""
+        super().code_generation_ipgen(model, fpgapart, clk)
+        self.generate_infra_hdl(fpgapart, clk)
+
+    def instantiate_ip(self, cmd: list[str], hier: str | None) -> str:
+        """The synthesized HLS core."""
+        name = self.onnx_node.name
+        cell = name if hier is None else f"{hier}/{name}"
+        cmd.append("create_bd_cell -type ip -vlnv %s /%s" % (self.get_nodeattr("ip_vlnv"), cell))
+        return cell
 
     def get_ap_int_max_w(self) -> int:
         layout = self.get_weight_layout()
@@ -256,9 +259,14 @@ class DotProd_hls(DotProd, HLSBackend):
         return super().fold_input_for_npy(inp_val, ind)
 
     def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
-        """The kernel in cppsim or rtlsim, else the Python reference."""
-        if self.get_nodeattr("exec_mode") not in ("cppsim", "rtlsim"):
+        """The kernel in cppsim or rtlsim (execute_rtlsim), else the Python
+        reference."""
+        mode = self.get_nodeattr("exec_mode")
+        if mode not in ("cppsim", "rtlsim"):
             DotProd.execute_node(self, context, graph)
+            return
+        if mode == "rtlsim":
+            self.execute_rtlsim(context)
             return
         node = self.onnx_node
         saved = {name: context[name] for name in node.input}

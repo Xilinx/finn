@@ -29,7 +29,6 @@ from finn.util.basic import (
     get_dsp_datapath_limits,
     resolve_dsp_block,
 )
-from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 from finn.util.dotp_lowering import Border, FcLowering, Nest, make_nest
 from finn.util.taps import Spec, generics
 from finn.util.weight_layout import byte_aligned
@@ -302,7 +301,7 @@ class DotProd_rtl(DotProd, RTLBackend):
         top = self.get_verilog_top_module_name()
         values: dict[str, Any] = {
             "TOP_MODULE_NAME": top,
-            "WEIGHT_BITS": byte_aligned(self.get_instream_width(1)),
+            "WEIGHT_BITS": byte_aligned(self.get_kernel_instream_width(1)),
             "INPUT_BITS": self.get_instream_width_padded(0),
             "OUTPUT_BITS": self.get_outstream_width_padded(0),
         }
@@ -324,6 +323,7 @@ class DotProd_rtl(DotProd, RTLBackend):
                 text = text.replace(f"${key}$", str(value))
             with open(os.path.join(code_gen_dir, top + suffix), "w") as f:
                 f.write(text)
+        self.generate_infra_hdl(fpgapart, clk)
         self.set_nodeattr("gen_top_module", top)
         self.set_nodeattr("ipgen_path", code_gen_dir)
         self.set_nodeattr("ip_path", code_gen_dir)
@@ -340,25 +340,20 @@ class DotProd_rtl(DotProd, RTLBackend):
             f"{code_gen_dir}{top}.v",
         ]
 
-    def code_generation_ipi(self) -> list[str]:
-        """The layer as a module reference with an outside weight stream
-        (mem_mode external). The weight servers of the other mem_modes join
-        with the flow integration."""
-        mem_mode = self.get_nodeattr("mem_mode")
-        if mem_mode != "external":
-            raise NotImplementedError(
-                f"{self.onnx_node.name}: block design of mem_mode {mem_mode} not available yet"
-            )
-        cmd = ["add_files -norecurse %s" % f for f in self.get_rtl_file_list(abspath=True)]
+    def instantiate_ip(self, cmd: list[str], hier: str | None) -> str:
+        """The kernel as a module reference, its ap_clk2x on ap_clk unless
+        the compute is pumped."""
+        cmd += ["add_files -norecurse %s" % f for f in self.get_rtl_file_list(abspath=True)]
         name = self.onnx_node.name
+        cell = name if hier is None else f"{hier}/{name}"
         cmd.append(
-            "create_bd_cell -type module -reference %s %s"
-            % (self.get_nodeattr("gen_top_module"), name)
+            "create_bd_cell -type %s -reference %s /%s"
+            % ("module" if hier is None else "hier", self.get_nodeattr("gen_top_module"), cell)
         )
-        cmd.append(
-            "connect_bd_net [get_bd_pins %s/ap_clk] [get_bd_pins %s/ap_clk2x]" % (name, name)
-        )
-        return cmd
+        if not self.get_kernel_clk2x():
+            clk = f"{hier}/ap_clk" if hier is not None else f"{cell}/ap_clk"
+            cmd.append(f"connect_bd_net [get_bd_pins {clk}] [get_bd_pins {cell}/ap_clk2x]")
+        return cell
 
     # -----------------------------------------------------------------------
     # Simulation
@@ -368,37 +363,4 @@ class DotProd_rtl(DotProd, RTLBackend):
         if self.get_nodeattr("exec_mode") != "rtlsim":
             DotProd.execute_node(self, context, graph)
             return
-        node = self.onnx_node
-        code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-        x = self.prepare_kernel_input(context[node.input[0]])
-        np.save(os.path.join(code_gen_dir, "input_0.npy"), x.reshape(self.get_folded_input_shape()))
-        np.save(
-            os.path.join(code_gen_dir, "input_1.npy"),
-            self.get_weight_stream(context[node.input[1]]),
-        )
-        inputs = {
-            "in%d"
-            % i: npy_to_rtlsim_input(
-                os.path.join(code_gen_dir, "input_%d.npy" % i),
-                self.get_input_datatype(i),
-                self.get_instream_width(i),
-            )
-            for i in (0, 1)
-        }
-        io_dict: dict[str, dict[str, list]] = {"inputs": inputs, "outputs": {"out0": []}}
-        sim = self.get_rtlsim()
-        self.reset_rtlsim(sim)
-        self.rtlsim_multi_io(sim, io_dict)
-        self.close_rtlsim(sim)
-        odt = self.get_output_datatype()
-        out_npy = os.path.join(code_gen_dir, "output.npy")
-        rtlsim_output_to_npy(
-            io_dict["outputs"]["out0"],
-            out_npy,
-            odt,
-            self.get_folded_output_shape(),
-            self.get_outstream_width(),
-            odt.bitwidth(),
-        )
-        y = np.load(out_npy).astype(np.float32)
-        context[node.output[0]] = y.reshape(context[node.output[0]].shape)
+        self.execute_rtlsim(context)

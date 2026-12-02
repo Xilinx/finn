@@ -29,6 +29,7 @@ greater than zero counts as +1.
 
 import math
 import numpy as np
+import os
 import warnings
 from onnx import GraphProto
 from qonnx.core.datatype import BaseDataType, DataType
@@ -40,6 +41,9 @@ from qonnx.util.basic import (
 from typing import Any
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
+from finn.transformation.fpgadataflow.fifo_sizing.tav import load_tav_npy, save_tav_npy
+from finn.util.basic import is_versal
+from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 from finn.util.dotp_lowering import (
     DeconvLowering,
     FcLowering,
@@ -52,6 +56,16 @@ from finn.util.weight_layout import WeightLayout
 
 #: mem_modes with a weight stream into the dot-product kernel (in1)
 STREAMED_MEM_MODES = ("internal_decoupled", "external", "dynamic")
+
+#: mem_modes whose weight server sits next to the kernel in a block-design
+#: hierarchy of the layer, by the suffix of the server's wrapper module
+SERVER_WRAPPERS = {
+    "internal_decoupled": "_memstream_wrapper",
+    "dynamic": "_dynamic_load_wrapper",
+}
+
+_AXIS = "xilinx.com:interface:axis_rtl:1.0"
+_AXIMM = "xilinx.com:interface:aximm_rtl:1.0"
 
 
 class DotProd(HWCustomOp):
@@ -101,6 +115,8 @@ class DotProd(HWCustomOp):
             "runtime_writeable_weights": ("i", False, 0, {0, 1}),
         }
         my_attrs.update(super().get_nodeattr_types())
+        # the weights are the second stream input, outside or dynamic
+        my_attrs["inFIFODepths"] = ("ints", False, [2, 2])
         return my_attrs
 
     # -----------------------------------------------------------------------
@@ -202,10 +218,15 @@ class DotProd(HWCustomOp):
         return tuple(int(v) for v in self.get_nodeattr("numInputVectors")) + tuple(inner)
 
     def get_weight_shape(self) -> tuple[int, ...]:
-        """Shape of the weight tensor (input 1), in the layout of its ONNX operator."""
+        """Shape of the weight tensor (input 1), in the layout of its ONNX
+        operator; dynamic weights carry one matrix per vector group (see
+        get_weight_matrices)."""
         c, mh = int(self.get_nodeattr("IFMChannels")), int(self.get_nodeattr("OFMChannels"))
         kind = self.get_nodeattr("Kind")
         if kind == "fc":
+            if self.get_nodeattr("mem_mode") == "dynamic":
+                lead = tuple(int(v) for v in self.get_nodeattr("numInputVectors")[:-1])
+                return lead + (c, mh)
             return (c, mh)
         kernel = tuple(self._spatial("KernelSize"))
         if kind == "conv":
@@ -223,6 +244,9 @@ class DotProd(HWCustomOp):
     def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         if ind == 1:
             layout = self.get_weight_layout()
+            if self.get_nodeattr("mem_mode") == "dynamic":
+                # the input of the dynamic loader: W.T of each matrix, PE wide
+                return self.get_weight_shape()[:-2] + (layout.k * layout.nf, layout.pe)
             return (1, self.get_weight_passes() * layout.beats, layout.wsimd)
         shape = self.get_normal_input_shape()
         e = self.get_elem_channels()
@@ -234,6 +258,16 @@ class DotProd(HWCustomOp):
         return shape[:-1] + (shape[-1] // pe, pe)
 
     def get_instream_width(self, ind: int = 0) -> int:
+        """Width of input ind at the layer's interface: for dynamic weights
+        the input of the dynamic loader (PE weights), otherwise that of the
+        kernel (get_kernel_instream_width)."""
+        if ind == 1 and self.get_nodeattr("mem_mode") == "dynamic":
+            return self.get_weight_layout().dynload_bits
+        return self.get_kernel_instream_width(ind)
+
+    def get_kernel_instream_width(self, ind: int = 0) -> int:
+        """Width of input ind of the kernel: the weight stream beats of the
+        streamed mem_modes (0 for embedded weights)."""
         if ind == 1:
             if self.get_nodeattr("mem_mode") not in STREAMED_MEM_MODES:
                 return 0
@@ -263,24 +297,42 @@ class DotProd(HWCustomOp):
             lanes=self.get_pixel_lanes(),
         )
 
+    def get_weight_matrices(self) -> int:
+        """Weight matrices per inference: dynamic weights take one per group
+        of the numInputVectors[-1] vectors sharing the leading dimensions
+        (e.g. per batch and head of an attention), static weights one."""
+        if self.get_nodeattr("mem_mode") != "dynamic":
+            return 1
+        return int(math.prod(self.get_nodeattr("numInputVectors")[:-1]))
+
     def get_weight_passes(self) -> int:
-        """Passes over the weight matrix per inference."""
-        return self.get_weight_layout().passes(self.get_vectors())
+        """Passes over the weight matrices per inference, all matrices."""
+        mats = self.get_weight_matrices()
+        return mats * self.get_weight_layout().passes(self.get_vectors() // mats)
 
     def get_logical_weights(self, w: np.ndarray) -> np.ndarray:
         """The logical weight matrix of the ONNX weights w, BIPOLAR weights as
-        +-1 (any value greater than zero is +1)."""
+        +-1 (any value greater than zero is +1); one per matrix (leading axis)
+        for dynamic weights."""
         w = np.asarray(w).reshape(self.get_weight_shape())
         if self.get_input_datatype(1) == DataType["BIPOLAR"]:
             w = np.where(w > 0, 1, -1)
-        return self.get_lowering().weights(w)
+        lw = self.get_lowering()
+        if self.get_nodeattr("mem_mode") == "dynamic":
+            mats = w.reshape((-1,) + self.get_weight_shape()[-2:])
+            return np.stack([lw.weights(m) for m in mats])
+        return lw.weights(w)
 
     def get_weight_stream(self, w: np.ndarray) -> np.ndarray:
-        """The weight stream of an inference as values (1, beats, WSIMD) for
-        npy2tensorstream and npy_to_rtlsim_input."""
-        return self.get_weight_layout().stream_npy(
-            self.get_logical_weights(w), self.get_weight_passes()
-        )
+        """The weight stream into the kernel over an inference, as values
+        (1, beats, WSIMD) for npy2tensorstream and npy_to_rtlsim_input: the
+        passes over each matrix in turn."""
+        layout = self.get_weight_layout()
+        wl = self.get_logical_weights(w)
+        if self.get_nodeattr("mem_mode") != "dynamic":
+            return layout.stream_npy(wl, self.get_weight_passes())
+        passes = self.get_weight_passes() // len(wl)
+        return np.concatenate([layout.stream_npy(m, passes) for m in wl], axis=1)
 
     def generate_params(self, model: ModelWrapper, path: str, fpgapart: str | None = None) -> None:
         """The weight files of the mem_mode: the embedded tile array (params.h)
@@ -296,8 +348,11 @@ class DotProd(HWCustomOp):
             with open(f"{path}/params.h", "w") as f:
                 f.write(layout.hls_header(self.get_logical_weights(w)))
         elif mem_mode == "internal_decoupled":
+            lines = layout.memstream_init(
+                self.get_logical_weights(w), pumped=bool(self.get_pumped_memory())
+            )
             with open(f"{path}/memblock.dat", "w") as f:
-                f.write("\n".join(layout.memstream_init(self.get_logical_weights(w))) + "\n")
+                f.write("\n".join(lines) + "\n")
 
     # -----------------------------------------------------------------------
     # Configuration
@@ -321,8 +376,8 @@ class DotProd(HWCustomOp):
         if self.get_nodeattr("PadValue") != 0 and idt == bipolar:
             errs.append("bipolar activations take no pad value")
         mem_mode = self.get_nodeattr("mem_mode")
-        if mem_mode == "dynamic" and (lw.lanes or lw.phases > 1):
-            errs.append("mem_mode dynamic needs a dense weight matrix without phases")
+        if mem_mode == "dynamic" and not isinstance(lw, FcLowering):
+            errs.append("mem_mode dynamic applies to matrix-vector products (Kind fc)")
         if not errs:
             try:
                 self.get_weight_passes()
@@ -364,10 +419,17 @@ class DotProd(HWCustomOp):
         if nd == 1:  # (..., W, C) -> (..., 1, W, C)
             x = np.expand_dims(x, -3)
         simd, pe = self.get_nodeattr("SIMD"), self.get_nodeattr("PE")
-        if self.is_xnor():
-            y = execute(lw, (x > 0).astype(np.float64), (w > 0), simd, pe, xnor=True)
+        xnor = self.is_xnor()
+        if xnor:
+            x, w = (x > 0).astype(np.float64), (w > 0)
+        if self.get_nodeattr("mem_mode") == "dynamic":
+            # one matrix per group of numInputVectors[-1] vectors
+            mats = self.get_weight_matrices()
+            xs = x.reshape(mats, -1, x.shape[-1])
+            ws = w.reshape((mats,) + w.shape[-2:])
+            y = np.stack([execute(lw, a, b, simd, pe, xnor=xnor) for a, b in zip(xs, ws)])
         else:
-            y = execute(lw, x, w, simd, pe)
+            y = execute(lw, x, w, simd, pe, xnor=xnor)
         oshape = context[node.output[0]].shape
         context[node.output[0]] = y.reshape(oshape).astype(np.float32)
 
@@ -378,6 +440,253 @@ class DotProd(HWCustomOp):
         if self.get_input_datatype(0) == DataType["BIPOLAR"]:
             x = np.where(x > 0, 1.0, -1.0).astype(np.float32)
         return x
+
+    # -----------------------------------------------------------------------
+    # Stitched IP: the weight servers and the block design
+
+    def supports_memstream(self) -> bool:
+        return True
+
+    def uses_clk2x(self) -> bool:
+        """Whether the layer takes ap_clk2x (pumped compute or memory)."""
+        return False
+
+    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
+        """The interfaces of the layer: in0 and out0; in1 for weights from
+        outside (external, dynamic); AXI-lite for runtime-writeable weights in
+        a memstream."""
+        intf: dict[str, list] = {
+            "clk": ["ap_clk"],
+            "rst": ["ap_rst_n"],
+            "s_axis": [("in0_V", self.get_instream_width_padded(0))],
+            "m_axis": [("out0_V", self.get_outstream_width_padded(0))],
+            "aximm": [],
+            "axilite": [],
+            "ap_none": [],
+        }
+        mem_mode = self.get_nodeattr("mem_mode")
+        if mem_mode in ("external", "dynamic"):
+            intf["s_axis"].append(("in1_V", self.get_instream_width_padded(1)))
+        elif mem_mode == "internal_decoupled" and self.get_nodeattr("runtime_writeable_weights"):
+            intf["axilite"] = ["s_axilite"]
+        if self.uses_clk2x():
+            intf["clk2x"] = ["ap_clk2x"]
+        return intf
+
+    def generate_infra_hdl(self, fpgapart: str, clk: float) -> None:
+        """The wrapper of the weight server of the mem_mode, from the weight
+        layout: the memstream (internal_decoupled) or the dynamic loader
+        (dynamic). The kernel itself is generated by each backend."""
+        mem_mode = self.get_nodeattr("mem_mode")
+        layout = self.get_weight_layout()
+        code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
+        name = self.onnx_node.name
+        path = os.path.join(code_gen_dir, name + SERVER_WRAPPERS.get(mem_mode, "") + ".v")
+        if mem_mode == "internal_decoupled":
+            ram_style = self.get_nodeattr("ram_style")
+            init_file = os.path.join(code_gen_dir, "memblock.dat")
+            if ram_style == "ultra" and not is_versal(fpgapart):
+                if not self.get_nodeattr("runtime_writeable_weights"):
+                    raise ValueError(
+                        f"{name}: URAM weights on a part without URAM initialization "
+                        "need runtime_writeable_weights=1"
+                    )
+                init_file = ""
+            pumped = self.get_pumped_memory()
+            layout.write_memstream_wrapper(
+                name,
+                path,
+                init_file,
+                ram_style=ram_style,
+                pumped=bool(pumped),
+                high_performance=bool(self.get_mem_high_performance(clk, pumped)),
+            )
+        elif mem_mode == "dynamic":
+            passes = self.get_weight_passes() // self.get_weight_matrices()
+            layout.write_dynload_wrapper(name, path, passes)
+
+    def get_pumped_memory(self) -> int:
+        """1 if the memstream runs on ap_clk2x, two lines per weight beat."""
+        return 0
+
+    def get_server_wrapper(self) -> str:
+        """The module name of the weight server's wrapper. It is named after
+        the node at code generation; the node may have been renamed since
+        (e.g. prefixed with its partition for the bitfile build), so the
+        generated file is looked up in the code generation directory."""
+        suffix = SERVER_WRAPPERS[self.get_nodeattr("mem_mode")]
+        code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
+        for fname in sorted(os.listdir(code_gen_dir)):
+            if fname.endswith(suffix + ".v"):
+                return fname[: -len(".v")]
+        raise FileNotFoundError(f"{self.onnx_node.name}: no {suffix} in {code_gen_dir}")
+
+    def get_server_files(self) -> list[str]:
+        """The HDL sources of the weight server, its wrapper first."""
+        mem_mode = self.get_nodeattr("mem_mode")
+        rtllib = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib")
+        wrapper = os.path.join(
+            self.get_nodeattr("code_gen_dir_ipgen"), self.get_server_wrapper() + ".v"
+        )
+        if mem_mode == "internal_decoupled":
+            files = ["axi/hdl/axilite.sv", "memstream/hdl/memstream_axi.sv"]
+            files.append("memstream/hdl/memstream.sv")
+        else:
+            files = ["dynload/hdl/dynamic_load.sv"]
+            layout = self.get_weight_layout()
+            if layout.wsimd < layout.pe * layout.simd:
+                # the loader takes a tile in several beats
+                files += ["dwc/hdl/vpc.sv", "dwc/hdl/dwc_axi.sv"]
+        return [wrapper] + [os.path.join(rtllib, f) for f in files]
+
+    def instantiate_ip(self, cmd: list[str], hier: str | None) -> str:
+        """Append the TCL instantiating the kernel, inside the block-design
+        hierarchy hier (None: at the top level); return its cell path."""
+        raise NotImplementedError
+
+    def get_kernel_clk2x(self) -> bool:
+        """Whether the kernel's ap_clk2x runs on the doubled clock."""
+        return False
+
+    def code_generation_ipi(self) -> list[str]:
+        """The layer in the block design. With a weight server (memstream or
+        dynamic loader) a hierarchy named after the node holds the kernel and
+        the server, with the interfaces of the kernel; otherwise the kernel
+        alone."""
+        mem_mode = self.get_nodeattr("mem_mode")
+        cmd: list[str] = []
+        if mem_mode not in SERVER_WRAPPERS:
+            self.instantiate_ip(cmd, None)
+            return cmd
+        name = self.onnx_node.name
+        intf = self.get_verilog_top_module_intf_names()
+        clk, rst = intf["clk"][0], intf["rst"][0]
+        din, dout = intf["s_axis"][0][0], intf["m_axis"][0][0]
+        clk2x = intf["clk2x"][0] if "clk2x" in intf else None
+
+        def pin(p: str) -> str:
+            return f"[get_bd_pins {name}/{p}]"
+
+        def ipin(p: str) -> str:
+            return f"[get_bd_intf_pins {name}/{p}]"
+
+        cmd.append(f"create_bd_cell -type hier {name}")
+        cmd.append(f"create_bd_pin -dir I -type clk /{name}/{clk}")
+        cmd.append(f"create_bd_pin -dir I -type rst /{name}/{rst}")
+        if clk2x is not None:
+            cmd.append(f"create_bd_pin -dir I -type clk /{name}/{clk2x}")
+        cmd.append(f"create_bd_intf_pin -mode Master -vlnv {_AXIS} /{name}/{dout}")
+        cmd.append(f"create_bd_intf_pin -mode Slave -vlnv {_AXIS} /{name}/{din}")
+        core = self.instantiate_ip(cmd, name)
+        rel = core[len(name) + 1 :]
+        for p in (clk, rst):
+            cmd.append(f"connect_bd_net {pin(p)} {pin(rel + '/' + p)}")
+        cmd.append(f"connect_bd_intf_net {ipin(din)} {ipin(rel + '/' + din)}")
+        cmd.append(f"connect_bd_intf_net {ipin(dout)} {ipin(rel + '/' + dout)}")
+
+        # the weight server, feeding the kernel's in1_V
+        srv = name + ("_wstrm" if mem_mode == "internal_decoupled" else "_wdynld")
+        cmd += ["add_files -norecurse %s" % f for f in self.get_server_files()]
+        cmd.append(
+            f"create_bd_cell -type hier -reference {self.get_server_wrapper()} /{name}/{srv}"
+        )
+        cmd.append(f"connect_bd_intf_net {ipin(srv + '/m_axis_0')} {ipin(rel + '/in1_V')}")
+        cmd.append(f"connect_bd_net {pin(clk)} {pin(srv + '/ap_clk')}")
+        cmd.append(f"connect_bd_net {pin(rst)} {pin(srv + '/ap_rst_n')}")
+        if mem_mode == "dynamic":
+            win = intf["s_axis"][1][0]
+            cmd.append(f"create_bd_intf_pin -mode Slave -vlnv {_AXIS} /{name}/{win}")
+            cmd.append(f"connect_bd_intf_net {ipin(win)} {ipin(srv + '/s_axis_0')}")
+        else:
+            # the 2x port of the memstream runs on ap_clk unless pumped
+            mem_clk = clk2x if self.get_pumped_memory() and clk2x else clk
+            cmd.append(f"connect_bd_net {pin(mem_clk)} {pin(srv + '/ap_clk2x')}")
+            if intf["axilite"] and not self.get_nodeattr("mlo_max_iter"):
+                axil = intf["axilite"][0]
+                cmd.append(f"create_bd_intf_pin -mode Slave -vlnv {_AXIMM} /{name}/{axil}")
+                cmd.append(f"connect_bd_intf_net {ipin(axil)} {ipin(srv + '/' + axil)}")
+                cmd.append("assign_bd_address")
+        cmd.append("save_bd_design")
+        return cmd
+
+    # -----------------------------------------------------------------------
+    # Kernel simulation
+
+    def execute_rtlsim(self, context: dict[str, np.ndarray]) -> None:
+        """Simulate the kernel (rtlsim) on the activations and the weight
+        stream of an inference; with dynamic weights the kernel takes the
+        stream its dynamic loader would replay."""
+        node = self.onnx_node
+        code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
+        x = self.prepare_kernel_input(context[node.input[0]])
+        np.save(os.path.join(code_gen_dir, "input_0.npy"), x.reshape(self.get_folded_input_shape()))
+        streams = [0]
+        if self.get_kernel_instream_width(1):
+            streams.append(1)
+            np.save(
+                os.path.join(code_gen_dir, "input_1.npy"),
+                self.get_weight_stream(context[node.input[1]]),
+            )
+        inputs = {
+            "in%d"
+            % i: npy_to_rtlsim_input(
+                os.path.join(code_gen_dir, "input_%d.npy" % i),
+                self.get_input_datatype(i),
+                self.get_kernel_instream_width(i),
+            )
+            for i in streams
+        }
+        io_dict: dict[str, dict[str, list]] = {"inputs": inputs, "outputs": {"out0": []}}
+        sim = self.get_rtlsim()
+        self.reset_rtlsim(sim)
+        self.rtlsim_multi_io(sim, io_dict)
+        self.close_rtlsim(sim)
+        odt = self.get_output_datatype()
+        out_npy = os.path.join(code_gen_dir, "output.npy")
+        rtlsim_output_to_npy(
+            io_dict["outputs"]["out0"],
+            out_npy,
+            odt,
+            self.get_folded_output_shape(),
+            self.get_outstream_width(),
+            odt.bitwidth(),
+        )
+        y = np.load(out_npy).astype(np.float32)
+        context[node.output[0]] = y.reshape(context[node.output[0]].shape)
+
+    def get_tav_io_dict(self) -> dict[str, dict[str, list]]:
+        """The rtlsim stimulus of a characterization period: the input frame
+        and the weight beats the kernel takes (a dynamic layer's kernel is
+        simulated without its loader, see derive_token_access_vectors)."""
+        io_dict = super().get_tav_io_dict()
+        if self.get_kernel_instream_width(1):
+            beats = self.get_weight_passes() * self.get_weight_layout().beats
+            io_dict["inputs"]["in1"] = list(range(beats))
+        return io_dict
+
+    def derive_token_access_vectors(self, strategy: str) -> None:
+        """As for any layer, plus for dynamic weights the TAV row of the
+        loader's input: the loader takes a matrix (K*NF words) as a burst,
+        one word a cycle, at the start of the in0 reads of its vectors. The
+        row is placed modulo the period and stored after the in0 row, the
+        order stream_curves binds rows in."""
+        super().derive_token_access_vectors(strategy)
+        if self.get_nodeattr("mem_mode") != "dynamic":
+            return
+        rows = np.atleast_2d(load_tav_npy(self.get_nodeattr("io_chrc_in")))
+        cum0 = rows[0].astype(np.int64)
+        period = cum0.shape[0] // 2
+        mats = self.get_weight_matrices()
+        burst = self.get_folded_input_shape(1)[-2]
+        reads = int(np.prod(self.get_folded_input_shape(0)[:-1]))
+        # cycle of the first in0 read of each matrix's vectors
+        first = np.arange(mats) * (reads // mats) + 1
+        starts = np.searchsorted(cum0[:period], first, side="left")
+        rd = np.zeros(period, dtype=np.int64)
+        np.add.at(rd, ((starts[:, None] + np.arange(burst)[None, :]) % period).ravel(), 1)
+        cum1 = np.cumsum(np.tile(rd, 2))
+        save = np.stack([cum0, cum1]).astype(np.int32)
+        self.set_nodeattr("io_chrc_in", save_tav_npy(self, "io_chrc_in", save))
 
     # -----------------------------------------------------------------------
     # Accumulator and weight width
