@@ -431,6 +431,21 @@ class DotProd(HWCustomOp):
             with open(f"{path}/memblock.dat", "w") as f:
                 f.write("\n".join(lines) + "\n")
 
+    def make_weight_file(self, w: np.ndarray, weight_file_mode: str, weight_file_name: str) -> None:
+        """Write the weights w for the runtime: "decoupled_runtime" as the
+        32-bit AXI-lite words that write them into the memstream, one hex
+        word per line (the driver's runtime weight files)."""
+        if weight_file_mode != "decoupled_runtime":
+            raise ValueError(f"{self.onnx_node.name}: unknown weight_file_mode {weight_file_mode}")
+        words = self.get_weight_layout().memstream_runtime_words(self.get_logical_weights(w))
+        with open(weight_file_name, "w") as f:
+            f.write("".join("%08x\n" % word for word in words))
+
+    def get_iodma_weight_image(self, w: np.ndarray) -> np.ndarray:
+        """The weights of an outside weight stream as an IODMA buffer of one
+        pass (beats, WSIMD), replayed by the IODMA (burst mode wrap)."""
+        return self.get_weight_layout().get_beats(self.get_logical_weights(w)).astype(np.float32)
+
     # -----------------------------------------------------------------------
     # Configuration
 

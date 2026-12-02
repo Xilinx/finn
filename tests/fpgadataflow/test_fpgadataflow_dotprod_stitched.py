@@ -9,14 +9,17 @@ the stitched IP against the Python execution of the node, which that test
 holds against the ONNX layer. Covered: the memstream hierarchy
 (internal_decoupled), the HLS core alone (internal_embedded), the weight
 stream as a graph input (external) and the dynamic loader with one matrix per
-vector group (dynamic); pumped compute and memory. A chain of two layers
-needs a width converter and FIFOs between them. CreateStitchedIP runs the
-stream check in every case.
+vector group (dynamic); pumped compute and memory, runtime-writeable
+weights over AXI-lite, and the weight IODMA of external weights. A chain of
+two layers needs a width converter and FIFOs between them. CreateStitchedIP
+runs the stream check in every case.
 """
 
 import pytest
 
+import copy
 import numpy as np
+import os
 from onnx import TensorProto, helper
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
@@ -29,14 +32,17 @@ from test_fpgadataflow_dotprod import CLK_NS, LAYERS, PART, PART_DSP58, fc
 from typing import Any
 
 import finn.core.onnx_exec as oxe
+from finn.core.rtlsim_exec import rtlsim_exec
 from finn.transformation.bipolar_to_xnor import ConvertBipolarToXnorPopcount
 from finn.transformation.fpgadataflow.create_stitched_ip import CreateStitchedIP
 from finn.transformation.fpgadataflow.hlssynth_ip import HLSSynthIP
 from finn.transformation.fpgadataflow.infer_dotprod import InferDotProd
 from finn.transformation.fpgadataflow.insert_dwc import InsertDWC
 from finn.transformation.fpgadataflow.insert_fifo import InsertFIFO
+from finn.transformation.fpgadataflow.insert_iodma import InsertIODMA
 from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
+from finn.util.basic import make_build_dir
 
 
 def isolate(model: ModelWrapper) -> ModelWrapper:
@@ -286,3 +292,78 @@ def test_fpgadataflow_dotprod_stitched_pumped(case: tuple[str, str, str, dict]) 
     assert inst.get_verilog_top_module_intf_names()["clk2x"] == ["ap_clk2x"]
     model = stitch(model, part)
     assert np.array_equal(run(model, inp), y), "stitched IP differs from the Python execution"
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.vivado
+@pytest.mark.slow
+@pytest.mark.parametrize("impl", ["hls", "rtl"])
+def test_fpgadataflow_dotprod_runtime_weights(impl: str) -> None:
+    """Runtime-writeable weights: the memstream reads back the weights of the
+    build over AXI-lite as the words of the driver's weight files, and
+    weights written at runtime take effect."""
+    name = "conv"
+    model = prepare(name)
+    node = model.graph.node[0]
+    w_old = model.get_initializer(node.input[1])
+    inp = random_input(model)
+    w_new = gen_finn_dt_tensor(model.get_tensor_datatype(node.input[1]), w_old.shape)
+    ref = copy.deepcopy(model)
+    ref.set_initializer(node.input[1], w_new)
+    y_new = run(ref, inp)
+    model = fold(model, name, impl, "internal_decoupled", PART)
+    inst = getCustomOp(model.graph.node[0])
+    inst.set_nodeattr("runtime_writeable_weights", 1)
+    assert inst.get_verilog_top_module_intf_names()["axilite"] == ["s_axilite"]
+    layout = inst.get_weight_layout()
+    old_words = layout.memstream_runtime_words(inst.get_logical_weights(w_old))
+    new_words = layout.memstream_runtime_words(inst.get_logical_weights(w_new))
+    # the driver's weight file holds the same words
+    path = os.path.join(make_build_dir("dotprod_rtw_"), "w.dat")
+    inst.make_weight_file(w_new, "decoupled_runtime", path)
+    with open(path) as f:
+        assert [int(v, 16) for v in f.read().split()] == new_words
+    model = stitch(model, PART)
+    # two frames: the first flushes the weights in flight
+    x = np.concatenate([inp[model.graph.input[0].name]] * 2)
+    readback: list[int] = []
+
+    def read_weights(sim: Any) -> None:
+        addrs = [4 * i for i in range(len(old_words))]
+        handle = sim.read_axilite("s_axilite_0", iter(addrs))
+        sim.run()
+        readback.extend(int(handle[a], 16) for a in addrs)
+
+    rtlsim_exec(model, {model.graph.input[0].name: x}, pre_hook=read_weights)
+    assert readback == old_words
+
+    def write_weights(sim: Any) -> None:
+        writes = [(4 * i, format(v, "x")) for i, v in enumerate(new_words)]
+        sim.write_axilite("s_axilite_0", iter(writes))
+        sim.run()
+
+    ctx = {model.graph.input[0].name: x}
+    rtlsim_exec(model, ctx, pre_hook=write_weights)
+    y = ctx[model.graph.output[0].name]
+    assert np.array_equal(y[1:], y_new), "outputs with the written weights"
+
+
+@pytest.mark.fpgadataflow
+def test_dotprod_weight_iodma() -> None:
+    """External weights of a DotProd (graph initializer) get a weight IODMA
+    holding one pass of the declared weight stream, (beats, WSIMD), which
+    it replays."""
+    model = prepare("fc_th")
+    model = fold(model, "fc_th", "rtl", "external", PART)
+    node = model.graph.node[0]
+    inst = getCustomOp(node)
+    w = model.get_initializer(node.input[1])
+    model = model.transform(InsertIODMA(max_intfwidth=32))
+    model = model.transform(GiveUniqueNodeNames())
+    dmas = model.get_nodes_by_op_type("IODMA_hls")
+    assert len(dmas) == 3
+    wdma = [d for d in dmas if model.get_initializer(d.input[0]) is not None][0]
+    layout = inst.get_weight_layout()
+    image = model.get_initializer(wdma.input[0])
+    assert image.shape == (layout.beats, layout.wsimd)
+    assert np.array_equal(image, inst.get_iodma_weight_image(w))

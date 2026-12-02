@@ -629,13 +629,13 @@ class MakePYNQDriver(Transformation):
             dataflow_model = ModelWrapper(dataflow_model_filename)
             rt_layer_ind = 0
             for node in dataflow_model.graph.node:
-                if node.op_type.startswith("MVAU") or node.op_type.startswith("Thresholding"):
+                if node.op_type.startswith(("MVAU", "DotProd", "Thresholding")):
                     node_inst = getCustomOp(node)
                     is_rt_weights = node_inst.get_nodeattr("runtime_writeable_weights")
                     # external weights were rewired to a weight IODMA by InsertIODMA and
                     # are delivered from runtime_weights/<idma>.npy (see above)
                     is_ext_weights = (
-                        node.op_type.startswith("MVAU")
+                        node.op_type.startswith(("MVAU", "DotProd"))
                         and node_inst.get_nodeattr("mem_mode") == "external"
                     )
                     if is_rt_weights == 1 and not is_ext_weights:
