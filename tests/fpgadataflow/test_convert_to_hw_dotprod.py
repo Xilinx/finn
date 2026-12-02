@@ -21,7 +21,7 @@ from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.general import GiveUniqueNodeNames
 from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
-from qonnx.util.basic import qonnx_make_model
+from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
 from qonnx.util.cleanup import cleanup as qonnx_cleanup
 from test_fpgadataflow_dotprod import conv, fc
 
@@ -280,3 +280,37 @@ def test_set_folding_dotprod(group: int) -> None:
             assert inst.uses_window() and inst.get_nodeattr("SIMD") in (24, 72)
         if target == 50 and group == 2:
             assert not inst.uses_window() and inst.get_nodeattr("SIMD") == 4
+
+
+@pytest.mark.fpgadataflow
+def test_infer_dotprod_dynamic_matmul() -> None:
+    """A MatMul of two activations, (B, H, N, K) x (B, H, K, MH), becomes a
+    DotProd with dynamic weights, one matrix per (batch, head)."""
+    ishape, wshape = [2, 2, 3, 8], [2, 2, 8, 6]
+    node = helper.make_node("MatMul", ["a", "b"], ["out"])
+    graph = helper.make_graph(
+        [node],
+        "dynamic_matmul",
+        [
+            helper.make_tensor_value_info("a", TensorProto.FLOAT, ishape),
+            helper.make_tensor_value_info("b", TensorProto.FLOAT, wshape),
+        ],
+        [helper.make_tensor_value_info("out", TensorProto.FLOAT, None)],
+    )
+    model = ModelWrapper(qonnx_make_model(graph, producer_name="dotprod-test"))
+    model.set_tensor_datatype("a", DataType["INT4"])
+    model.set_tensor_datatype("b", DataType["INT3"])
+    model = model.transform(InferShapes()).transform(InferDataTypes())
+    inp = {
+        "a": gen_finn_dt_tensor(DataType["INT4"], ishape),
+        "b": gen_finn_dt_tensor(DataType["INT3"], wshape),
+    }
+    y = oxe.execute_onnx(model, inp)["out"]
+    model = model.transform(InferDotProd())
+    insts = [getCustomOp(n) for n in _dotprods(model)]
+    assert len(insts) == 1 and insts[0].get_nodeattr("mem_mode") == "dynamic"
+    assert insts[0].get_weight_matrices() == 4
+    assert np.array_equal(oxe.execute_onnx(model, inp)["out"], y)
+    odt = insts[0].get_output_datatype()
+    # datatype bounds: 8 products of INT4 x INT3
+    assert odt.min() <= 8 * -8 * 3 and odt.max() >= 8 * 64

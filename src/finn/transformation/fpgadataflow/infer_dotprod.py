@@ -75,7 +75,60 @@ class InferDotProd(Transformation):
     - Convolutions in NCHW get Transposes to and from the NHWC DotProd, which
       streamlining moves and cancels as those of LowerConvsToMatMul.
     - The output datatype is the minimized accumulator.
+    - A MatMul of two integer activations, (*lead, N, K) x (*lead, K, MH),
+      becomes a DotProd with dynamic weights, one matrix per lead index (an
+      attention's per-head products).
     """
+
+    def _dynamic_matmuls(self, model: ModelWrapper) -> list[NodeProto]:
+        """MatMuls whose operands are both activations of integer types,
+        the second (*lead, K, MH) for a first (*lead, N, K)."""
+        found = []
+        for node in model.graph.node:
+            if node.op_type != "MatMul" or len(node.input) != 2:
+                continue
+            a, b = node.input
+            if model.get_initializer(a) is not None or model.get_initializer(b) is not None:
+                continue
+            ishape, wshape = model.get_tensor_shape(a), model.get_tensor_shape(b)
+            if ishape is None or wshape is None or len(ishape) < 2:
+                continue
+            if len(wshape) != len(ishape) or list(wshape[:-2]) != list(ishape[:-2]):
+                continue
+            if wshape[-2] != ishape[-1]:
+                continue
+            idt, wdt = model.get_tensor_datatype(a), model.get_tensor_datatype(b)
+            if not (idt.is_integer() and wdt.is_integer()):
+                continue
+            if DataType["BIPOLAR"] in (idt, wdt):
+                continue
+            found.append(node)
+        return found
+
+    def _replace_dynamic(self, model: ModelWrapper, mm: NodeProto) -> None:
+        a, b = mm.input
+        ishape = [int(d) for d in model.get_tensor_shape(a)]
+        wshape = [int(d) for d in model.get_tensor_shape(b)]
+        node = helper.make_node(
+            "DotProd",
+            [a, b],
+            [mm.output[0]],
+            domain="finn.custom_op.fpgadataflow",
+            backend="fpgadataflow",
+            name="DotProd_" + mm.name,
+            Kind="fc",
+            IFMChannels=wshape[-2],
+            OFMChannels=wshape[-1],
+            numInputVectors=ishape[:-1],
+            inputDataType=model.get_tensor_datatype(a).name,
+            weightDataType=model.get_tensor_datatype(b).name,
+            outputDataType="INT32",
+            mem_mode="dynamic",
+        )
+        pos = list(model.graph.node).index(mm)
+        model.graph.node.remove(mm)
+        model.graph.node.insert(pos, node)
+        getCustomOp(model.graph.node[pos]).minimize_accumulator_width(model)
 
     def _supported(self, model: ModelWrapper, m: DotpMatch) -> bool:
         idt = model.get_tensor_datatype(m.inp)
@@ -173,6 +226,9 @@ class InferDotProd(Transformation):
             if not matches:
                 break
             self._replace(model, matches[0])
+            changed = True
+        for mm in self._dynamic_matmuls(model):
+            self._replace_dynamic(model, mm)
             changed = True
         if changed:
             model = model.transform(InferShapes())
