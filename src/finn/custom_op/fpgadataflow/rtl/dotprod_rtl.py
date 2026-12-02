@@ -71,8 +71,6 @@ def dotprod_rtl_unsupported(inst: DotProd, fpgapart: str) -> str | None:
         return f"operands {idt.name} x {wdt.name} are not integers of at least 2 bits"
     if not wdt.signed():
         return f"weights {wdt.name} are unsigned"
-    if inst.get_nodeattr("PadValue") != 0:
-        return "the pad stage pads zeros only"
     max_act, max_weight, max_acc = get_dsp_datapath_limits(get_dsp_block(fpgapart))
     # unsigned activations take an extra bit in the signed datapath; per
     # channel, the activations take the wide operand and the weights the narrow
@@ -278,6 +276,8 @@ class DotProd_rtl(DotProd, RTLBackend):
             PAD_E=pad.right,
             PAD_S=pad.bottom,
             PAD_W=pad.left,
+            PAD_VALUE="%d'd%d"
+            % (idt.bitwidth(), int(self.get_nodeattr("PadValue")) & ((1 << idt.bitwidth()) - 1)),
             FM_SIZE=nest.fm_size,
             D=len(nest.dims),
             DIMS=list(nest.dims),

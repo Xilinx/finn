@@ -61,6 +61,7 @@ module dotprod #(
 	int unsigned  CROP_W = 0,
 	int unsigned  PAD_N = 0,
 	int unsigned  PAD_E = 0,
+	logic [ACTIVATION_WIDTH-1:0]  PAD_VALUE = '0,	// element of the padding
 	int unsigned  PAD_S = 0,
 	int unsigned  PAD_W = 0,
 
@@ -198,7 +199,8 @@ module dotprod #(
 	if(PAD_N + PAD_E + PAD_S + PAD_W > 0) begin : genPad
 		pad #(
 			.C(C), .PE(E), .W(ACTIVATION_WIDTH), .IH(CH), .IW(CW),
-			.PAD_N(PAD_N), .PAD_S(PAD_S), .PAD_W(PAD_W), .PAD_E(PAD_E)
+			.PAD_N(PAD_N), .PAD_S(PAD_S), .PAD_W(PAD_W), .PAD_E(PAD_E),
+			.PAD_VALUE(PAD_VALUE)
 		) input_pad (
 			.clk(ap_clk), .rst,
 			.irdy(c_rdy), .ivld(c_vld), .idat(c_dat),

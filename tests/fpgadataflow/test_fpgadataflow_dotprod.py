@@ -289,3 +289,34 @@ def test_fpgadataflow_dotprod_mutated(mutation: tuple[str, str, str, str], monke
     model = _build(model, name, impl, exec_mode, mem_mode, PART)
     with pytest.raises(AssertionError, match="kernel output differs"):
         _check(model, inp, y, exec_mode)
+
+
+# (layer, pad value, backend, part): padding with a nonzero value (Im2Col
+# pad_value), in the RTL pad stage and in HLS
+PAD_VALUES = [
+    ("conv", -3, "rtl", PART),
+    ("depthwise_window", 5, "rtl", PART_DSP58),
+    ("conv1d", 17, "rtl", PART),
+    ("conv", -3, "hls", PART),
+]
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.vivado
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "case", PAD_VALUES, ids=["%s-%d-%s" % (c[0], c[1], c[2]) for c in PAD_VALUES]
+)
+def test_fpgadataflow_dotprod_pad_value(case: tuple[str, int, str, str]) -> None:
+    """A nonzero pad value against the Python execution of the layer."""
+    name, value, impl, part = case
+    model, inp, _ = _prepare(name)
+    node = model.get_nodes_by_op_type("DotProd")[0]
+    inst = getCustomOp(node)
+    inst.set_nodeattr("PadValue", value)
+    assert inst.get_lowering().pad.any()
+    assert inst.get_input_datatype(0).allowed(value)
+    y = oxe.execute_onnx(model, inp)[model.graph.output[0].name]
+    exec_mode = "rtlsim"
+    model = _build(model, name, impl, exec_mode, "internal_decoupled", part)
+    _check(model, inp, y, exec_mode)
