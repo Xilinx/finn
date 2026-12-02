@@ -96,6 +96,7 @@ from finn.builder.build_dataflow_config import (
     VerificationStepType,
 )
 from finn.core.onnx_exec import execute_onnx
+from finn.transformation.bipolar_to_xnor import ConvertBipolarToXnorPopcount
 from finn.transformation.fpgadataflow.absorb_into_requant import (
     AbsorbElementwiseOpsIntoRequant,
 )
@@ -491,9 +492,19 @@ def step_streamline(model: ModelWrapper, cfg: DataflowBuildConfig):
 
     model = model.transform(absorb.AbsorbScalarBiasIntoMultiThreshold())
     model = model.transform(Streamline())
+    if cfg.dotprod:
+        # DotProd layers at the convolution level: bipolar convolutions and
+        # MatMuls as XNOR popcounts, their corrections streamlined into the
+        # thresholds, then every recognized layer as a DotProd between
+        # Transposes, which the passes below cancel like those of
+        # LowerConvsToMatMul. Convolutions left over are lowered as before.
+        model = model.transform(ConvertBipolarToXnorPopcount())
+        model = model.transform(Streamline())
+        model = model.transform(to_hw.InferDotProd())
     need_lowering = len(model.get_nodes_by_op_type("Conv")) > 0
     if need_lowering:
         model = model.transform(LowerConvsToMatMul())
+    if need_lowering or cfg.dotprod:
         model = model.transform(MakeMaxPoolNHWC())
         model = model.transform(absorb.AbsorbTransposeIntoMultiThreshold())
         model = model.transform(MakeMaxPoolNHWC())

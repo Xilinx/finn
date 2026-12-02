@@ -134,6 +134,41 @@ class SetFolding(Transformation):
                 # finish if target met
                 break
 
+    def _fold_dotprod(self, node_inst):
+        """DotProd: dense layers increase SIMD first, as long as the weights per
+        PE stay within mvau_wwidth_max, then PE; depthwise layers (SIMD = 1)
+        increase PE, then the pixel lanes of the RTL backend. Every step keeps
+        the folding legal for the lowering."""
+        lw = node_inst.get_lowering()
+        groups = getattr(lw, "groups", 1)
+        node_inst.set_nodeattr("PE", 1)
+        node_inst.set_nodeattr("SIMD", 1)
+        has_lanes = "Lanes" in node_inst.get_nodeattr_types()
+        if has_lanes:
+            node_inst.set_nodeattr("Lanes", 1)
+
+        def done():
+            return node_inst.get_exp_cycles() < self.target_cycles_per_frame
+
+        if not lw.lanes:
+            wbits = node_inst.get_input_datatype(1).bitwidth()
+            for simd in divisors(lw.ishape[-1] // groups):
+                if done() or simd * wbits > self.mvau_wwidth_max:
+                    break
+                node_inst.set_nodeattr("SIMD", simd)
+        for pe in divisors(lw.mh // groups):
+            if done():
+                break
+            node_inst.set_nodeattr("PE", pe)
+        if lw.lanes and has_lanes:
+            for lanes in divisors(lw.oshape[1]):
+                if done():
+                    break
+                node_inst.set_nodeattr("Lanes", lanes)
+                if node_inst.get_config_errors():
+                    node_inst.set_nodeattr("Lanes", 1)
+                    break
+
     def apply(self, model):
         graph = model.graph
         # these ops use PE parallelism, up to a max value of NumChannels
@@ -198,6 +233,8 @@ class SetFolding(Transformation):
                         break
                 # increase PE until target met or reached max_pe
                 self.optimize_attribute_val(node_inst, max_pe, "PE")
+            elif op_type in ["DotProd_hls", "DotProd_rtl"]:
+                self._fold_dotprod(node_inst)
             elif op_type in pe_ops:
                 # Note: Keep original behavior for all custom-ops defining the
                 # NumChannels attribute as it is

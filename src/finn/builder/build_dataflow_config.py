@@ -289,6 +289,13 @@ class DataflowBuildConfig(DataClassJsonMixin):
     #: flexibility, and makes it possible to have runtime-writable thresholds.
     standalone_thresholds: Optional[bool] = False
 
+    #: (Optional) Whether matrix-vector products and convolutions become
+    #: DotProd layers (InferDotProd in step_streamline: dense, grouped,
+    #: depthwise and transposed convolutions without lowering to MatMul,
+    #: activations as stand-alone layers) instead of MVAU, VVAU and sliding
+    #: window generators. Experimental until the switch to DotProd.
+    dotprod: Optional[bool] = False
+
     #: (Optional) Bitwidth threshold for choosing between Requant and Thresholding
     #: for MultiThreshold nodes. When output bitwidth >= this threshold, Requant is
     #: preferred (if thresholds are uniform). When output bitwidth < threshold,

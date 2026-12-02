@@ -34,6 +34,7 @@ from qonnx.transformation.base import Transformation
 
 from finn.custom_op.fpgadataflow.hls import custom_op as hls_variants
 from finn.custom_op.fpgadataflow.rtl import custom_op as rtl_variants
+from finn.custom_op.fpgadataflow.rtl.dotprod_rtl import dotprod_rtl_unsupported
 from finn.util.basic import get_dsp_block, get_dsp_datapath_limits, is_versal
 
 
@@ -79,6 +80,12 @@ def _determine_impl_style(node, fpgapart, model):
                     return "rtl"
                 else:
                     return "hls"
+            elif optype == "DotProd":
+                # below 4 bits, LUT multipliers in HLS beat the DSPs of dotp_axi
+                # (re-evaluate with a compressor-based fabric dot product)
+                if _dotprod_low_precision(node) or not _dotprod_rtl_possible(node, fpgapart):
+                    return "hls"
+                return "rtl"
             elif optype in ["ElementwiseAdd", "ElementwiseSub", "ElementwiseMul"]:
                 if _elementwise_rtl_possible(node, fpgapart):
                     return "rtl"
@@ -161,6 +168,14 @@ def _determine_impl_style(node, fpgapart, model):
                 warnings.warn(warn_str)
                 return "hls"
 
+        elif optype == "DotProd":
+            if _dotprod_rtl_possible(node, fpgapart):
+                return "rtl"
+            warnings.warn(
+                "%s: DotProd_rtl cannot implement this layer, falling back to DotProd_hls"
+                % node.name
+            )
+            return "hls"
         elif optype == "PWPolyF":
             _pwpolyf_rtl_possible(node, fpgapart)
             return "rtl"
@@ -288,6 +303,22 @@ def _mvu_rtl_possible(n, fpgapart, model):
     widths_in_range = act_fits and wdt.bitwidth() <= max_weight and acc_width <= max_acc
 
     return inp_width_in_range and weight_width_in_range and widths_in_range
+
+
+def _dotprod_low_precision(n):
+    """Whether an operand of a DotProd layer is narrower than 4 bits: such layers
+    default to DotProd_hls with LUT multipliers (resType lut)."""
+    node_inst = getCustomOp(n)
+    return min(node_inst.get_input_datatype(i).bitwidth() for i in (0, 1)) < 4
+
+
+def _dotprod_rtl_possible(n, fpgapart):
+    """Whether dotp_axi supports the operands and the mem_mode of a DotProd
+    layer (signed weights, no embedded weights, nonzero padding only in HLS)."""
+    node_inst = getCustomOp(n)
+    if node_inst.get_nodeattr("mem_mode") == "internal_embedded":
+        return False
+    return dotprod_rtl_unsupported(node_inst, fpgapart) is None
 
 
 def _vvu_rtl_possible(n, fpgapart):
@@ -445,6 +476,8 @@ class SpecializeLayers(Transformation):
             new_inst = getCustomOp(new_node)
             if "dsp_block" in new_inst.get_nodeattr_types():
                 new_inst.set_nodeattr("dsp_block", get_dsp_block(self.fpgapart))
+            if optype == "DotProd_hls" and _dotprod_low_precision(new_node):
+                new_inst.set_nodeattr("resType", "lut")
             graph.node.insert(node_ind, new_node)
             # remove old nodes
             graph.node.remove(node)
