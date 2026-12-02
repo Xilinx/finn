@@ -8,9 +8,12 @@ import pytest
 
 import json
 import math
+import numpy as np
 import os
+from qonnx.core.datatype import DataType
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.general import GiveUniqueNodeNames
+from qonnx.transformation.infer_datatypes import InferDataTypes
 from test_fpgadataflow_dotprod import PART, PART_DSP58, conv, deconv, fc
 from test_fpgadataflow_dotprod_stitched import fold, isolate, prepare
 from typing import Any
@@ -192,3 +195,25 @@ def test_dotprod_weight_beats(name: str) -> None:
     win_in, win_out = input_window(inst, 1)
     outs = inst.get_number_output_values()
     assert win_in * outs == win_out * beats
+
+
+@pytest.mark.fpgadataflow
+def test_dotprod_accumulator_follows_input_type() -> None:
+    """An input datatype widened after InferDotProd (InferDataTypes behind a
+    changed producer) widens the accumulator to the dot products of the new
+    type, which then hold the extreme values."""
+    model = fc([2, 256], 6, "INT4", "INT3").transform(InferDotProd())
+    node = model.get_nodes_by_op_type("DotProd")[0]
+    inst = getCustomOp(node)
+    narrow = inst.get_output_datatype()
+    model.set_tensor_datatype(node.input[0], DataType["INT8"])
+    model = model.transform(InferDataTypes())
+    inst = getCustomOp(model.get_nodes_by_op_type("DotProd")[0])
+    wide = inst.get_output_datatype()
+    assert wide.bitwidth() > narrow.bitwidth()
+    w = model.get_initializer(node.input[1])
+    # the extreme dot products of each output channel over INT8 inputs
+    hi = np.maximum(-128 * w, 127 * w).sum(axis=0)
+    lo = np.minimum(-128 * w, 127 * w).sum(axis=0)
+    assert all(wide.allowed(v) for v in np.concatenate([hi, lo]))
+    assert not all(narrow.allowed(v) for v in np.concatenate([hi, lo]))

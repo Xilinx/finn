@@ -470,7 +470,10 @@ class DotProd(HWCustomOp):
 
     def infer_node_datatype(self, model: ModelWrapper) -> None:
         """Take the input datatype from the graph, keeping a BIPOLAR input in
-        its BINARY encoding, and annotate the output with the accumulator."""
+        its BINARY encoding, and annotate the output with the accumulator.
+        A changed input datatype re-minimizes the accumulator for it, so that
+        the output never stays narrower than the dot products of the new
+        type (e.g. after a datatype change behind the layer's inference)."""
         node = self.onnx_node
         idt = model.get_tensor_datatype(node.input[0])
         own = self.get_input_datatype(0)
@@ -481,6 +484,8 @@ class DotProd(HWCustomOp):
                 "to match the graph"
             )
             self.set_nodeattr("inputDataType", idt.name)
+            if idt.is_integer():
+                self.minimize_accumulator_width(model)
         model.set_tensor_datatype(node.output[0], self.get_output_datatype())
 
     # -----------------------------------------------------------------------
