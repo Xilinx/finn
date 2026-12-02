@@ -11,6 +11,7 @@ reorder and crop of a transposed convolution. With several kernel positions
 per beat (DotProd.uses_window), window<>() serves the dot products instead
 of the read nest, and frame_window<>() marks the last beat of each."""
 
+import math
 import numpy as np
 from onnx import GraphProto
 from qonnx.core.modelwrapper import ModelWrapper
@@ -19,7 +20,8 @@ from typing import Any
 from finn.custom_op.fpgadataflow.dotprod import STREAMED_MEM_MODES, DotProd
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
 from finn.util.data_packing import hls_datatype_str
-from finn.util.dotp_lowering import Border, Nest
+from finn.util.dotp_lowering import Border, FcLowering, Nest
+from finn.util.resource_models import resolve_memory_style
 from finn.util.weight_layout import to_hex
 
 _RESOURCE = {"auto": "ap_resource_dflt", "lut": "ap_resource_lut", "dsp": "ap_resource_dsp"}
@@ -307,6 +309,79 @@ class DotProd_hls(DotProd, HLSBackend):
         """Calls without output before cppsim stops: the input the first dot
         product waits for may take more than the default 1000."""
         self.code_gen_dict["$TIMEOUT_VALUE$"] = [str(self.get_exp_cycles() + 1000)]
+
+    # -----------------------------------------------------------------------
+    # Resources
+
+    def get_weight_memory(self) -> tuple[int, int] | None:
+        """The memstream, or the embedded tile array: one ROM word per tile."""
+        if self.get_nodeattr("mem_mode") == "internal_embedded":
+            layout = self.get_weight_layout()
+            return layout.tiles, layout.tile_bits
+        return super().get_weight_memory()
+
+    def get_memory_plan(self, fpgapart: str) -> list[tuple[int, int, str]]:
+        """As the base layer's, an embedded tile array in LUTs up to 128 words
+        (as Vitis HLS maps small ROMs)."""
+        plan = super().get_memory_plan(fpgapart)
+        if self.get_nodeattr("mem_mode") == "internal_embedded":
+            d, w, _ = plan[-1]
+            plan[-1] = (d, w, "distributed" if d <= 128 else "block")
+        return plan
+
+    def get_buffer_memories(self, fpgapart: str) -> list[tuple[int, int, str]]:
+        """The buffer of the read nest or the window's row buffers, and the
+        reorder buffer of a transposed convolution."""
+        lw = self.get_lowering()
+        pe, simd = self.get_nodeattr("PE"), self.get_nodeattr("SIMD")
+        e = self.get_elem_channels() * self.get_input_datatype(0).bitwidth()
+        if self.uses_window():
+            return self.get_window_memories()
+        mems = [(lw.read_nest(simd, pe).buffer_depth(), e)]
+        reorder = lw.reorder_nest(pe)
+        if reorder is not None:
+            mems.append((reorder.buffer_depth(), self.get_outstream_width()))
+        return [(d, w, resolve_memory_style(d, w, "auto")) for d, w in mems]
+
+    def _multiplications(self) -> int:
+        """Products per beat: PE x SIMD (dense) or PE channels x SIMD taps."""
+        return int(self.get_nodeattr("PE") * self.get_nodeattr("SIMD"))
+
+    def dsp_estimation(self, fpgapart: str = "") -> int:
+        """resType dsp maps every multiplication to a DSP, lut to LUTs; auto
+        leaves products up to 10 bits in LUTs (as Vitis HLS does)."""
+        a = self.get_input_datatype(0).bitwidth()
+        w = self.get_input_datatype(1).bitwidth()
+        res_type = self.get_nodeattr("resType")
+        if self.is_xnor() or res_type == "lut" or (res_type == "auto" and w + a <= 10):
+            return 0
+        return int(self._multiplications() * math.ceil((w + a) / 48))
+
+    def get_compute_luts(self, fpgapart: str) -> int:
+        """The matrix-vector unit estimate of FINN-R (Blott et al., 2018) per
+        PE: SIMD multipliers in LUTs unless mapped to DSPs, the adder tree and
+        the accumulator, scaled by 0.8; plus the control of the composite:
+        130, 200 for a sliding window (input_gen or window, pad) and 200 for
+        the reorder and crop of a transposed convolution."""
+        pe = int(self.get_nodeattr("PE"))
+        q = self._multiplications() // pe
+        a = self.get_input_datatype(0).bitwidth()
+        w = self.get_input_datatype(1).bitwidth()
+        if self.is_xnor():
+            mult = q
+        elif self.dsp_estimation(fpgapart):
+            mult = 0
+        else:
+            mult = q * (2 * math.ceil((w + a) / 6) - 1) * (w + a)
+        adder_tree = (w + a) * (2 * q - 1)
+        acc = self.get_output_datatype().bitwidth()
+        lw = self.get_lowering()
+        control = 130
+        if not isinstance(lw, FcLowering):
+            control += 200
+        if lw.phases > 1 or lw.crop.any():
+            control += 100
+        return int(control + 0.8 * pe * (mult + adder_tree + acc))
 
     # -----------------------------------------------------------------------
     # Simulation

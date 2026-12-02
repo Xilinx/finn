@@ -46,6 +46,7 @@ from typing import Any
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 from finn.transformation.fpgadataflow.fifo_sizing.tav import load_tav_npy, save_tav_npy
+from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import model_for
 from finn.util.basic import is_versal
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 from finn.util.dotp_lowering import (
@@ -57,6 +58,11 @@ from finn.util.dotp_lowering import (
     conv_lowering,
     deconv_lowering,
     execute,
+)
+from finn.util.resource_models import (
+    memory_cost,
+    resolve_delay_style,
+    resolve_memory_style,
 )
 from finn.util.weight_layout import WeightLayout
 from finn.util.window import Window
@@ -828,6 +834,82 @@ class DotProd(HWCustomOp):
         return wdt
 
     # -----------------------------------------------------------------------
+    # Resources
+
+    def get_weight_memory(self) -> tuple[int, int] | None:
+        """(depth, width) of the on-chip weight memory, None for weights from
+        outside the layer: the memstream (one line per beat, two half lines
+        with a pumped memory) or the embedded tile array (backend)."""
+        if self.get_nodeattr("mem_mode") != "internal_decoupled":
+            return None
+        layout = self.get_weight_layout()
+        if self.get_pumped_memory():
+            return 2 * layout.beats, (layout.beat_bits + 1) // 2
+        return layout.beats, layout.beat_bits
+
+    def get_buffer_memories(self, fpgapart: str) -> list[tuple[int, int, str]]:
+        """(depth, width, style) of the buffers of the composite (backend):
+        the read nest's or the window's, and the output reorder's."""
+        return []
+
+    def get_window_memories(self) -> list[tuple[int, int, str]]:
+        """The KH-1 row buffers of the window core, DH*W*CF words of E
+        channels each, and its tap chain (shift registers), as delay lines."""
+        win = self.get_window()
+        e = self.get_elem_channels()
+        width = e * self.get_input_datatype(0).bitwidth()
+        depth = win.storage(e, 1)["row_buffer_depth"]
+        rows = [(depth, width, resolve_delay_style(depth, width))] * (win.kh - 1)
+        chain = win.span * win.cf
+        return rows + [(chain, win.kh * width, resolve_delay_style(chain, win.kh * width))]
+
+    def get_memory_plan(self, fpgapart: str) -> list[tuple[int, int, str]]:
+        """(depth, width, style) of every memory: the weights in the style of
+        ram_style, the buffers as they elaborate."""
+        plan = list(self.get_buffer_memories(fpgapart))
+        wmem = self.get_weight_memory()
+        if wmem is not None:
+            d, w = wmem
+            plan.append((d, w, resolve_memory_style(d, w, self.get_nodeattr("ram_style"))))
+        return plan
+
+    def _memory_costs(self, fpgapart: str) -> list[tuple[int, int, str, Any]]:
+        versal = is_versal(fpgapart)
+        return [
+            (d, w, st, memory_cost(d, w, st, versal)) for d, w, st in self.get_memory_plan(fpgapart)
+        ]
+
+    def bram_estimation(self, fpgapart: str = "") -> int:
+        return int(sum(c.bram for *_, c in self._memory_costs(fpgapart)))
+
+    def uram_estimation(self, fpgapart: str = "") -> int:
+        return int(sum(c.uram for *_, c in self._memory_costs(fpgapart)))
+
+    def bram_efficiency_estimation(self, fpgapart: str = "") -> float:
+        """Bits of the BRAM-backed memories over the capacity of their BRAMs."""
+        costs = self._memory_costs(fpgapart)
+        bram = sum(c.bram for *_, c in costs)
+        bits = sum(d * w for d, w, st, _ in costs if st == "block")
+        return 1.0 if bram == 0 else bits / (bram * 18 * 1024)
+
+    def uram_efficiency_estimation(self, fpgapart: str = "") -> float:
+        """Bits of the URAM-backed memories over the capacity of their URAMs."""
+        costs = self._memory_costs(fpgapart)
+        uram = sum(c.uram for *_, c in costs)
+        bits = sum(d * w for d, w, st, _ in costs if st == "ultra")
+        return 1.0 if uram == 0 else bits / (uram * 72 * 4096)
+
+    def get_compute_luts(self, fpgapart: str) -> int:
+        """LUTs of the dot products and the control of the composite
+        (backend)."""
+        return 0
+
+    def lut_estimation(self, fpgapart: str = "") -> int:
+        """The LUTs of the memories in LUTRAM or SRLs and of the compute."""
+        mem = sum(c.lut for *_, c in self._memory_costs(fpgapart))
+        return int(mem + self.get_compute_luts(fpgapart))
+
+    # -----------------------------------------------------------------------
     # Performance
 
     def get_compute_beats(self) -> int:
@@ -839,9 +921,15 @@ class DotProd(HWCustomOp):
         return self.get_frames() * nest.beats // self.get_pixel_lanes()
 
     def get_exp_cycles(self) -> int:
-        """Cycles of an inference: the larger of the dot-product beats and the
-        beats of the padded input, plus the input the first dot product waits
-        for. Full cycle and FIFO models are those of R6."""
+        """Cycles of an inference, from its first input to its last output:
+        the composite's cycle model, the tree model of the backend
+        (fifo_sizing.tree_models.dotprod) run over one inference. The base
+        layer, without one, takes the larger of the dot-product beats and the
+        beats of the padded input, plus the input the first dot product
+        waits for."""
+        model = model_for(self)
+        if hasattr(model, "cycles") and not self.get_config_errors():
+            return int(model.cycles(self))
         if self.uses_window():
             return self.get_window().stream_cycles(self.get_frames())
         nest = self.get_lowering().read_nest(self.get_nodeattr("SIMD"), self.get_nodeattr("PE"))

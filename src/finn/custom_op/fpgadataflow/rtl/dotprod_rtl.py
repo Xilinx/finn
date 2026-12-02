@@ -34,6 +34,8 @@ from finn.util.basic import (
     resolve_dsp_block,
 )
 from finn.util.dotp_lowering import Border, FcLowering, Nest, make_nest
+from finn.util.input_gen import input_gen_buffer_depth
+from finn.util.resource_models import resolve_memory_style
 from finn.util.taps import Spec, generics
 from finn.util.weight_layout import byte_aligned
 
@@ -82,6 +84,32 @@ def dotprod_rtl_unsupported(inst: DotProd, fpgapart: str) -> str | None:
     if odt.bitwidth() > max_acc:
         return f"accumulator {odt.name} exceeds the DSP datapath"
     return None
+
+
+def lane_count(
+    ver: int, x_width: int, x_signed: bool, x_narrow: bool, y_width: int, y_signed: bool
+) -> int:
+    """Results the lane-sliced core packs into one DSP slice, as lane_count()
+    of dotp_pkg.sv."""
+    aw = 25 + 2 * (ver > 1)
+    guard = int(not x_narrow) if x_signed else 1
+    lw = x_width + y_width - int(x_signed or y_signed)
+    return 1 if aw < x_width + guard else 1 + (aw - guard - x_width) // lw
+
+
+def _input_gen_memories(spec: Spec, width: int) -> list[tuple[int, int, str]]:
+    """(depth, width) of the memories of an input_gen over atoms of width
+    bits: one buffer of the stall-free depth, or with several taps or input
+    atoms per beat NB banks holding the capacity CAP."""
+    if spec.b == 1 and spec.i == 1:
+        dims = [n for n, _ in spec.seq]
+        coefs = [c for _, c in spec.seq]
+        depth = input_gen_buffer_depth(spec.fm, dims, coefs)
+        return [(depth, width, resolve_memory_style(depth, width, "auto"))]
+    g = generics(spec)
+    rows = (-(-g["CAP"] // (g["K"] * g["NB"])) + 1) * g["K"]
+    depth = 1 << max(rows - 1, 0).bit_length()
+    return [(depth, width, resolve_memory_style(depth, width, "auto"))] * g["NB"]
 
 
 def _strip(levels: list[tuple[int, int]]) -> tuple[list[int], list[int]]:
@@ -303,6 +331,92 @@ class DotProd_rtl(DotProd, RTLBackend):
             raise ValueError(f"{self.onnx_node.name}: infeasible clock target of {clk} ns")
         critical = int(np.floor((clk - 0.741) / 0.605 + 1))
         return int(min(critical, -(-self.get_nodeattr("SIMD") // 3)))
+
+    # -----------------------------------------------------------------------
+    # Resources
+
+    def _dsp_cores(self, fpgapart: str) -> tuple[int, bool, int, int]:
+        """(VERSION, IS_INT8, NUM_LANES, DSP_SIMD) as dotp_axi.sv selects its
+        core, the weights not assumed narrow."""
+        ver = DSP_VERSIONS[resolve_dsp_block(self, fpgapart or None, record=False)]
+        idt, wdt = self.get_input_datatype(0), self.get_input_datatype(1)
+        a, w, sa = idt.bitwidth(), wdt.bitwidth(), idt.signed()
+        dsp_simd = int(self.get_nodeattr("SIMD"))
+        chain = (dsp_simd + 2) // 3
+        int8_fit = ver == 3 and w <= 8 and a + (not sa) <= 9
+        depthwise = self.get_lowering().lanes
+        if depthwise:
+            lanes = self.get_pixel_lanes()
+            num = lane_count(ver, a, sa, False, w, True)
+            is_int8 = int8_fit and lanes * chain <= -(-lanes // num) * dsp_simd
+        else:
+            num = lane_count(ver, w, True, False, a, sa)
+            is_int8 = int8_fit and num <= 3
+        return ver, is_int8, num, dsp_simd
+
+    def dsp_estimation(self, fpgapart: str = "") -> int:
+        """The DSP slices of dotp_axi: per PE the INT8 chain of SIMD/3 slices
+        (DSP58), or SIMD slices per NUM_LANES packed results of the
+        lane-sliced core (PE results, dense; LANES pixels, depthwise)."""
+        _, is_int8, num, dsp_simd = self._dsp_cores(fpgapart)
+        pe = int(self.get_nodeattr("PE"))
+        chain = (dsp_simd + 2) // 3
+        if self.get_lowering().lanes:
+            lanes = self.get_pixel_lanes()
+            if is_int8:
+                return pe * lanes * chain
+            return pe * -(-lanes // num) * dsp_simd
+        if is_int8:
+            return pe * chain
+        return -(-pe // num) * dsp_simd
+
+    def get_buffer_memories(self, fpgapart: str) -> list[tuple[int, int, str]]:
+        """The buffer of the read nest (one memory, or the banks of pixel
+        lanes) or the window's row buffers, and the output reorder's."""
+        e = self.get_elem_channels() * self.get_input_datatype(0).bitwidth()
+        if self.uses_window():
+            mems = self.get_window_memories()
+        else:
+            nest, _, par = self._read_nest()
+            spec = Spec(nest.fm_size, 1, nest.seq(), tuple(par))
+            mems = _input_gen_memories(spec, e)
+        reorder, ri = self._reorder()
+        if reorder is not None:
+            out = self.get_nodeattr("PE") * self.get_output_datatype().bitwidth()
+            mems += _input_gen_memories(Spec(reorder.fm_size, ri, reorder.seq()), out)
+        return mems
+
+    def get_compute_luts(self, fpgapart: str) -> int:
+        """dotp_axi and the control of the composite, fitted to out-of-context
+        synthesis (test_dotprod_res_estimate): the output queue (a LUT per
+        result bit, half behind the DSP58 INT8 core), per multiplication the
+        operand slicing of the lane-sliced core (plus the tile buffer of
+        TH > 1), the window's tap selection, pad, crop and the reorders'
+        control."""
+        pe, simd = int(self.get_nodeattr("PE")), int(self.get_nodeattr("SIMD"))
+        acc = self.get_output_datatype().bitwidth()
+        a = self.get_input_datatype(0).bitwidth()
+        w = self.get_input_datatype(1).bitwidth()
+        th, lanes = self.get_tile_height(), self.get_pixel_lanes()
+        _, is_int8, _, _ = self._dsp_cores(fpgapart)
+        rows = pe * lanes
+        if is_int8:
+            luts = 100 + rows * acc // 2 + rows * simd // 2
+        else:
+            luts = 100 + rows * acc + (6 + a + w + (2 * w if th > 1 else 0)) * rows * simd
+        lw = self.get_lowering()
+        if lw.pad.any():
+            luts += 30
+        if lw.crop.any():
+            luts += 30
+        if self._reorder()[0] is not None:
+            luts += 40
+        if self.uses_window():
+            win = self.get_window()
+            bits = win.storage(self.get_elem_channels(), a)
+            # tap chain in SRLs, selection of the beat's columns
+            luts += 50 + bits["register_bits"] // 4
+        return int(luts)
 
     # -----------------------------------------------------------------------
     # HDL generation

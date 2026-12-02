@@ -1,0 +1,194 @@
+# Copyright (C) Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: BSD-3-Clause
+"""The models of the DotProd layer against the hardware: the FIFO tree
+model against the token access vectors of node rtlsim, the resource
+estimates against out-of-context synthesis."""
+
+import pytest
+
+import json
+import math
+import os
+from qonnx.custom_op.registry import getCustomOp
+from qonnx.transformation.general import GiveUniqueNodeNames
+from test_fpgadataflow_dotprod import PART, PART_DSP58, conv, deconv, fc
+from test_fpgadataflow_dotprod_stitched import fold, isolate, prepare
+from typing import Any
+
+from finn.transformation.fpgadataflow.create_stitched_ip import CreateStitchedIP
+from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import (
+    get_tree_model,
+    input_window,
+)
+from finn.transformation.fpgadataflow.hlssynth_ip import HLSSynthIP
+from finn.transformation.fpgadataflow.infer_dotprod import InferDotProd
+from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
+from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
+from finn.util.test import tree_model_test_up_to_rotation
+from finn.util.vivado import parse_ooc_synth_results
+
+CLK_NS = 5
+
+# (layer, backend, mem_mode)
+TREE_CASES = [
+    ("fc", "hls", "internal_embedded"),
+    ("conv", "hls", "internal_embedded"),
+    ("grouped", "hls", "internal_decoupled"),
+    ("deconv", "hls", "internal_embedded"),
+    ("fc", "rtl", "internal_decoupled"),
+    ("fc_th", "rtl", "internal_decoupled"),
+    ("conv", "rtl", "internal_decoupled"),
+    ("conv_th", "rtl", "internal_decoupled"),
+    ("conv1d", "rtl", "internal_decoupled"),
+    ("depthwise", "rtl", "internal_decoupled"),
+    ("depthwise_lanes", "rtl", "internal_decoupled"),
+    ("deconv", "rtl", "internal_decoupled"),
+    ("conv_window", "hls", "internal_embedded"),
+    ("depthwise_window", "hls", "internal_embedded"),
+    ("conv_window", "rtl", "internal_decoupled"),
+    ("depthwise_window_lanes", "rtl", "internal_decoupled"),
+]
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.vivado
+@pytest.mark.slow
+@pytest.mark.parametrize("case", TREE_CASES, ids=["-".join(c) for c in TREE_CASES])
+def test_dotprod_tree_model(case: tuple[str, str, str], monkeypatch) -> None:
+    """The tree model against the rtlsim token access vectors of the node,
+    up to a shared rotation (the phase of the recorded window)."""
+    monkeypatch.setenv("LIVENESS_THRESHOLD", "10000000")
+    name, impl, mem_mode = case
+    model = fold(prepare(name), name, impl, mem_mode, PART)
+    inst = getCustomOp(model.graph.node[0])
+    assert get_tree_model(inst) is not None, "the tree model declines"
+    # token counts are what FIFO sizing integrates: tight; the rtlsim period
+    # carries a fifth of the wind-up (latency, first window): loose
+    assert tree_model_test_up_to_rotation(
+        model, ("DotProd",) + case, PART, CLK_NS, 0.01, 0.2, 4, 64
+    ), "DotProd tree model does not match rtlsim"
+
+
+E2, D58 = PART, PART_DSP58
+DEC, EMB = "internal_decoupled", "internal_embedded"
+
+
+def _conv16() -> Any:
+    return conv([1, 16, 16, 16], 32, 3, "UINT4", "INT4", pads=[1] * 4)
+
+
+def _dw32() -> Any:
+    return conv([1, 32, 12, 12], 32, 3, "UINT8", "INT8", group=32, pads=[1] * 4)
+
+
+# name -> (layer, backend, part, (SIMD, PE, TH, Lanes), mem_mode)
+RES_CASES: dict[str, tuple[Any, str, str, tuple[int, int, int, int], str]] = {
+    "fc_large-hls": (lambda: fc([4, 256], 128, "INT8", "INT8"), "hls", E2, (16, 8, 1, 1), DEC),
+    "fc_large-rtl": (lambda: fc([4, 256], 128, "INT8", "INT8"), "rtl", E2, (16, 8, 1, 1), DEC),
+    "fc_large-rtl-dsp58": (
+        lambda: fc([4, 256], 128, "INT8", "INT8"),
+        "rtl",
+        D58,
+        (16, 8, 1, 1),
+        DEC,
+    ),
+    "fc_th-rtl": (lambda: fc([4, 64], 32, "UINT4", "INT4"), "rtl", E2, (8, 4, 2, 1), DEC),
+    "fc_embedded-hls": (lambda: fc([4, 64], 32, "UINT4", "INT4"), "hls", E2, (4, 2, 1, 1), EMB),
+    # below 4 bits, SpecializeLayers maps the products of DotProd_hls to LUTs
+    "fc_narrow-hls": (lambda: fc([4, 256], 64, "UINT2", "INT2"), "hls", E2, (16, 4, 1, 1), DEC),
+    "conv-hls": (_conv16, "hls", E2, (4, 4, 1, 1), DEC),
+    "conv-rtl": (_conv16, "rtl", E2, (4, 4, 1, 1), DEC),
+    "conv_window-rtl": (_conv16, "rtl", E2, (48, 4, 1, 1), DEC),
+    "conv_window-hls": (_conv16, "hls", E2, (48, 4, 1, 1), DEC),
+    "depthwise_lanes-rtl": (_dw32, "rtl", E2, (1, 8, 1, 2), DEC),
+    "depthwise_window-rtl-dsp58": (_dw32, "rtl", D58, (9, 8, 1, 1), DEC),
+    "deconv-hls": (
+        lambda: deconv([1, 8, 8, 8], 8, 3, "UINT4", "INT4", strides=[2, 2], pads=[1, 1, 1, 1]),
+        "hls",
+        E2,
+        (2, 2, 1, 1),
+        DEC,
+    ),
+}
+
+
+#: Known outliers of the LUT estimate (measured over estimate): Vitis HLS
+#: takes six DSPs for the 4 x 4 bit products of embedded weights (268 / 408);
+#: place and route trims a 4-deep memstream and the window registers of a
+#: small depthwise layer far below their synthesized size (807 / 1292);
+#: FINN-R's model underestimates the 2 x 2 bit LUT products (1150 / 802).
+LUT_TOLERANCE = {
+    "fc_embedded-hls": 0.6,
+    "depthwise_window-rtl-dsp58": 0.65,
+    "fc_narrow-hls": 0.35,
+}
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.vivado
+@pytest.mark.slow
+@pytest.mark.parametrize("name", RES_CASES)
+def test_dotprod_res_estimate(name: str) -> None:
+    """The resource estimates against out-of-context synthesis, place and
+    route of the layer alone: DSPs exact (HLS: within 10 % or 6, Vitis HLS
+    maps some products and adders to DSPs on its own), BRAM within one block
+    or 10 %, URAM exact, LUTs within 30 %."""
+    layer, impl, part, (simd, pe, th, lanes), mem_mode = RES_CASES[name]
+    model = isolate(layer().transform(InferDotProd()))
+    inst = getCustomOp(model.graph.node[0])
+    attrs: dict[str, Any] = {"SIMD": simd, "PE": pe, "mem_mode": mem_mode}
+    attrs["preferred_impl_style"] = impl
+    for k, v in attrs.items():
+        inst.set_nodeattr(k, v)
+    model = model.transform(SpecializeLayers(part))
+    inst = getCustomOp(model.graph.node[0])
+    if impl == "rtl":
+        inst.set_nodeattr("TH", th)
+        inst.set_nodeattr("Lanes", lanes)
+    assert inst.get_config_errors() == []
+    est = {
+        "DSP": inst.dsp_estimation(part),
+        "BRAM_18K": inst.bram_estimation(part),
+        "URAM": inst.uram_estimation(part),
+        "LUT": inst.lut_estimation(part),
+    }
+    model = model.transform(GiveUniqueNodeNames())
+    model = model.transform(PrepareIP(part, CLK_NS))
+    model = model.transform(HLSSynthIP())
+    model = model.transform(CreateStitchedIP(part, CLK_NS, run_pnr=True))
+    ret = parse_ooc_synth_results(model.get_metadata_prop("vivado_stitch_proj"))
+    syn = {
+        "DSP": ret.get("DSP", 0),
+        "BRAM_18K": ret.get("BRAM_18K", 0) + 2 * ret.get("BRAM_36K", 0),
+        "URAM": ret.get("URAM", 0),
+        "LUT": ret.get("LUT", 0),
+    }
+    result = json.dumps({"case": name, "est": est, "syn": syn})
+    with open(os.path.join(os.environ["FINN_BUILD_DIR"], "dotprod_res_estimate.jsonl"), "a") as f:
+        f.write(result + "\n")
+    # Vitis HLS maps some products and adders to DSPs at its own discretion
+    dsp_tol = max(6, math.ceil(0.1 * syn["DSP"])) if impl == "hls" else 0
+    assert abs(est["DSP"] - syn["DSP"]) <= dsp_tol, (est, syn)
+    assert abs(est["BRAM_18K"] - syn["BRAM_18K"]) <= max(1, math.ceil(0.1 * syn["BRAM_18K"]))
+    assert est["URAM"] == syn["URAM"], (est, syn)
+    assert abs(est["LUT"] - syn["LUT"]) <= LUT_TOLERANCE.get(name, 0.3) * syn["LUT"], (est, syn)
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.parametrize("name", ["fc_th", "conv_th", "fc", "depthwise_lanes"])
+def test_dotprod_weight_beats(name: str) -> None:
+    """The weight stream of an inference has the beat count of #1793: the
+    matrix is replayed once per group of TH vectors (LANES pixels) over a
+    WSIMD-wide port, WMEM*(PE*SIMD/WSIMD)*ceil(vectors/(TH*LANES)) beats; the
+    tree model's window on it is a pass per group of outputs."""
+    model = fold(prepare(name), name, "rtl", "external", PART)
+    inst = getCustomOp(model.graph.node[0])
+    layout = inst.get_weight_layout()
+    pe, simd = inst.get_nodeattr("PE"), inst.get_nodeattr("SIMD")
+    groups = math.ceil(inst.get_vectors() / (inst.get_tile_height() * inst.get_pixel_lanes()))
+    beats = layout.tiles * (pe * simd // layout.wsimd) * groups
+    assert math.prod(inst.get_folded_input_shape(1)[:-1]) == beats
+    assert len(inst.get_tav_io_dict()["inputs"]["in1"]) == beats
+    win_in, win_out = input_window(inst, 1)
+    outs = inst.get_number_output_values()
+    assert win_in * outs == win_out * beats

@@ -196,9 +196,9 @@ def _check(model: ModelWrapper, inp: dict[str, np.ndarray], y: np.ndarray, exec_
         node = [n for n in model.graph.node if n.op_type.startswith("DotProd")][0]
         inst = getCustomOp(node)
         cycles, exp = inst.get_nodeattr("cycles_rtlsim"), inst.get_exp_cycles()
-        # the basic formula: compute or input bound plus the lead of the first
-        # dot product, within the latency of the pipeline
-        assert abs(cycles - exp) <= 0.15 * exp + 40, f"cycles {cycles}, expected {exp}"
+        print("CYCLES %s %s %d %d" % (node.name, node.op_type, cycles, exp))
+        # the cycle model of the composite (the tree model over one inference)
+        assert abs(cycles - exp) <= 0.02 * exp + 8, f"cycles {cycles}, expected {exp}"
 
 
 # (layer, backend, exec_mode, mem_mode, part)
