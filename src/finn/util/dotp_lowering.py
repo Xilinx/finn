@@ -629,7 +629,7 @@ class DeconvLowering(Lowering):
     @property
     def pixel_padding_macs(self) -> int:
         """Products of the same layer as a convolution over the pixel-padded
-        input (FINN's FMPadding_Pixel lowering)."""
+        input (the former pixel-padding lowering of transposed convolutions)."""
         return self.out[0] * self.out[1] * self.mh_out * self.kernel[0] * self.kernel[1] * self.ci
 
     def check_folding(self, simd: int, pe: int) -> None:

@@ -10,5 +10,4 @@ import finn.transformation.fpgadataflow.fifo_sizing.tree_models.dotprod  # noqa:
 import finn.transformation.fpgadataflow.fifo_sizing.tree_models.pwpolyf  # noqa: F401
 import finn.transformation.fpgadataflow.fifo_sizing.tree_models.shuffle  # noqa: F401
 import finn.transformation.fpgadataflow.fifo_sizing.tree_models.streaming  # noqa: F401
-import finn.transformation.fpgadataflow.fifo_sizing.tree_models.swg  # noqa: F401
 import finn.transformation.fpgadataflow.fifo_sizing.tree_models.upsample  # noqa: F401

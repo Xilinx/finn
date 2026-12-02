@@ -28,7 +28,6 @@
 
 import pytest
 
-import numpy as np
 import onnx.parser as oprs
 from onnx import TensorProto, helper
 from qonnx.core.datatype import DataType
@@ -37,11 +36,9 @@ from qonnx.custom_op.general.im2col import compute_conv_output_dim
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.general import GiveUniqueNodeNames
 from qonnx.transformation.infer_shapes import InferShapes
-from qonnx.transformation.lower_convs_to_matmul import LowerConvsToMatMul
 from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
 
 import finn.transformation.fpgadataflow.convert_to_hw_layers as to_hw
-from finn.analysis.fpgadataflow.exp_cycles_per_layer import exp_cycles_per_layer
 from finn.core.onnx_exec import execute_onnx
 from finn.transformation.fpgadataflow.compile_cppsim import CompileCppSim
 from finn.transformation.fpgadataflow.hlssynth_ip import HLSSynthIP
@@ -50,7 +47,7 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
-from finn.util.test import tree_model_test
+from finn.util.test import tree_model_test_up_to_rotation
 
 
 def build_model(is_1d, in_dim, k, stride, dt_in, dt_w, pad_half=0, flip_1d=False):
@@ -104,21 +101,24 @@ def build_model(is_1d, in_dim, k, stride, dt_in, dt_w, pad_half=0, flip_1d=False
     model.set_tensor_datatype("in0", dt_in)
     model.set_tensor_datatype("param_w_conv0", dt_w)
     model.set_initializer("param_w_conv0", gen_finn_dt_tensor(dt_w, shape_w))
-    model = model.transform(InferShapes())
-    model = model.transform(LowerConvsToMatMul())
-    model = model.transform(InferShapes())
-    return model
+    return model.transform(InferShapes())
 
 
-@pytest.mark.parametrize("is_1d", [True, False])
-@pytest.mark.parametrize("flip_1d", [True, False])
-@pytest.mark.parametrize("exec_mode", ["cppsim", "rtlsim"])
+# 2D, 1D along H, 1D along W
+SHAPES = [(False, False), (True, False), (True, True)]
+
+
+@pytest.mark.parametrize("is_1d,flip_1d", SHAPES)
+# backend of the DotProd layer and simulation
+@pytest.mark.parametrize(
+    "impl,exec_mode", [("hls", "cppsim"), ("hls", "rtlsim"), ("rtl", "rtlsim")]
+)
 @pytest.mark.slow
 @pytest.mark.vivado
 @pytest.mark.fpgadataflow
-def test_fpgadataflow_downsampler(is_1d, flip_1d, exec_mode):
-    if flip_1d and not is_1d:
-        pytest.skip("flip_1d only applicable for is_1d")
+def test_fpgadataflow_downsampler(is_1d, flip_1d, impl, exec_mode):
+    """A 1x1 convolution with stride 2 (the downsampling of a ResNet shortcut)
+    as a DotProd layer, its input generator dropping the skipped pixels."""
     in_dim = 32
     k = 1
     stride = 2
@@ -128,8 +128,10 @@ def test_fpgadataflow_downsampler(is_1d, flip_1d, exec_mode):
     inp = gen_finn_dt_tensor(dt_in, model.get_tensor_shape("in0"))
     idict = {"in0": inp}
     y_expected = execute_onnx(model, idict)["out0"]
-    model = model.transform(to_hw.InferConvInpGen())
-    assert len(model.get_nodes_by_op_type("ConvolutionInputGenerator")) == 1
+    model = model.transform(to_hw.InferDotProd())
+    dp_nodes = model.get_nodes_by_op_type("DotProd")
+    assert len(dp_nodes) == 1
+    getCustomOp(dp_nodes[0]).set_nodeattr("preferred_impl_style", impl)
     y_produced = execute_onnx(model, idict)["out0"]
     assert (y_produced == y_expected).all()
     model = model.transform(SpecializeLayers("xc7z020clg400-1"))
@@ -148,81 +150,60 @@ def test_fpgadataflow_downsampler(is_1d, flip_1d, exec_mode):
     y_produced = execute_onnx(model, idict)["out0"]
     assert (y_produced == y_expected).all()
     if exec_mode == "rtlsim":
-        node = model.get_nodes_by_op_type("ConvolutionInputGenerator_rtl")[0]
+        node = model.get_nodes_by_op_type("DotProd_" + impl)[0]
         inst = getCustomOp(node)
         cycles_rtlsim = inst.get_nodeattr("cycles_rtlsim")
-        exp_cycles_dict = model.analysis(exp_cycles_per_layer)
-        exp_cycles = exp_cycles_dict[node.name]
-        # small adjustment for 2D testcase due to how rtlsim works:
-        # output is finished before all pixels are read, since last
-        # row is dropped (rtlsim finishes based on # of expected
-        # pixels)
-        if not is_1d:
-            exp_cycles = exp_cycles - in_dim
-        assert np.isclose(exp_cycles, cycles_rtlsim, atol=10, rtol=1.1)
-        assert exp_cycles != 0
+        exp_latency = inst.get_exp_latency()
+        assert exp_latency != 0
+        # one inference against the latency model, as in test_fpgadataflow_dotprod
+        assert abs(cycles_rtlsim - exp_latency) <= 0.02 * exp_latency + 8, (
+            cycles_rtlsim,
+            exp_latency,
+        )
 
 
-@pytest.mark.parametrize("is_1d", [True, False])
-@pytest.mark.parametrize("flip_1d", [True, False])
+@pytest.mark.parametrize("is_1d,flip_1d", SHAPES)
+@pytest.mark.parametrize("impl", ["hls", "rtl"])
 @pytest.mark.slow
 @pytest.mark.vivado
 @pytest.mark.fpgadataflow
 @pytest.mark.node_tree_modeling
-def test_fpgadataflow_analytical_characterization_downsampler(is_1d, flip_1d):
-    if flip_1d and not is_1d:
-        pytest.skip("flip_1d only applicable for is_1d")
+def test_fpgadataflow_analytical_characterization_downsampler(is_1d, flip_1d, impl, monkeypatch):
+    monkeypatch.setenv("LIVENESS_THRESHOLD", "10000000")
     in_dim = 32
     k = 1
     stride = 2
     dt_in = DataType["UINT8"]
     dt_w = DataType["INT2"]
     model = build_model(is_1d, in_dim, k, stride, dt_in, dt_w, pad_half=0, flip_1d=flip_1d)
+    model = model.transform(to_hw.InferDotProd())
 
-    model = model.transform(to_hw.InferConvInpGen())
+    # the DotProd layer alone (without the layout Transposes), with its weights
+    n = model.get_nodes_by_op_type("DotProd")[0]
+    inst = getCustomOp(n)
+    inst.set_nodeattr("preferred_impl_style", impl)
+    weights = model.get_initializer(n.input[1])
+    ishape = inst.get_normal_input_shape()
+    oshape = inst.get_normal_output_shape()
+    inp = helper.make_tensor_value_info(n.input[0], TensorProto.FLOAT, ishape)
+    outp = helper.make_tensor_value_info(n.output[0], TensorProto.FLOAT, oshape)
+    graph = helper.make_graph(nodes=[n], name="ds_graph", inputs=[inp], outputs=[outp])
+    model = ModelWrapper(qonnx_make_model(graph, producer_name="ds-model"))
+    model.set_initializer(n.input[1], weights)
+    model.set_tensor_datatype(n.input[1], dt_w)
+    model.set_tensor_datatype(n.input[0], dt_in)
+    model.set_tensor_datatype(n.output[0], inst.get_output_datatype())
+    model = model.transform(InferShapes())
 
-    # Folding
-    for n in model.graph.node:
-        if n.op_type.startswith("ConvolutionInputGenerator"):
-            inst = getCustomOp(n)
-
-            ishape = inst.get_normal_input_shape()
-            oshape = inst.get_normal_output_shape()
-
-            inp = helper.make_tensor_value_info("inp", TensorProto.FLOAT, ishape)
-            outp = helper.make_tensor_value_info("outp", TensorProto.FLOAT, oshape)
-
-            graph = helper.make_graph(nodes=[n], name="mp_graph", inputs=[inp], outputs=[outp])
-            model = qonnx_make_model(graph, producer_name="mp-model")
-            model = ModelWrapper(model)
-            model.set_tensor_datatype("inp", dt_in)
-            model.set_tensor_datatype("outp", dt_in)
-            model = model.transform(InferShapes())
-
-    node_details = ("Downsampler", is_1d, flip_1d, in_dim, k, stride)
+    node_details = ("Downsampler", is_1d, flip_1d, in_dim, k, stride, impl)
     part = "xc7z020clg400-1"
-    target_clk_ns = 4
+    target_clk_ns = 5
 
     model = model.transform(SpecializeLayers(part))
+    assert model.graph.node[0].op_type == "DotProd_" + impl
 
-    # TAV tolerances are fractions -- of the tokens moved and of the frame
-    # length -- with a floor for the fixed part of the error (wind-up, adder
-    # tree depth, the cycle rtlsim's period rounds away). The floors are the
-    # flat budgets this test used before the split, so nothing that passed
-    # then fails now; the fractions are what govern once the frame is long
-    # enough to exceed them.
-    max_allowed_volume_frac = 0.05
-    volume_const = 30
-    max_allowed_length_frac = 0.05
-    length_const = 30
-
-    assert tree_model_test(
-        model,
-        node_details,
-        part,
-        target_clk_ns,
-        max_allowed_volume_frac,
-        max_allowed_length_frac,
-        volume_const,
-        length_const,
+    # tolerances of test_dotprod_tree_model: token counts, which FIFO sizing
+    # integrates, tight; the rtlsim period carries the wind-up: loose
+    assert tree_model_test_up_to_rotation(
+        model, node_details, part, target_clk_ns, 0.01, 0.2, 4, 64
     ), "characterized TAV does not match RTLsim'd one!"

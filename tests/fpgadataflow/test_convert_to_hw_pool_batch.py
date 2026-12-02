@@ -185,7 +185,7 @@ def test_convert_to_hw_pool(idt, odt, pool_config, ifm_ch, pe, op_type, exec_mod
     assert (y_produced == y_expected).all()
     new_model = new_model.transform(SpecializeLayers("xc7z020clg400-1"))
 
-    # Folding — only Pool PE needs to be set (no separate SWG node)
+    # Folding — only Pool PE needs to be set (the window generation is inside Pool)
     for n in new_model.graph.node:
         if n.op_type.startswith("Pool"):
             inst = getCustomOp(n)

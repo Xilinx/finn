@@ -53,14 +53,9 @@ def register_custom_op(cls):
 # Note: This will automatically register all decorated classes into this domain
 import finn.custom_op.fpgadataflow.elementwise_binary
 from finn.custom_op.fpgadataflow.concat import StreamingConcat
-from finn.custom_op.fpgadataflow.convolutioninputgenerator import (
-    ConvolutionInputGenerator,
-)
 from finn.custom_op.fpgadataflow.crop import Crop
 from finn.custom_op.fpgadataflow.dotprod import DotProd
 from finn.custom_op.fpgadataflow.duplicatestreams import DuplicateStreams
-from finn.custom_op.fpgadataflow.fmpadding import FMPadding
-from finn.custom_op.fpgadataflow.fmpadding_pixel import FMPadding_Pixel
 from finn.custom_op.fpgadataflow.globalaccpool import GlobalAccPool
 from finn.custom_op.fpgadataflow.hwsoftmax import HWSoftmax
 from finn.custom_op.fpgadataflow.hwtopk import HWTopK
@@ -95,11 +90,8 @@ custom_op["StreamingReshape"] = StreamingReshape
 custom_op["Thresholding"] = Thresholding
 custom_op["StreamingDataflowPartition"] = StreamingDataflowPartition
 
-custom_op["ConvolutionInputGenerator"] = ConvolutionInputGenerator
 custom_op["Crop"] = Crop
 custom_op["DuplicateStreams"] = DuplicateStreams
-custom_op["FMPadding"] = FMPadding
-custom_op["FMPadding_Pixel"] = FMPadding_Pixel
 custom_op["GlobalAccPool"] = GlobalAccPool
 custom_op["InnerShuffle"] = InnerShuffle
 custom_op["LayerNorm"] = LayerNorm

@@ -195,12 +195,7 @@ class SetFolding(Transformation):
             *ELEMENTWISE_BINARY_OPS,
         ]
         # these ops use SIMD parallelism, up to a max value of NumChannels
-        # ConvolutionInputGenerator_rtl supports additional parallelism by
-        # setting parallel_window=1 mode after maxing out SIMD
         simd_ops = [
-            "FMPadding_rtl",
-            "FMPadding_Pixel_hls",
-            "ConvolutionInputGenerator_rtl",
             "StreamingSplit_hls",
             "StreamingConcat_hls",
             "LayerNorm_rtl",
@@ -246,27 +241,7 @@ class SetFolding(Transformation):
                 max_pe = node_inst.get_nodeattr("Labels")
                 self.optimize_attribute_val(node_inst, max_pe, "PE")
             elif op_type in simd_ops:
-                if op_type.startswith("ConvolutionInputGenerator"):
-                    depthwise = node_inst.get_nodeattr("depthwise")
-                    if depthwise == 0:
-                        max_simd = node_inst.get_nodeattr("IFMChannels")
-                        # init/reset parallel_window mode of RTL SWG
-                        if op_type == "ConvolutionInputGenerator_rtl":
-                            node_inst.set_nodeattr("parallel_window", 0)
-                        self.optimize_attribute_val(node_inst, max_simd, "SIMD")
-                        # enable parallel_window mode of RTL SWG if needed
-                        simd = node_inst.get_nodeattr("SIMD")
-                        cyc = node_inst.get_exp_cycles()
-                        if (
-                            op_type == "ConvolutionInputGenerator_rtl"
-                            and simd == max_simd
-                            and cyc > self.target_cycles_per_frame
-                        ):
-                            node_inst.set_nodeattr("parallel_window", 1)
-                    else:
-                        # depthwise SWGs are handled separately
-                        continue
-                elif op_type == "StreamingConcat_hls" or op_type == "StreamingSplit_hls":
+                if op_type == "StreamingConcat_hls" or op_type == "StreamingSplit_hls":
                     node_inst.set_nodeattr("SIMD", 1)
                     channels_per_stream = node_inst.get_nodeattr("ChannelsPerStream")
                     for simd_val in common_divisors(channels_per_stream):
