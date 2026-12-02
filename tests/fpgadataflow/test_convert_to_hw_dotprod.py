@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Graphs through InferDotProd, SetFolding, SpecializeLayers and node-by-node
 simulation of their DotProd layers against the ONNX execution of the
-original graph: CNV w1a1 through the dataflow builder's streamlining with
-DotProd enabled (XNOR popcounts, HLS cppsim), and a MobileNet-style integer
+original graph: CNV w1a1 through the dataflow builder's streamlining (XNOR
+popcounts, HLS cppsim), and a MobileNet-style integer
 graph (dense, depthwise, grouped, dilated and transposed convolutions and a
 classifier, RTL rtlsim)."""
 
@@ -13,7 +13,6 @@ import importlib_resources as importlib
 import numpy as np
 import torch
 from brevitas.export import export_qonnx
-from dataclasses import replace
 from onnx import TensorProto, helper
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
@@ -21,11 +20,13 @@ from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.general import GiveUniqueNodeNames
 from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
+from qonnx.transformation.lower_convs_to_matmul import LowerConvsToMatMul
 from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
 from qonnx.util.cleanup import cleanup as qonnx_cleanup
 from test_fpgadataflow_dotprod import conv, fc
 
 import finn.core.onnx_exec as oxe
+import finn.transformation.streamline.absorb as absorb
 from finn.builder.build_dataflow_config import DataflowBuildConfig
 from finn.builder.build_dataflow_steps import (
     step_qonnx_to_finn,
@@ -40,6 +41,8 @@ from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.set_folding import SetFolding
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
+from finn.transformation.streamline import Streamline
+from finn.transformation.streamline.reorder import MakeMaxPoolNHWC
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.test import get_test_model_trained
 
@@ -53,6 +56,18 @@ def _dotprods(model: ModelWrapper) -> list:
 
 def _run(model: ModelWrapper, x: np.ndarray) -> np.ndarray:
     return oxe.execute_onnx(model, {model.graph.input[0].name: x})[model.graph.output[0].name]
+
+
+def _streamline_lowered(model: ModelWrapper) -> ModelWrapper:
+    """The streamlining with convolutions lowered to Im2Col + MatMul, as the
+    builder ran it before DotProd: the reference for the Transposes left."""
+    model = model.transform(absorb.AbsorbScalarBiasIntoMultiThreshold())
+    model = model.transform(Streamline())
+    model = model.transform(LowerConvsToMatMul())
+    model = model.transform(MakeMaxPoolNHWC())
+    model = model.transform(absorb.AbsorbTransposeIntoMultiThreshold())
+    model = model.transform(MakeMaxPoolNHWC())
+    return model.transform(absorb.AbsorbConsecutiveTransposes())
 
 
 def _cnv_w1a1() -> ModelWrapper:
@@ -70,7 +85,7 @@ def _cnv_w1a1() -> ModelWrapper:
 @pytest.mark.vivado
 @pytest.mark.slow
 def test_convert_to_hw_dotprod_cnv_w1a1() -> None:
-    """CNV w1a1 through step_streamline with DotProd enabled: every
+    """CNV w1a1 through step_streamline: every
     convolution and matrix-vector product becomes a DotProd (8 XNOR
     popcounts), no lowering to MatMul, the transposes cancel, the thresholds
     stay MultiThresholds; folded by SetFolding and run in cppsim."""
@@ -78,13 +93,11 @@ def test_convert_to_hw_dotprod_cnv_w1a1() -> None:
     ref = importlib.files("finn.qnn-data") / "cifar10/cifar10-test-data-class3.npz"
     with importlib.as_file(ref) as fn:
         x = (np.load(fn)["arr_0"].astype(np.float32) / 255).reshape(1, 3, 32, 32)
-    cfg = DataflowBuildConfig(
-        output_dir="", synth_clk_period_ns=CLK_NS, generate_outputs=[], dotprod=True
-    )
+    cfg = DataflowBuildConfig(output_dir="", synth_clk_period_ns=CLK_NS, generate_outputs=[])
     model = step_qonnx_to_finn(model, cfg)
     model = step_tidy_up(model, cfg)
     y = _run(model, x)
-    lowered = step_streamline(model, replace(cfg, dotprod=False))
+    lowered = _streamline_lowered(model)
     model = step_streamline(model, cfg)
     ops = [n.op_type for n in model.graph.node]
     assert ops.count("DotProd") == 9 and "Im2Col" not in ops and "MatMul" not in ops

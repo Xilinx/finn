@@ -3,25 +3,25 @@
   "Thresholding_0": {
     "preferred_impl_style": "rtl"
   },
-  "MVAU_0": {
+  "DotProd_0": {
     "preferred_impl_style": "hls"
   },
   "Thresholding_1": {
     "preferred_impl_style": "rtl"
   },
-  "MVAU_1": {
+  "DotProd_1": {
     "preferred_impl_style": "hls"
   },
   "Thresholding_2": {
     "preferred_impl_style": "rtl"
   },
-  "MVAU_2": {
+  "DotProd_2": {
     "preferred_impl_style": "hls"
   },
   "Thresholding_3": {
     "preferred_impl_style": "rtl"
   },
-  "MVAU_3": {
+  "DotProd_3": {
     "preferred_impl_style": "hls"
   },
   "HWTopK_0": {
