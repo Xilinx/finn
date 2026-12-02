@@ -58,6 +58,14 @@ CASES = [
         1024 * 32,
     ),
     (
+        "delay",
+        "delay",
+        [rtllib("delay", "hdl", "delay.sv")],
+        {"DEPTH": 1024, "DATA_WIDTH": 32},
+        ["auto", "block", "distributed"],
+        1024 * 32,
+    ),
+    (
         "elasticmem",
         "elasticmem",
         [rtllib("inner_shuffle", "elasticmem.sv"), rtllib("fifo", "hdl", "fifo.sv")],
@@ -140,7 +148,24 @@ CASES = [
         ["srl"],
         8 * 32 * 32,
     ),
+    (
+        "window",
+        "window",
+        [rtllib("delay", "hdl", "delay.sv"), rtllib("window", "hdl", "window.sv")],
+        # two row buffers of W*CF = 1024 words of SIMD*ELEM_WIDTH = 64 bits
+        {"SIMD": 8, "ELEM_WIDTH": 8, "H": 8, "W": 256, "CF": 4, "KH": 3, "KW": 3},
+        ["auto", "block", "distributed"],
+        2 * 1024 * 64,
+    ),
 ]
+
+# Tighter flip-flop limits where the read pipeline has to merge into the RAM
+# primitive: the 1024x32 BRAM delay keeps only its ring pointer in the fabric,
+# an unmerged output register would add 32 flip-flops.
+FF_LIMITS = {
+    ("delay", "auto"): 32,
+    ("delay", "block"): 32,
+}
 
 PARAMS = [(c, s) for c in CASES for s in c[4]]
 
@@ -166,3 +191,6 @@ def test_rtl_memory_inference(case, ram_style):
         generics["RAM_STYLE"] = ram_style
     util = synth_ooc_utilization(top, sources, PART, build_dir, generics)
     assert_memory_inferred(util, ram_style, bits)
+    ff_limit = FF_LIMITS.get((name, ram_style))
+    if ff_limit is not None:
+        assert util.get("FF", 0) <= ff_limit, f"read pipeline not merged into the RAM: {util}"
