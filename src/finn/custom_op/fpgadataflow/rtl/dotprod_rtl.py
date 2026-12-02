@@ -343,13 +343,16 @@ class DotProd_rtl(DotProd, RTLBackend):
 
     def _segment_len(self, dsp_block: str, clk: float) -> int:
         """DSP58 chain segment meeting the clock: ~0.741 ns through the first
-        DSP, ~0.605 ns through each further one (as for MVAU_rtl)."""
+        DSP, ~0.605 ns through each further one."""
         if dsp_block != "DSP58":
             return 0
         if clk <= 0.741:
             raise ValueError(f"{self.onnx_node.name}: infeasible clock target of {clk} ns")
         critical = int(np.floor((clk - 0.741) / 0.605 + 1))
-        return int(min(critical, -(-self.get_nodeattr("SIMD") // 3)))
+        # the chain of dotp_axi: a pumped core takes half the SIMD per cycle
+        pumped = int(self.get_nodeattr("pumpedCompute"))
+        dsp_simd = (int(self.get_nodeattr("SIMD")) + pumped) // (1 + pumped)
+        return int(min(critical, -(-dsp_simd // 3)))
 
     # -----------------------------------------------------------------------
     # Resources

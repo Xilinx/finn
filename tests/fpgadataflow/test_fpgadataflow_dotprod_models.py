@@ -252,3 +252,22 @@ def test_dotprod_steady_state_cycles(case: tuple[str, str, str]) -> None:
     print("STEADY %s-%s interval %d expected %d latency %d" % (name, impl, interval, exp, latency))
     assert latency >= exp
     assert abs(interval - exp) <= 0.02 * exp + 2, f"interval {interval}, expected {exp}"
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.parametrize("simd", [8, 18])
+@pytest.mark.parametrize("pumped", [0, 1])
+def test_dotprod_dsp58_segment_within_chain(simd: int, pumped: int) -> None:
+    """The DSP58 INT8 chain segment never exceeds the chain dotp_axi builds:
+    pumped compute halves the SIMD elements per DSP chain."""
+    model = fc([1, 72], 4, "INT8", "INT8").transform(InferDotProd())
+    inst = getCustomOp(model.get_nodes_by_op_type("DotProd")[0])
+    inst.set_nodeattr("SIMD", simd)
+    inst.set_nodeattr("PE", 4)
+    inst.set_nodeattr("preferred_impl_style", "rtl")
+    model = model.transform(SpecializeLayers(PART_DSP58))
+    inst = getCustomOp(model.get_nodes_by_op_type("DotProd_rtl")[0])
+    inst.set_nodeattr("pumpedCompute", pumped)
+    g = inst.get_generics(PART_DSP58, 10.0)
+    chain = ((simd + pumped) // (1 + pumped) + 2) // 3
+    assert 1 <= g["SEGMENTLEN"] <= chain, (g["SEGMENTLEN"], chain)
