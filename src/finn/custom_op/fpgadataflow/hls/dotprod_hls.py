@@ -280,6 +280,13 @@ class DotProd_hls(DotProd, HLSBackend):
         if self._streamed():
             pragmas.append("#pragma HLS INTERFACE axis port=in1_V")
             pragmas.append("#pragma HLS aggregate variable=in1_V compact=bit")
+        else:
+            # embedded: one ROM per PE, the 64-bit words of a PE word in one ROM word
+            layout = self.get_weight_layout()
+            if layout.pe > 1:
+                pragmas.append("#pragma HLS ARRAY_PARTITION variable=weights_words complete dim=1")
+            if layout.hls_words > 1:
+                pragmas.append("#pragma HLS ARRAY_RESHAPE variable=weights_words complete dim=3")
 
     def code_generation_ipgen(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
         """The HLS kernel and the wrapper of its weight server."""
@@ -302,6 +309,7 @@ class DotProd_hls(DotProd, HLSBackend):
             feed * (self.get_nodeattr("PE") if lw.lanes else 1),
             self.get_outstream_width(),
             layout.tile_bits,
+            64 * layout.hls_words,
             self.get_nodeattr("PE") * self.get_output_datatype().bitwidth(),
         )
         assert ret <= 8191, f"{self.onnx_node.name}: AP_INT_MAX_W={ret} exceeds 8191"
@@ -316,7 +324,8 @@ class DotProd_hls(DotProd, HLSBackend):
     # Resources
 
     def get_weight_memory(self) -> tuple[int, int] | None:
-        """The memstream, or the embedded tile array: one ROM word per tile."""
+        """The memstream, or the embedded tile array: PE ROMs of a word per
+        tile, as one memory of the tile width."""
         if self.get_nodeattr("mem_mode") == "internal_embedded":
             layout = self.get_weight_layout()
             return layout.tiles, layout.tile_bits

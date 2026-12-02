@@ -317,20 +317,70 @@ class WeightLayout:
     # -----------------------------------------------------------------------
     # HLS embedded weights: mem_mode internal_embedded
 
+    @property
+    def hls_words(self) -> int:
+        """64-bit words per PE word (SIMD weights) of the embedded weight ROMs
+        of hls_header()."""
+        return -(-self.simd * self.elem_bits // 64)
+
     def hls_header(self, w: np.ndarray, name: str = "weights") -> str:
         """C++ definition of the embedded weights of finn-hlslib dotp():
-        ``tensor<TW, PE, SIMD> const name[WMEM]``, indexable as
-        ``name[tile][pe][simd]``, one ROM word per tile."""
-        tensor_t = "tensor<%s, %d, %d>" % (hls_datatype_str(self.wdt), self.pe, self.simd)
+        ``name``, indexable as ``name[tile][pe][simd]``, one ROM per PE with
+        the SIMD weights of a tile in one word, as the legacy HLS layer stored
+        them, so that no ap_uint is wider than SIMD weights.
+
+        The words are a constant-initialized array ``name_words[PE][WMEM][N]``
+        of N = hls_words 64-bit words each (the least significant first)
+        behind accessors: ``name[tile]`` selects the tile, ``[pe]`` assembles
+        its ``tensor<TW, SIMD>``. An array of tensors initialized from ap_uint
+        literals instead makes g++ build a dynamic initializer of constructor
+        calls, which took 49 GB for the 18432 tiles of a CNV layer; the plain
+        words take 0.5 GB. The top function makes a ROM of each PE
+        (``#pragma HLS ARRAY_PARTITION variable=name_words complete dim=1``)
+        with the words of a PE word in one ROM word
+        (``#pragma HLS ARRAY_RESHAPE variable=name_words complete dim=3``)."""
+        tw = hls_datatype_str(self.wdt)
+        pe_t = "tensor<%s, %d>" % (tw, self.simd)
+        n = self.hls_words
+        tiles = self.get_tiles(w)  # (WMEM, PE, SIMD)
         words = pack_words(
-            self.bit_images(self.get_tiles(w).reshape(self.tiles, -1)), self.elem_bits
+            self.bit_images(tiles.transpose(1, 0, 2).reshape(-1, self.simd)), self.elem_bits
         )
-        lines = ["static %s const  %s[%d] = {" % (tensor_t, name, self.tiles)]
-        # The explicit 0x: the ap_int string constructor reads a leading 0b, 0o
-        # or 0d of a bare hex word as a radix prefix.
-        for word in to_hex(words, self.tile_bits):
-            lines.append('\t%s(ap_uint<%d>("0x%s", 16)),' % (tensor_t, self.tile_bits, word))
-        lines.append("};")
+        mask = (1 << 64) - 1
+        lines = [
+            "#include <cstdint>",
+            "static uint64_t const  %s_words[%d][%d][%d] = {" % (name, self.pe, self.tiles, n),
+        ]
+        for pe in range(self.pe):
+            lines.append("\t{")
+            for word in words[pe * self.tiles : (pe + 1) * self.tiles]:
+                lines.append(
+                    "\t\t{%s},"
+                    % ", ".join("0x%xull" % ((word >> (64 * i)) & mask) for i in range(n))
+                )
+            lines.append("\t},")
+        lines += [
+            "};",
+            "struct %s_tile_t {" % name,
+            "\tunsigned  tile;",
+            "\t%s const operator[](unsigned  pe) const {" % pe_t,
+            "#pragma HLS inline",
+            "\t\tap_uint<%d>  r;" % (64 * n),
+            "\t\tfor(unsigned  i = 0; i < %d; i++) {" % n,
+            "#pragma HLS unroll",
+            "\t\t\tr(64*i + 63, 64*i) = %s_words[pe][tile][i];" % name,
+            "\t\t}",
+            "\t\treturn  %s(ap_uint<%d>(r));" % (pe_t, self.simd * self.elem_bits),
+            "\t}",
+            "};",
+            "struct %s_rom_t {" % name,
+            "\t%s_tile_t operator[](unsigned  tile) const {" % name,
+            "#pragma HLS inline",
+            "\t\treturn { tile };",
+            "\t}",
+            "};",
+            "static %s_rom_t const  %s{};" % (name, name),
+        ]
         return "\n".join(lines) + "\n"
 
     # -----------------------------------------------------------------------

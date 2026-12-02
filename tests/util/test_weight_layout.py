@@ -228,24 +228,27 @@ def test_weight_layout_memstream_runtime(case):
 
 @pytest.mark.util
 def test_weight_layout_hls_header(case):
-    """mem_mode internal_embedded: wgt[tile][pe][simd], the tile advancing
-    with every beat and wrapping at WMEM."""
+    """mem_mode internal_embedded: wgt[tile][pe][simd] from one ROM per PE of
+    SIMD weights per word, the tile advancing with every beat and wrapping at
+    WMEM."""
     layout, w, a = case
     text = layout.hls_header(w)
-    m = re.search(r"static tensor<(\w+(?:<\d+>)?), (\d+), (\d+)> const  weights\[(\d+)\]", text)
+    m = re.search(r"static uint64_t const  weights_words\[(\d+)\]\[(\d+)\]\[(\d+)\]", text)
     assert m is not None, text
-    assert (int(m.group(2)), int(m.group(3)), int(m.group(4))) == (
-        layout.pe,
-        layout.simd,
-        layout.tiles,
-    )
-    words = re.findall(r'ap_uint<(\d+)>\("0x([0-9a-f]+)", 16\)', text)
-    assert len(words) == layout.tiles
-    tiles = []
-    for width, word in words:
-        assert int(width) == layout.pe * layout.simd * layout.wdt.bitwidth()
-        e = _decode(int(word, 16), layout.pe * layout.simd, layout.wdt)
-        tiles.append([e[p * layout.simd : (p + 1) * layout.simd] for p in range(layout.pe)])
+    assert tuple(map(int, m.groups())) == (layout.pe, layout.tiles, layout.hls_words)
+    m = re.search(r"tensor<(\w+(?:<\d+>)?), (\d+)> const operator", text)
+    assert m is not None and int(m.group(2)) == layout.simd
+    rows = re.findall(r"^\t\t\{([0-9a-fxul, ]+)\},$", text, re.M)
+    assert len(rows) == layout.pe * layout.tiles
+    words = []
+    for row in rows:
+        chunks = [int(c.removesuffix("ull"), 16) for c in row.split(", ")]
+        assert len(chunks) == layout.hls_words and all(c < 2**64 for c in chunks)
+        word = sum(c << (64 * i) for i, c in enumerate(chunks))
+        assert word < 2 ** (layout.simd * layout.wdt.bitwidth())
+        words.append(_decode(word, layout.simd, layout.wdt))
+    # rows in order [pe][tile]
+    tiles = [[words[p * layout.tiles + t] for p in range(layout.pe)] for t in range(layout.tiles)]
     y = _engine(layout, itertools.cycle(tiles), a)
     assert (y == _reference(layout, w, a)).all()
 
@@ -349,11 +352,16 @@ def test_weight_layout_value_checks():
 
 
 @pytest.mark.util
-def test_weight_layout_hls_literal_prefix():
-    """A tile word starting with the digits 0b, 0d or 0o keeps its 0x prefix."""
-    layout = WeightLayout((1, 2), 1, 2, DataType["UINT8"])
-    text = layout.hls_header(np.array([[0x0D, 0x0B]]))
-    assert '("0x0b0d", 16)' in text
+def test_weight_layout_hls_words():
+    """PE words wider than 64 bits span several words, the least significant
+    first; the words are integer literals (no string constructors). No
+    ap_uint is wider than the SIMD weights of a PE."""
+    layout = WeightLayout((2, 9), 2, 9, DataType["UINT8"])
+    text = layout.hls_header(np.arange(1, 19).reshape(2, 9))
+    assert layout.hls_words == 2 and '"' not in text
+    assert "\t\t{0x807060504030201ull, 0x9ull}," in text
+    assert "\t\t{0x11100f0e0d0c0b0aull, 0x12ull}," in text
+    assert max(map(int, re.findall(r"ap_uint<(\d+)>", text))) == 128
 
 
 @pytest.mark.util
