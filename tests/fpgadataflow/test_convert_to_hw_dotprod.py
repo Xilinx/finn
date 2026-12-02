@@ -200,8 +200,10 @@ def test_convert_to_hw_dotprod_mobilenet_style() -> None:
     model = model.transform(SpecializeLayers(PART))
     model = model.transform(SetFolding(target_cycles_per_frame=300, two_pass_relaxation=False))
     assert all(n.op_type == "DotProd_rtl" for n in _dotprods(model))
-    lanes = [getCustomOp(n).get_nodeattr("Lanes") for n in _dotprods(model)]
-    assert max(lanes) > 1, "SetFolding uses the pixel lanes of a depthwise layer"
+    dw = [getCustomOp(n) for n in _dotprods(model) if getCustomOp(n).get_lowering().lanes]
+    assert any(
+        i.uses_window() or i.get_nodeattr("Lanes") > 1 for i in dw
+    ), "SetFolding takes several taps or pixel lanes for a depthwise layer"
     model = model.transform(GiveUniqueNodeNames())
     model = model.transform(PrepareIP(PART, CLK_NS))
     model = model.transform(PrepareRTLSim())
@@ -258,16 +260,23 @@ def test_specialize_dotprod(layer: dict, mem_mode: str, impl: str) -> None:
 @pytest.mark.parametrize("group", [1, 2, 8])
 def test_set_folding_dotprod(group: int) -> None:
     """SetFolding reaches its target with legal foldings: SIMD within the
-    channels of a group, PE within its outputs, depthwise SIMD = 1 and lanes."""
+    channels of a group, PE within its outputs; beyond them several kernel
+    positions per beat (dense with G = 1, depthwise) and pixel lanes."""
     model = _layer("Conv", group=group).transform(InferDotProd())
     # the RTL backend, for its pixel lanes
     getCustomOp(_dotprods(model)[0]).set_nodeattr("preferred_impl_style", "rtl")
     model = model.transform(SpecializeLayers(PART))
     for target in (10000, 300, 50):
         model = model.transform(
-            SetFolding(target_cycles_per_frame=target, two_pass_relaxation=False)
+            SetFolding(
+                target_cycles_per_frame=target, mvau_wwidth_max=256, two_pass_relaxation=False
+            )
         )
         inst = getCustomOp(_dotprods(model)[0])
         assert inst.get_config_errors() == []
         if target == 50 and group == 8:
-            assert inst.get_nodeattr("SIMD") == 1 and inst.get_nodeattr("Lanes") > 1
+            assert inst.uses_window() and inst.get_nodeattr("SIMD") in (3, 9)
+        if target == 50 and group == 1:
+            assert inst.uses_window() and inst.get_nodeattr("SIMD") in (24, 72)
+        if target == 50 and group == 2:
+            assert not inst.uses_window() and inst.get_nodeattr("SIMD") == 4

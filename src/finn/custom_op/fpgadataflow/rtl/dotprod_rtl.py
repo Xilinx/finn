@@ -13,6 +13,10 @@ configured by the layer's lowering, plus what only the RTL kernel has:
 - Pixel lanes (depthwise layers): LANES adjacent output pixels per beat, read
   by input_gen from banks (``finn.util.taps``) and serialized by an output
   reorder taking LANES results per beat.
+- Several kernel positions per beat (DotProd.uses_window): the window core
+  (``finn-rtllib/window``, ``finn.util.window``) replaces the read nest, a
+  dot product completing every S = KW/G beats; for depthwise layers with
+  its own lanes.
 """
 
 import numpy as np
@@ -42,6 +46,8 @@ RTL_FILES = [
     "dotp/hdl/dotp_weights_tile.sv",
     "dotp/hdl/dotp_axi.sv",
     "input_gen/hdl/input_gen.sv",
+    "delay/hdl/delay.sv",
+    "window/hdl/window.sv",
     "pad/hdl/pad.sv",
     "crop/hdl/crop.sv",
     "dotp/hdl/dotprod.sv",
@@ -124,6 +130,8 @@ class DotProd_rtl(DotProd, RTLBackend):
                 errs.append(f"TH ({th}) must divide the output width ({lw.oshape[1]})")
             if self.get_nodeattr("mem_mode") == "dynamic":
                 errs.append("tiling excludes mem_mode dynamic")
+            if self.uses_window():
+                errs.append("tiling excludes several kernel positions per beat")
         if lanes > 1:
             if not lw.lanes:
                 errs.append(f"pixel lanes (Lanes={lanes}) apply to depthwise layers only")
@@ -204,7 +212,12 @@ class DotProd_rtl(DotProd, RTLBackend):
         h, w, c = (1, 1) + lw.ishape if len(lw.ishape) == 1 else lw.ishape
         crop = Border(*(max(0, -v) for v in lw.pad.onnx()))
         pad = Border(*(max(0, v) for v in lw.pad.onnx()))
-        nest, mask, par = self._read_nest()
+        par: list[tuple[int, int]] = []
+        if self.uses_window():
+            # the window replaces the read nest, which then is a placeholder
+            nest, mask = Nest(1, (1,), (0,)), 0
+        else:
+            nest, mask, par = self._read_nest()
         g: dict[str, Any] = dict(
             VERSION=DSP_VERSIONS[dsp_block],
             DEPTHWISE=int(lw.lanes),
@@ -237,6 +250,19 @@ class DotProd_rtl(DotProd, RTLBackend):
             COEFS=list(nest.coefs),
             LAST_MASK=mask,
         )
+        if self.uses_window():
+            win = self.get_window()
+            g.update(
+                WINDOW=1,
+                KH=win.kh,
+                KW=win.kw,
+                SH=win.sh,
+                SW=win.sw,
+                DH=win.dh,
+                DW=win.dw,
+                WIN_G=win.cols,
+                WIN_NF=win.nf,
+            )
         if par:
             g["LANE_COEF"] = par[0][1]
             g.update(

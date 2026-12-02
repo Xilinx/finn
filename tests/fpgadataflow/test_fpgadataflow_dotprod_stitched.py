@@ -124,6 +124,8 @@ CASES = [
     ("conv_th", "rtl", "internal_decoupled", PART),
     ("fc_th", "rtl", "internal_decoupled", PART_DSP58),
     ("depthwise_lanes", "rtl", "internal_decoupled", PART),
+    ("conv_window", "rtl", "internal_decoupled", PART),
+    ("depthwise_window", "hls", "internal_decoupled", PART),
     ("grouped", "rtl", "external", PART),
     ("conv_xnor", "hls", "external", PART),
 ]

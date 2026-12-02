@@ -25,6 +25,7 @@ from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
 from typing import Any
 
 import finn.core.onnx_exec as oxe
+from finn.custom_op.fpgadataflow.dotprod import DotProd
 from finn.transformation.bipolar_to_xnor import ConvertBipolarToXnorPopcount
 from finn.transformation.fpgadataflow.compile_cppsim import CompileCppSim
 from finn.transformation.fpgadataflow.hlssynth_ip import HLSSynthIP
@@ -114,6 +115,26 @@ LAYERS: dict[str, tuple[Any, tuple[int, int, int, int]]] = {
         ),
         (1, 2, 1, 2),
     ),
+    # several kernel positions per beat (window): SIMD = KH x G columns of
+    # all channels (dense) or of PE channels (depthwise)
+    "conv_window": (
+        lambda: conv([1, 4, 7, 6], 6, 3, "INT3", "INT4", strides=[2, 1], pads=[1, 0, 1, 2]),
+        (12, 3, 1, 1),
+    ),
+    "conv1d_window": (
+        lambda: conv([1, 3, 12], 4, 3, "UINT5", "INT4", dilations=[2], pads=[2, 1]),
+        (9, 2, 1, 1),
+    ),
+    "depthwise_window": (
+        lambda: conv([1, 6, 6, 6], 6, 3, "INT4", "INT3", group=6, pads=[1] * 4),
+        (3, 3, 1, 1),
+    ),
+    "depthwise_window_lanes": (
+        lambda: conv(
+            [1, 4, 6, 8], 4, 3, "UINT3", "INT4", group=4, strides=[1, 2], pads=[0, 1, 0, 1]
+        ),
+        (9, 2, 1, 2),
+    ),
     "deconv": (
         lambda: deconv([1, 4, 4, 5], 4, 4, "INT3", "INT3", strides=[2, 2], pads=[1, 1, 2, 1]),
         (2, 2, 1, 1),
@@ -192,6 +213,7 @@ CASES = (
         ("fc_xnor", "hls", "cppsim", "external", PART),
         ("deconv", "hls", "rtlsim", "internal_decoupled", PART),
         ("depthwise", "hls", "rtlsim", "internal_embedded", PART),
+        ("conv_window", "hls", "rtlsim", "internal_decoupled", PART),
     ]
     + [
         (name, "rtl", "rtlsim", "internal_decoupled", PART)
@@ -201,6 +223,7 @@ CASES = (
     + [
         ("conv", "rtl", "rtlsim", "external", PART_DSP58),
         ("depthwise_lanes", "rtl", "rtlsim", "internal_decoupled", PART_DSP58),
+        ("conv_window", "rtl", "rtlsim", "external", PART_DSP58),
     ]
 )
 
@@ -228,12 +251,19 @@ def _swap_kernel_levels(self: ConvLowering, simd: int = 1, pe: int = 1) -> Any:
     return type(nest)(nest.fm_size, tuple(dims), tuple(coefs), nest.marker)
 
 
+def _im2col_order(self: DotProd) -> list[int]:
+    """The weight columns in im2col order, not in the window's."""
+    return list(range(self.get_lowering().k))
+
+
 _get_tiles = WeightLayout.get_tiles
 _read_nest = ConvLowering.read_nest
 
 MUTATIONS = [
     ("tiles", "conv", "hls", "cppsim"),
     ("tiles", "conv", "rtl", "rtlsim"),
+    ("order", "conv_window", "hls", "cppsim"),
+    ("order", "conv_window", "rtl", "rtlsim"),
     ("nest", "conv_th", "hls", "cppsim"),
     ("nest", "conv_th", "rtl", "rtlsim"),
 ]
@@ -244,12 +274,15 @@ MUTATIONS = [
 @pytest.mark.slow
 @pytest.mark.parametrize("mutation", MUTATIONS, ids=["-".join(m) for m in MUTATIONS])
 def test_fpgadataflow_dotprod_mutated(mutation: tuple[str, str, str, str], monkeypatch) -> None:
-    """A wrong tile order of the weight stream or a wrong read nest, applied
-    after the Python check, makes the kernel output differ from the layer."""
+    """A wrong tile order of the weight stream, a wrong read nest or weight
+    columns not in the window's order, applied after the Python check, make
+    the kernel output differ from the layer."""
     kind, name, impl, exec_mode = mutation
     model, inp, y = _prepare(name)
     if kind == "tiles":
         monkeypatch.setattr(WeightLayout, "get_tiles", _reverse_tiles)
+    elif kind == "order":
+        monkeypatch.setattr(DotProd, "get_window_order", _im2col_order)
     else:
         monkeypatch.setattr(ConvLowering, "read_nest", _swap_kernel_levels)
     mem_mode = "internal_embedded" if impl == "hls" else "internal_decoupled"

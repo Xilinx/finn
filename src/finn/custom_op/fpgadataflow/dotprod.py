@@ -12,7 +12,11 @@ The layer is a composition of the libraries underneath it:
 - ``finn.util.weight_layout`` serves the logical weight matrix of the lowering
   (``get_weight_layout()``): tiles, stream beats, files and server parameters;
 - the backends instantiate the finn-hlslib (``DotProd_hls``) or finn-rtllib
-  (``DotProd_rtl``) kernels for this composition.
+  (``DotProd_rtl``) kernels for this composition;
+- with several kernel positions per beat (SIMD beyond the channels of a
+  dense convolution, SIMD > 1 of a depthwise one), the window core
+  (``finn.util.window``) serves the dot products instead of the read nest,
+  and the weight columns follow its order (``Window.weight_order``).
 
 The node attributes are those that rebuild the lowering, the folding and the
 datatypes. Tensors are channels-last: the input is (*numInputVectors, K) for a
@@ -45,7 +49,9 @@ from finn.transformation.fpgadataflow.fifo_sizing.tav import load_tav_npy, save_
 from finn.util.basic import is_versal
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 from finn.util.dotp_lowering import (
+    ConvLowering,
     DeconvLowering,
+    DepthwiseLowering,
     FcLowering,
     Lowering,
     conv_lowering,
@@ -53,6 +59,7 @@ from finn.util.dotp_lowering import (
     execute,
 )
 from finn.util.weight_layout import WeightLayout
+from finn.util.window import Window
 
 #: mem_modes with a weight stream into the dot-product kernel (in1)
 STREAMED_MEM_MODES = ("internal_decoupled", "external", "dynamic")
@@ -171,8 +178,65 @@ class DotProd(HWCustomOp):
         return 1
 
     def get_elem_channels(self) -> int:
-        """Channels per beat of the input stream: SIMD, or PE for depthwise."""
-        return self.get_lowering().elem_channels(self.get_nodeattr("SIMD"), self.get_nodeattr("PE"))
+        """Channels per beat of the input stream: SIMD, or PE for depthwise;
+        all C channels of a pixel for a dense layer served by the window."""
+        lw = self.get_lowering()
+        if self.uses_window() and not lw.lanes:
+            return lw.ishape[-1]
+        return lw.elem_channels(self.get_nodeattr("SIMD"), self.get_nodeattr("PE"))
+
+    # -----------------------------------------------------------------------
+    # Window backend: several kernel positions per beat
+
+    def uses_window(self) -> bool:
+        """Whether the window core (finn-rtllib/window, finn-hlslib window())
+        serves the dot products instead of the read nest of input_gen: for a
+        dense convolution with SIMD beyond the channels C (SIMD = KH*G*C, G
+        kernel columns per beat), for a depthwise one with SIMD > 1 kernel
+        taps per beat (SIMD = KH*G)."""
+        lw = self.get_lowering()
+        simd = int(self.get_nodeattr("SIMD"))
+        if isinstance(lw, DepthwiseLowering):
+            return simd > 1
+        return isinstance(lw, ConvLowering) and simd > lw.c // lw.groups
+
+    def get_window(self) -> Window:
+        """The window core of the layer (see uses_window). A beat carries
+        KH x G kernel positions of E = C (dense) or PE (depthwise) channels;
+        a dense window is replayed for each of the NF row blocks. Raises
+        ValueError for a SIMD the window cannot serve."""
+        lw = self.get_lowering()
+        simd, pe = int(self.get_nodeattr("SIMD")), int(self.get_nodeattr("PE"))
+        if not isinstance(lw, (ConvLowering, DepthwiseLowering)):
+            raise ValueError(f"the window serves convolutions, not {lw.kind}")
+        kh, kw = lw.kernel
+        if isinstance(lw, DepthwiseLowering):
+            if lw.c % pe != 0:
+                raise ValueError(f"PE ({pe}) must divide C ({lw.c})")
+            cf, nf, taps = lw.c // pe, 1, simd
+        else:
+            if lw.groups != 1:
+                raise ValueError(f"SIMD ({simd}) beyond C/G needs a dense convolution (G = 1)")
+            if simd % lw.c != 0 or lw.mh % pe != 0:
+                raise ValueError(
+                    f"SIMD ({simd}) must be a multiple of C ({lw.c}), PE ({pe}) divide MH"
+                )
+            cf, nf, taps = 1, lw.mh // pe, simd // lw.c
+        if taps % kh != 0 or kw % (taps // kh) != 0:
+            raise ValueError(
+                f"SIMD ({simd}) must serve KH ({kh}) x G kernel positions with G dividing KW ({kw})"
+            )
+        return Window(**lw.window_kwargs(cf, nf), lanes=self.get_pixel_lanes(), g=taps // kh)
+
+    def get_window_order(self) -> list[int]:
+        """The window's order of the K elements of a dot product, as indices
+        into the column order of the logical weight matrix."""
+        lw = self.get_lowering()
+        win = self.get_window()
+        # one channel fold covers the dot product: all C channels (dense) or
+        # a single channel's taps (depthwise)
+        c = 1 if lw.lanes else lw.ishape[-1]
+        return Window(**{**win.__dict__, "cf": 1}).weight_order(c)
 
     def get_frames(self) -> int:
         """Frames per inference: the product of numInputVectors."""
@@ -321,7 +385,11 @@ class DotProd(HWCustomOp):
         if self.get_nodeattr("mem_mode") == "dynamic":
             mats = w.reshape((-1,) + self.get_weight_shape()[-2:])
             return np.stack([lw.weights(m) for m in mats])
-        return lw.weights(w)
+        wl = lw.weights(w)
+        if self.uses_window():
+            # the columns in the order the window delivers the activations
+            wl = wl[..., self.get_window_order()]
+        return wl
 
     def get_weight_stream(self, w: np.ndarray) -> np.ndarray:
         """The weight stream into the kernel over an inference, as values
@@ -363,7 +431,10 @@ class DotProd(HWCustomOp):
         lw = self.get_lowering()
         simd, pe = self.get_nodeattr("SIMD"), self.get_nodeattr("PE")
         try:
-            lw.check_folding(simd, pe)
+            if self.uses_window():
+                self.get_window()
+            else:
+                lw.check_folding(simd, pe)
         except ValueError as e:
             errs.append(str(e))
         idt, wdt = self.get_input_datatype(0), self.get_input_datatype(1)
@@ -419,6 +490,9 @@ class DotProd(HWCustomOp):
         if nd == 1:  # (..., W, C) -> (..., 1, W, C)
             x = np.expand_dims(x, -3)
         simd, pe = self.get_nodeattr("SIMD"), self.get_nodeattr("PE")
+        if self.uses_window():
+            # the window reorders the products of a dot product, not its value
+            simd, pe = 1, 1
         xnor = self.is_xnor()
         if xnor:
             x, w = (x > 0).astype(np.float64), (w > 0)
@@ -758,6 +832,9 @@ class DotProd(HWCustomOp):
 
     def get_compute_beats(self) -> int:
         """Activation beats into the dot-product kernel per inference."""
+        if self.uses_window():
+            win = self.get_window()
+            return self.get_frames() * win.windows * win.nf * win.subbeats
         nest = self.get_lowering().read_nest(self.get_nodeattr("SIMD"), self.get_nodeattr("PE"))
         return self.get_frames() * nest.beats // self.get_pixel_lanes()
 
@@ -765,6 +842,8 @@ class DotProd(HWCustomOp):
         """Cycles of an inference: the larger of the dot-product beats and the
         beats of the padded input, plus the input the first dot product waits
         for. Full cycle and FIFO models are those of R6."""
+        if self.uses_window():
+            return self.get_window().stream_cycles(self.get_frames())
         nest = self.get_lowering().read_nest(self.get_nodeattr("SIMD"), self.get_nodeattr("PE"))
         lead = int(nest.addresses()[: nest.marker_period].max())
         frames = self.get_frames()

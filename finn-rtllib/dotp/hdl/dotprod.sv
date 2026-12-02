@@ -8,7 +8,7 @@
  *	The stages of a matrix-vector product or convolution, each present only
  *	if the layer needs it:
  *
- *	  [crop] -> [pad] -> input_gen -> dotp_axi -> [input_gen] -> [crop]
+ *	  [crop] -> [pad] -> input_gen | window -> dotp_axi -> [input_gen] -> [crop]
  *
  *	 - Input crop and pad: frames of IH x IW positions with C channels in
  *	   elements of E channels; the crop removes the negative pads of a
@@ -18,6 +18,10 @@
  *	   joint completion of the levels selected by LAST_MASK. With LANES > 1
  *	   (depthwise), it serves LANES taps LANE_COEF elements apart per beat
  *	   from banks (NB ... CAP, finn.util.taps).
+ *	 - Window (WINDOW): instead of the read nest, the window core serves
+ *	   KH x WIN_G kernel positions of E channels per beat (LANES output
+ *	   pixels for DEPTHWISE), each window WIN_NF times in S = KW/WIN_G
+ *	   beats; every S-th beat completes a dot product.
  *	 - Dot products: dotp_axi, dense or per channel (DEPTHWISE) with LANES
  *	   pixel lanes, TH tiling; weights from s_axis_weights.
  *	 - Output reorder: input_gen over elements of PE results (R_*), taking
@@ -60,11 +64,11 @@ module dotprod #(
 	int unsigned  PAD_W = 0,
 
 	// read nest
-	int unsigned  FM_SIZE,
-	int unsigned  D,
-	int unsigned  DIMS[D],
-	int unsigned  COEFS[D],
-	int unsigned  LAST_MASK,	// levels whose joint completion is tlast, 0: every beat
+	int unsigned  FM_SIZE = 1,
+	int unsigned  D = 1,
+	int unsigned  DIMS[D]  = '{ default: 1 },
+	int unsigned  COEFS[D] = '{ default: 0 },
+	int unsigned  LAST_MASK = 0,	// levels whose joint completion is tlast, 0: every beat
 	int unsigned  LANE_COEF = 0,
 	int unsigned  NB = 1,
 	int unsigned  K = 1,
@@ -75,6 +79,17 @@ module dotprod #(
 	bit  ROW_OR = 0,
 	bit  ADDR_REG = 0,
 	int unsigned  CAP = 0,
+
+	// window instead of the read nest
+	bit  WINDOW = 0,
+	int unsigned  KH = 1,
+	int unsigned  KW = 1,
+	int unsigned  SH = 1,
+	int unsigned  SW = 1,
+	int unsigned  DH = 1,
+	int unsigned  DW = 1,
+	int unsigned  WIN_G = KW,	// kernel columns per beat
+	int unsigned  WIN_NF = 1,	// replays of each window
 
 	// output reorder
 	bit  REORDER = 0,
@@ -135,6 +150,10 @@ module dotprod #(
 	localparam int unsigned  CW = IW - CROP_W - CROP_E;	// cropped input width
 
 	initial begin
+		if(WINDOW && (KW % WIN_G != 0)) begin
+			$error("%m: WIN_G=%0d does not divide KW=%0d.", WIN_G, KW);
+			$finish;
+		end
 		if(LAST_MASK >= 2**D) begin
 			$error("%m: LAST_MASK=%0d selects levels beyond D=%0d.", LAST_MASK, D);
 			$finish;
@@ -191,14 +210,14 @@ module dotprod #(
 		assign	c_rdy = p_rdy;
 	end : genPadPass
 
-	//=== Read Nest =========================================================
-	localparam int unsigned  ACT_WIDTH = LANES * ELEM_WIDTH;
+	//=== Read Nest or Window ===============================================
+	localparam int unsigned  ACT_WIDTH = LANES * (WINDOW? WIN_G*KH : 1) * ELEM_WIDTH;
 	localparam int unsigned  ACT_WIDTH_BA = (ACT_WIDTH + 7)/8 * 8;
 	uwire [ACT_WIDTH-1:0]  a_dat;
 	uwire  a_vld;
 	uwire  a_rdy;
 	uwire  a_lst;
-	if(1) begin : blkReadNest
+	if(!WINDOW) begin : blkReadNest
 		uwire [D-1:0]  done;
 		input_gen #(
 			.DATA_WIDTH(ELEM_WIDTH), .FM_SIZE(FM_SIZE), .D(D), .DIMS(DIMS), .COEFS(COEFS),
@@ -213,6 +232,26 @@ module dotprod #(
 		// levels outside the mask count as complete
 		assign	a_lst = &(done | ~D'(LAST_MASK));
 	end : blkReadNest
+	else begin : blkWindow
+		localparam int unsigned  S = KW / WIN_G;	// beats per dot product
+		window #(
+			.SIMD(E), .ELEM_WIDTH(ACTIVATION_WIDTH),
+			.H(CH + PAD_N + PAD_S), .W(CW + PAD_W + PAD_E), .CF(C/E),
+			.KH(KH), .KW(KW), .SH(SH), .SW(SW), .DH(DH), .DW(DW),
+			.L(LANES), .G(WIN_G), .NF(WIN_NF)
+		) read_window (
+			.clk(ap_clk), .rst,
+			.idat(p_dat), .ivld(p_vld), .irdy(p_rdy),
+			.odat(a_dat), .ovld(a_vld), .ordy(a_rdy)
+		);
+		// beat of the dot product (S-2, ..., -1), the sign marks the last
+		logic signed [$clog2(S-1):0]  J = S-2;
+		assign	a_lst = J[$left(J)];
+		always_ff @(posedge ap_clk) begin
+			if(rst)  J <= S-2;
+			else if(a_vld && a_rdy)  J <= J + (a_lst? S-1 : -1);
+		end
+	end : blkWindow
 
 	//=== Dot Products ======================================================
 	localparam int unsigned  DOTP_WIDTH = (DEPTHWISE? LANES : 1) * OUT_WIDTH;

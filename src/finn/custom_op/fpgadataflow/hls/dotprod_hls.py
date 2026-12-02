@@ -7,7 +7,9 @@ finn-hlslib kernels
 
 configured by the layer's lowering: the input crop and pad stage, the read
 nest, the dot products with embedded or streamed weights, and the output
-reorder and crop of a transposed convolution."""
+reorder and crop of a transposed convolution. With several kernel positions
+per beat (DotProd.uses_window), window<>() serves the dot products instead
+of the read nest, and frame_window<>() marks the last beat of each."""
 
 import numpy as np
 from onnx import GraphProto
@@ -21,6 +23,24 @@ from finn.util.dotp_lowering import Border, Nest
 from finn.util.weight_layout import to_hex
 
 _RESOURCE = {"auto": "ap_resource_dflt", "lut": "ap_resource_lut", "dsp": "ap_resource_dsp"}
+
+#: Frames the beats of window<>() for dotp(): a beat of KH x G kernel
+#: positions has the bit image of the dot-product beat, every S-th beat
+#: completes a dot product.
+_FRAME_WINDOW = """
+template<unsigned  S, typename  TO, typename  TI>
+void frame_window(hls::stream<TI> &src, hls::stream<flit_t<TO>> &dst) {
+#pragma HLS pipeline II=1 style=flp
+	static_assert(TI::width == TO::width, "Window and dot-product beats differ in width.");
+	static unsigned  j = 0;
+#pragma HLS reset variable=j
+	if(!src.empty()) {
+		bool const  last = j == S-1;
+		dst.write(flit_t<TO>(last, TO(ap_uint<TO::width>(src.read()))));
+		j = last? 0 : j+1;
+	}
+}
+"""
 
 
 def _split_border(b: Border) -> tuple[Border, Border]:
@@ -61,13 +81,17 @@ class DotProd_hls(DotProd, HLSBackend):
         # dotp_dw() takes tensor<TI, SIMD, PE> beats; with SIMD = 1 they are
         # the bit image of the PE-channel input elements
         if self.get_lowering().lanes:
-            tin = "tensor<%s, %d, %d>" % (ti, simd, pe)
+            feed = "tensor<%s, %d, %d>" % (ti, simd, pe)
         else:
+            feed = "tensor<%s, %d>" % (ti, simd)
+        tin = feed
+        if self.uses_window() or not self.get_lowering().lanes:
             tin = "tensor<%s, %d>" % (ti, self.get_elem_channels())
         return {
             "TI": ti,
             "TA": to,
             "in": tin,
+            "feed": feed,
             "wgt": "tensor<%s, %d, %d>" % (tw, pe, simd),
             "out": "tensor<%s, %d>" % (to, pe),
         }
@@ -97,6 +121,8 @@ class DotProd_hls(DotProd, HLSBackend):
     def global_includes(self) -> None:
         lw = self.get_lowering()
         includes = ['#include "dotp.hpp"', '#include "input_gen.hpp"']
+        if self.uses_window():
+            includes += ['#include "window.hpp"', _FRAME_WINDOW]
         if lw.pad.any():
             includes += ['#include "pad.hpp"', '#include "crop.hpp"']
         if lw.crop.any():
@@ -168,14 +194,45 @@ class DotProd_hls(DotProd, HLSBackend):
             )
             src = dst
 
-        # read nest
-        feed = stream("flit_t<%s>" % t["in"], "feed")
-        lines.append(
-            "input_gen<%s>(%s, %s);" % (self._nest_args(lw.read_nest(simd, pe)), src, feed)
-        )
+        # read nest, or window and framing
+        feed = stream("flit_t<%s>" % t["feed"], "feed")
+        if self.uses_window():
+            win = self.get_window()
+            beat = "tensor<%s, %d, %d, %d, %d>" % (
+                t["TI"],
+                win.lanes,
+                win.cols,
+                win.kh,
+                self.get_elem_channels(),
+            )
+            dst = stream(beat, "windows")
+            lines.append(
+                "window<%d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d>(%s, %s);"
+                % (
+                    win.h,
+                    win.w,
+                    win.cf,
+                    win.kh,
+                    win.kw,
+                    win.sh,
+                    win.sw,
+                    win.dh,
+                    win.dw,
+                    win.lanes,
+                    win.cols,
+                    win.nf,
+                    src,
+                    dst,
+                )
+            )
+            lines.append("frame_window<%d, %s>(%s, %s);" % (win.subbeats, t["feed"], dst, feed))
+        else:
+            lines.append(
+                "input_gen<%s>(%s, %s);" % (self._nest_args(lw.read_nest(simd, pe)), src, feed)
+            )
 
         # dot products
-        reorder = lw.reorder_nest(pe)
+        reorder = None if self.uses_window() else lw.reorder_nest(pe)
         dst = stream(t["out"], "blk") if reorder is not None or lw.crop.any() else "out0_V"
         fxn = "dotp_dw" if lw.lanes else "dotp"
         res = _RESOURCE[self.get_nodeattr("resType")]
@@ -234,8 +291,11 @@ class DotProd_hls(DotProd, HLSBackend):
 
     def get_ap_int_max_w(self) -> int:
         layout = self.get_weight_layout()
+        lw = self.get_lowering()
+        feed = self.get_nodeattr("SIMD") * self.get_input_datatype(0).bitwidth()
         ret = max(
             self.get_instream_width(0),
+            feed * (self.get_nodeattr("PE") if lw.lanes else 1),
             self.get_outstream_width(),
             layout.tile_bits,
             self.get_nodeattr("PE") * self.get_output_datatype().bitwidth(),
