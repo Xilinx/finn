@@ -22,18 +22,18 @@ finn.custom\_op.fpgadataflow.concat_hls
    :show-inheritance:
 
 
-finn.custom\_op.fpgadataflow.duplicatestreams\_hls
--------------------------------------------------------
+finn.custom\_op.fpgadataflow.hls.dotprod\_hls
+---------------------------------------------
 
-.. automodule:: finn.custom_op.fpgadataflow.hls.duplicatestreams_hls
+.. automodule:: finn.custom_op.fpgadataflow.hls.dotprod_hls
    :members:
    :undoc-members:
    :show-inheritance:
 
-finn.custom\_op.fpgadataflow.fmpadding\_pixel\_hls
----------------------------------------------------
+finn.custom\_op.fpgadataflow.duplicatestreams\_hls
+-------------------------------------------------------
 
-.. automodule:: finn.custom_op.fpgadataflow.hls.fmpadding_pixel_hls
+.. automodule:: finn.custom_op.fpgadataflow.hls.duplicatestreams_hls
    :members:
    :undoc-members:
    :show-inheritance:
@@ -70,15 +70,6 @@ finn.custom\_op.fpgadataflow.lookup\_hls
    :undoc-members:
    :show-inheritance:
 
-finn.custom\_op.fpgadataflow.matrixvectoractivation_hls
---------------------------------------------------------
-
-.. automodule:: finn.custom_op.fpgadataflow.hls.matrixvectoractivation_hls
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
-
 finn.custom\_op.fpgadataflow.pool\_hls
 -----------------------------------------------
 
@@ -99,14 +90,6 @@ finn.custom\_op.fpgadataflow.upsampler\_hls
 ---------------------------------------------
 
 .. automodule:: finn.custom_op.fpgadataflow.hls.upsampler_hls
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
-finn.custom\_op.fpgadataflow.vectorvectoractivation\_hls
----------------------------------------------------------
-
-.. automodule:: finn.custom_op.fpgadataflow.hls.vectorvectoractivation_hls
    :members:
    :undoc-members:
    :show-inheritance:

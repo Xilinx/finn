@@ -4,9 +4,16 @@
 Double Pumping
 *************************************
 
-MVAUs can run parts of their datapath at twice the clock frequency of the rest
-of the design: ``pumpedCompute=1`` doubles the DSP compute (half the DSPs for the
-same throughput), ``pumpedMemory=1`` the weight memory (half the memory width).
+Dot-product layers (DotProd, see :ref:`dotprod`) can run parts of their
+datapath at twice the clock frequency of the rest of the design:
+
+* ``pumpedCompute=1`` (``DotProd_rtl`` only) runs the dot products of
+  ``dotp_axi`` on the doubled clock, half of the SIMD elements per cycle (half
+  the DSPs for the same throughput). It needs SIMD > 1 and no tiling (TH = 1).
+* ``pumpedMemory=1`` (both backends) runs the weight memory of
+  ``mem_mode = internal_decoupled`` on the doubled clock, storing each weight
+  beat as two lines of half the width.
+
 Such a node has a second clock input ``ap_clk2x``. This clock must run at twice
 the frequency of ``ap_clk`` and be **phase-aligned** with it: rising edges of
 ``ap_clk`` coincide with rising edges of ``ap_clk2x``, so that the crossings

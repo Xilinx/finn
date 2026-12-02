@@ -9,7 +9,7 @@ This section provides detailed documentation for specific FINN hardware componen
 .. toctree::
    :maxdepth: 2
 
-   rtl-swg
+   dotprod
    mlo
    pwpolyf
    streaming-fifo

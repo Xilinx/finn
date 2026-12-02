@@ -22,8 +22,8 @@ The layer is a composition of the libraries underneath it:
   divisor of KH*KW*C (dense) or KH*KW (depthwise) is a legal SIMD.
 
 The node attributes are those that rebuild the lowering, the folding and the
-datatypes. Tensors are channels-last: the input is (*numInputVectors, K) for a
-matrix-vector product and (*numInputVectors, [H,] W, C) for a convolution,
+datatypes. Tensors are channels-last: the input is ``(*numInputVectors, K)`` for a
+matrix-vector product and ``(*numInputVectors, [H,] W, C)`` for a convolution,
 the weights keep the layout of the ONNX operator they come from (MatMul
 (K, MH), Conv (MH, C/G, [KH,] KW), ConvTranspose (C, MH, [KH,] KW)).
 
