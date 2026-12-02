@@ -321,10 +321,16 @@ class DotProdModel(TreeModel):
             t_out, need_out = t_out[mask], need_out[mask]
         return Schedule(t_in, t_out, need_out, t_in.size // inferences, t_out.size // inferences)
 
-    def cycles(self, op: Any) -> int:
+    def latency(self, op: Any) -> int:
         """Cycles of one inference, from its first input to its last output."""
         sch = self.simulate(op, 1)
         return int(sch.t_out[-1]) + 1
+
+    def period(self, op: Any) -> int:
+        """Cycles per inference in steady state: between the last outputs of
+        the second and the third inference (the window of schedule())."""
+        sch = self.simulate(op)
+        return int(sch.t_out[3 * sch.n_out - 1] - sch.t_out[2 * sch.n_out - 1])
 
     def nest_frames(self, op: Any) -> int:
         """Frames of the read nest per inference."""

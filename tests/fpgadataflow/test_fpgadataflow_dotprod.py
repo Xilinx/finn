@@ -6,8 +6,8 @@ original layer.
 Each case builds one ONNX layer (MatMul, Conv, ConvTranspose), runs it as the
 reference, converts it with InferDotProd and checks the Python execution, then
 folds and specializes it and checks cppsim (HLS) or rtlsim (HLS, RTL) against
-the reference. rtlsim cases also hold cycles_rtlsim against the basic cycle
-formula of get_exp_cycles(). The mutation tests show that a wrong weight
+the reference. rtlsim cases also hold cycles_rtlsim (a single inference)
+against get_exp_latency(). The mutation tests show that a wrong weight
 order or read nest fails these checks.
 """
 
@@ -226,9 +226,9 @@ def _check(model: ModelWrapper, inp: dict[str, np.ndarray], y: np.ndarray, exec_
     if exec_mode == "rtlsim":
         node = [n for n in model.graph.node if n.op_type.startswith("DotProd")][0]
         inst = getCustomOp(node)
-        cycles, exp = inst.get_nodeattr("cycles_rtlsim"), inst.get_exp_cycles()
+        cycles, exp = inst.get_nodeattr("cycles_rtlsim"), inst.get_exp_latency()
         print("CYCLES %s %s %d %d" % (node.name, node.op_type, cycles, exp))
-        # the cycle model of the composite (the tree model over one inference)
+        # the latency model of the composite (the tree model over one inference)
         assert abs(cycles - exp) <= 0.02 * exp + 8, f"cycles {cycles}, expected {exp}"
 
 

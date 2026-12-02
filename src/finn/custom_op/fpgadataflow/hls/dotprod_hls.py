@@ -334,7 +334,7 @@ class DotProd_hls(DotProd, HLSBackend):
     def timeout_value(self) -> None:
         """Calls without output before cppsim stops: the input the first dot
         product waits for may take more than the default 1000."""
-        self.code_gen_dict["$TIMEOUT_VALUE$"] = [str(self.get_exp_cycles() + 1000)]
+        self.code_gen_dict["$TIMEOUT_VALUE$"] = [str(self.get_exp_latency() + 1000)]
 
     # -----------------------------------------------------------------------
     # Resources

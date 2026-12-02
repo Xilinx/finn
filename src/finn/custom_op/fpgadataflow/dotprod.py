@@ -1058,21 +1058,44 @@ class DotProd(HWCustomOp):
         return self.get_frames() * nest.beats // self.get_pixel_lanes()
 
     def get_exp_cycles(self) -> int:
-        """Cycles of an inference, from its first input to its last output:
-        the composite's cycle model, the tree model of the backend
-        (fifo_sizing.tree_models.dotprod) run over one inference. The base
-        layer, without one, takes the larger of the dot-product beats and the
-        beats of the padded input, plus the input the first dot product
-        waits for."""
+        """Cycles per inference in steady state (the initiation interval, as
+        for every HW layer): the composite's cycle model, the tree model of
+        the backend (fifo_sizing.tree_models.dotprod) between the last outputs
+        of two consecutive inferences, and at least the weights the layer
+        streams per inference (the fetch over AXI-MM, the dynamic loader's
+        input). The base layer, without a tree model, takes the larger of the
+        dot-product beats and the beats of the padded input."""
         model = model_for(self)
-        if hasattr(model, "cycles") and not self.get_config_errors():
-            return max(int(model.cycles(self)), self.get_exp_weight_fetch_cycles())
+        if hasattr(model, "period") and not self.get_config_errors():
+            cycles = int(model.period(self))
+        elif self.uses_window():
+            cycles = self.get_window().cycles() * self.get_frames()
+        else:
+            nest = self.get_lowering().read_nest(self.get_nodeattr("SIMD"), self.get_nodeattr("PE"))
+            cycles = int(max(self.get_compute_beats(), self.get_frames() * nest.fm_size))
+        return max(cycles, self.get_exp_weight_fetch_cycles(), self._dynamic_weight_words())
+
+    def get_exp_latency(self) -> int:
+        """Cycles of a single inference, from its first input to its last
+        output: the tree model over one inference (the steady-state cycles
+        plus the input the first dot product waits for and the pipeline
+        fill), at least the weight fetch of mem_mode external_mem. The base
+        layer, without a tree model, adds the input the first dot product
+        waits for to the cycles per inference."""
+        model = model_for(self)
+        if hasattr(model, "latency") and not self.get_config_errors():
+            return max(int(model.latency(self)), self.get_exp_weight_fetch_cycles())
         if self.uses_window():
             return self.get_window().stream_cycles(self.get_frames())
         nest = self.get_lowering().read_nest(self.get_nodeattr("SIMD"), self.get_nodeattr("PE"))
-        lead = int(nest.addresses()[: nest.marker_period].max())
-        frames = self.get_frames()
-        return int(max(self.get_compute_beats(), frames * nest.fm_size) + lead)
+        return self.get_exp_cycles() + int(nest.addresses()[: nest.marker_period].max())
+
+    def _dynamic_weight_words(self) -> int:
+        """Words of the dynamic loader's input per inference (0 for weights
+        held or streamed otherwise)."""
+        if self.get_nodeattr("mem_mode") != "dynamic":
+            return 0
+        return int(np.prod(self.get_folded_input_shape(1)[:-1]))
 
     def get_op_and_param_counts(self) -> dict[str, int]:
         idt, wdt = self.get_input_datatype(0), self.get_input_datatype(1)

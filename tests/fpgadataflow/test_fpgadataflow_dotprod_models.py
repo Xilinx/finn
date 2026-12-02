@@ -15,7 +15,7 @@ from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.general import GiveUniqueNodeNames
 from qonnx.transformation.infer_datatypes import InferDataTypes
 from test_fpgadataflow_dotprod import PART, PART_DSP58, conv, deconv, fc
-from test_fpgadataflow_dotprod_stitched import fold, isolate, prepare
+from test_fpgadataflow_dotprod_stitched import fold, isolate, prepare, stitch
 from typing import Any
 
 from finn.transformation.fpgadataflow.create_stitched_ip import CreateStitchedIP
@@ -26,6 +26,7 @@ from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import (
 from finn.transformation.fpgadataflow.hlssynth_ip import HLSSynthIP
 from finn.transformation.fpgadataflow.infer_dotprod import InferDotProd
 from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
+from finn.transformation.fpgadataflow.set_fifo_depths import xsi_fifosim
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.util.test import tree_model_test_up_to_rotation
 from finn.util.vivado import parse_ooc_synth_results
@@ -218,3 +219,36 @@ def test_dotprod_accumulator_follows_input_type() -> None:
     lo = np.minimum(-128 * w, 127 * w).sum(axis=0)
     assert all(wide.allowed(v) for v in np.concatenate([hi, lo]))
     assert not all(narrow.allowed(v) for v in np.concatenate([hi, lo]))
+
+
+# (layer, backend, part): dense HLS, TH > 1, the window, pixel lanes, deconv
+STEADY_CASES = [
+    ("fc", "hls", PART),
+    ("conv", "hls", PART),
+    ("fc_th", "rtl", PART_DSP58),
+    ("conv_th", "rtl", PART),
+    ("conv_window", "rtl", PART),
+    ("depthwise_lanes", "rtl", PART),
+    ("deconv", "hls", PART),
+]
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.vivado
+@pytest.mark.slow
+@pytest.mark.parametrize("case", STEADY_CASES, ids=["-".join(c[:2]) for c in STEADY_CASES])
+def test_dotprod_steady_state_cycles(case: tuple[str, str, str]) -> None:
+    """get_exp_cycles() is the steady-state cycles per inference (what
+    AnnotateCycles, dataflow_performance and SetFolding take it for): the
+    interval between inferences in a multi-inference stitched-IP rtlsim.
+    get_exp_latency() is the single inference, first input to last output."""
+    name, impl, part = case
+    model = fold(prepare(name), name, impl, "internal_decoupled", part)
+    model = stitch(model, part)
+    inst = getCustomOp(model.get_nodes_by_op_type("DotProd_" + impl)[0])
+    exp, latency = inst.get_exp_cycles(), inst.get_exp_latency()
+    ret = xsi_fifosim(model, n_inferences=6, max_iters=10 * latency + 1000, behav=False)
+    interval = int(ret["interval_cycles"])
+    print("STEADY %s-%s interval %d expected %d latency %d" % (name, impl, interval, exp, latency))
+    assert latency >= exp
+    assert abs(interval - exp) <= 0.02 * exp + 2, f"interval {interval}, expected {exp}"
