@@ -553,7 +553,7 @@ class MakePYNQDriver(Transformation):
                 fl_body = fl_inst.get_nodeattr("body")
                 for idx, lb_inp in enumerate(fl_body.graph.input):
                     consumer = fl_body.find_consumer(lb_inp.name)
-                    if consumer is None or not consumer.op_type.startswith(("MVAU", "DotProd")):
+                    if consumer is None or not consumer.op_type.startswith("DotProd"):
                         continue
                     dat_src = "%s/memblock_%s_id_%d.dat" % (fl_code_gen_dir, consumer.op_type, idx)
                     if not os.path.isfile(dat_src):
@@ -629,13 +629,13 @@ class MakePYNQDriver(Transformation):
             dataflow_model = ModelWrapper(dataflow_model_filename)
             rt_layer_ind = 0
             for node in dataflow_model.graph.node:
-                if node.op_type.startswith(("MVAU", "DotProd", "Thresholding")):
+                if node.op_type.startswith(("DotProd", "Thresholding")):
                     node_inst = getCustomOp(node)
                     is_rt_weights = node_inst.get_nodeattr("runtime_writeable_weights")
                     # external weights were rewired to a weight IODMA by InsertIODMA and
                     # are delivered from runtime_weights/<idma>.npy (see above)
                     is_ext_weights = (
-                        node.op_type.startswith(("MVAU", "DotProd"))
+                        node.op_type.startswith("DotProd")
                         and node_inst.get_nodeattr("mem_mode") == "external"
                     )
                     if is_rt_weights == 1 and not is_ext_weights:

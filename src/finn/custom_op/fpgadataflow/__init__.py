@@ -68,7 +68,6 @@ from finn.custom_op.fpgadataflow.hwwhere import HWWhere
 from finn.custom_op.fpgadataflow.inner_shuffle import InnerShuffle
 from finn.custom_op.fpgadataflow.layernorm import LayerNorm
 from finn.custom_op.fpgadataflow.lookup import Lookup
-from finn.custom_op.fpgadataflow.matrixvectoractivation import MVAU
 from finn.custom_op.fpgadataflow.outer_shuffle import OuterShuffle
 from finn.custom_op.fpgadataflow.pad1d import Pad1D
 from finn.custom_op.fpgadataflow.pool import Pool
@@ -87,16 +86,13 @@ from finn.custom_op.fpgadataflow.streamingfifo import StreamingFIFO
 from finn.custom_op.fpgadataflow.streamingreshape import StreamingReshape
 from finn.custom_op.fpgadataflow.thresholding import Thresholding
 from finn.custom_op.fpgadataflow.upsampler import UpsampleNearestNeighbour
-from finn.custom_op.fpgadataflow.vectorvectoractivation import VVAU
 
 # make sure new HLSCustomOp subclasses are imported here so that they get
 # registered and plug in correctly into the infrastructure
-custom_op["MVAU"] = MVAU
 custom_op["DotProd"] = DotProd
 custom_op["StreamingFIFO"] = StreamingFIFO
 custom_op["StreamingReshape"] = StreamingReshape
 custom_op["Thresholding"] = Thresholding
-custom_op["VVAU"] = VVAU
 custom_op["StreamingDataflowPartition"] = StreamingDataflowPartition
 
 custom_op["ConvolutionInputGenerator"] = ConvolutionInputGenerator

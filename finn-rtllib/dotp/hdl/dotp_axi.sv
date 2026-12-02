@@ -451,8 +451,9 @@ module dotp_axi import dotp_pkg::*; #(
 		// The lock is released as soon as the queue is empty, even while OReg is
 		// still blocked. The inputs accepted from then on until the lock is set
 		// again by the first queued result are CORE_PIPELINE_DEPTH + 2, all of
-		// them results for single-beat accumulations. (mvu_vvu_axi sizes the
-		// queue one entry short and overflows under sustained backpressure.)
+		// them results for single-beat accumulations. (The former MVU AXI
+		// wrapper sized the queue one entry short and overflowed under
+		// sustained backpressure.)
 		// This could be divided by a guaranteed minimum output interval, e.g. MW/SIMD.
 		localparam int unsigned  MAX_IN_FLIGHT = CORE_PIPELINE_DEPTH + 1;
 

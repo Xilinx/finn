@@ -27,7 +27,7 @@ class AssignMemoryOffset(Transformation):
             else:
                 inst = getCustomOp(node)
                 mlo_max_iter = inst.get_nodeattr("mlo_max_iter")
-                if not mlo_max_iter or node.op_type not in ("MVAU_rtl", "DotProd_rtl"):
+                if not mlo_max_iter or node.op_type not in ("DotProd_rtl",):
                     continue
                 inst.set_nodeattr("address_offset", self._offset)
                 self._offset += mlo_max_iter * inst.get_weight_mem_bytes()[1]

@@ -89,11 +89,11 @@ def is_rtl_node(node: NodeProto | None) -> bool:
 def find_clk2x_nodes(model: ModelWrapper) -> list[str]:
     """Names of the hardware nodes that need the double-speed clock ap_clk2x.
 
-    A node needs it if its IP interface lists a "clk2x" entry (e.g. an MVAU with
+    A node needs it if its IP interface lists a "clk2x" entry (e.g. a DotProd with
     pumpedCompute or pumpedMemory). Composite nodes are searched rather than
     asked: subgraph attributes (FINNLoop bodies, also before they are stitched)
     and StreamingDataflowPartition models. Nested nodes are reported with their
-    enclosing node names as path prefix ("FINNLoop_0/MVAU_rtl_0").
+    enclosing node names as path prefix ("FINNLoop_0/DotProd_rtl_0").
     """
     names = []
     for node in model.graph.node:

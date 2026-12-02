@@ -9,8 +9,8 @@ node's token access vectors without IP generation or rtlsim. It also carries
 the sizing hints the chained-TAV pass needs about the operator beyond its TAV.
 
 Models are registered under a custom-op class name and looked up along the
-op's class hierarchy, so a model registered for ``MVAU`` applies to
-``MVAU_hls`` and ``MVAU_rtl`` unless one of them has its own. The convention:
+op's class hierarchy, so a model registered for ``DotProd`` applies to
+``DotProd_hls`` and ``DotProd_rtl`` unless one of them has its own. The convention:
 a schedule is registered for the backend class it describes; a model registered
 for a base class either holds for every backend of the op or carries only
 sizing hints. A backend without a schedule of its own falls back to rtlsim
@@ -24,7 +24,8 @@ import numpy as np
 #: node's latency is in no TAV; it only matters where paths of different
 #: latency meet (joins, reconvergent shortcuts), where under-estimating it
 #: starves the join. Conservative: rtlsim measures 1 to 69 cycles (DWC 1,
-#: ElementwiseMul 11, Split 16, Thresholding_rtl 18, MVAU_rtl 22 to 69).
+#: ElementwiseMul 11, Split 16, Thresholding_rtl 18, matrix-vector units
+#: 22 to 69).
 TAV_PIPELINE_LATENCY = 32
 
 _REGISTRY: dict[str, "TreeModel"] = {}

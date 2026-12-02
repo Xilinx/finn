@@ -571,17 +571,19 @@ def tree_model_test_up_to_rotation(
     return ok
 
 
-def make_mvau_node(name, inputs, output, impl, mw, mh, idt, wdt, odt, **attrs):
-    """MVAU_hls/MVAU_rtl node (`impl`) on a 1x3x3 input with the given shapes and types."""
+def make_dotprod_node(name, inputs, output, impl, mw, mh, idt, wdt, odt, **attrs):
+    """DotProd_hls/DotProd_rtl node (`impl`) of an (mw x mh) matrix on a 1x3x3
+    input of mw channels, with the given types."""
     return helper.make_node(
-        "MVAU_" + impl,
+        "DotProd_" + impl,
         inputs,
         [output],
         name=name,
         domain="finn.custom_op.fpgadataflow." + impl,
         backend="fpgadataflow",
-        MW=mw,
-        MH=mh,
+        Kind="fc",
+        IFMChannels=mw,
+        OFMChannels=mh,
         inputDataType=idt.name,
         weightDataType=wdt.name,
         outputDataType=odt.name,
@@ -590,11 +592,30 @@ def make_mvau_node(name, inputs, output, impl, mw, mh, idt, wdt, odt, **attrs):
     )
 
 
+def _make_thresholding_node(name, inp, outp, channels, pe, idt, odt):
+    return helper.make_node(
+        "Thresholding_rtl",
+        [inp, name],
+        [outp],
+        name=name,
+        domain="finn.custom_op.fpgadataflow.rtl",
+        backend="fpgadataflow",
+        NumChannels=channels,
+        PE=pe,
+        inputDataType=idt.name,
+        weightDataType="INT33",
+        outputDataType=odt.name,
+        ActVal=int(odt.min()),
+        numSteps=odt.get_num_possible_values() - 1,
+        numInputVectors=[1, 3, 3],
+    )
+
+
 def make_pumped_chain_model(mw=16, mh=16, pe=4, simd=4):
-    """MVAU chain with all pumping variants next to non-pumped nodes:
-    MVAU_rtl (pumpedCompute) -> Thresholding_rtl (not pumped) -> MVAU_hls
-    (pumpedMemory, fused activation) -> MVAU_rtl (pumpedCompute and pumpedMemory).
-    All weights are internal_decoupled (on-chip memstream)."""
+    """DotProd chain with all pumping variants next to non-pumped nodes:
+    DotProd_rtl (pumpedCompute) -> Thresholding_rtl -> DotProd_hls
+    (pumpedMemory) -> Thresholding_rtl -> DotProd_rtl (pumpedCompute and
+    pumpedMemory). All weights are internal_decoupled (on-chip memstream)."""
     idt = wdt = adt = DataType["INT4"]
     acc = DataType["INT32"]
     n_steps = adt.get_num_possible_values() - 1
@@ -602,53 +623,16 @@ def make_pumped_chain_model(mw=16, mh=16, pe=4, simd=4):
     shape_out = [1, 3, 3, mh]
     common = {"PE": pe, "SIMD": simd, "mem_mode": "internal_decoupled"}
     nodes = [
-        make_mvau_node(
-            "mvau0",
-            ["inp", "w0"],
-            "mm0",
-            "rtl",
-            mw,
-            mh,
-            idt,
-            wdt,
-            acc,
-            noActivation=1,
-            pumpedCompute=1,
-            **common,
+        make_dotprod_node(
+            "dotp0", ["inp", "w0"], "mm0", "rtl", mw, mh, idt, wdt, acc, pumpedCompute=1, **common
         ),
-        helper.make_node(
-            "Thresholding_rtl",
-            ["mm0", "thr0"],
-            ["act0"],
-            name="thr0",
-            domain="finn.custom_op.fpgadataflow.rtl",
-            backend="fpgadataflow",
-            NumChannels=mh,
-            PE=pe,
-            inputDataType=acc.name,
-            weightDataType="INT33",
-            outputDataType=adt.name,
-            ActVal=int(adt.min()),
-            numSteps=n_steps,
-            numInputVectors=[1, 3, 3],
+        _make_thresholding_node("thr0", "mm0", "act0", mh, pe, acc, adt),
+        make_dotprod_node(
+            "dotp1", ["act0", "w1"], "mm1", "hls", mh, mh, adt, wdt, acc, pumpedMemory=1, **common
         ),
-        make_mvau_node(
-            "mvau1",
-            ["act0", "w1", "thr1"],
-            "act1",
-            "hls",
-            mh,
-            mh,
-            adt,
-            wdt,
-            adt,
-            noActivation=0,
-            ActVal=int(adt.min()),
-            pumpedMemory=1,
-            **common,
-        ),
-        make_mvau_node(
-            "mvau2",
+        _make_thresholding_node("thr1", "mm1", "act1", mh, pe, acc, adt),
+        make_dotprod_node(
+            "dotp2",
             ["act1", "w2"],
             "outp",
             "rtl",
@@ -657,7 +641,6 @@ def make_pumped_chain_model(mw=16, mh=16, pe=4, simd=4):
             adt,
             wdt,
             acc,
-            noActivation=1,
             pumpedCompute=1,
             pumpedMemory=1,
             **common,
@@ -670,7 +653,7 @@ def make_pumped_chain_model(mw=16, mh=16, pe=4, simd=4):
         outputs=[helper.make_tensor_value_info("outp", TensorProto.FLOAT, shape_out)],
         value_info=[
             helper.make_tensor_value_info(t, TensorProto.FLOAT, shape_out)
-            for t in ["mm0", "act0", "act1"]
+            for t in ["mm0", "act0", "mm1", "act1"]
         ],
     )
     model = ModelWrapper(qonnx_make_model(graph, producer_name="pumped-chain"))
@@ -679,10 +662,9 @@ def make_pumped_chain_model(mw=16, mh=16, pe=4, simd=4):
     model.set_initializer("w2", gen_finn_dt_tensor(wdt, (mh, mh)))
     # thresholds within the accumulator range, so that the activations vary
     acc_max = mw * 64
-    thr0 = np.sort(np.random.randint(-acc_max // 4, acc_max // 4, (1, n_steps)), axis=1)
-    thr1 = np.sort(np.random.randint(-acc_max // 4, acc_max // 4, (mh, n_steps)), axis=1)
-    model.set_initializer("thr0", thr0.astype(np.float32))
-    model.set_initializer("thr1", thr1.astype(np.float32))
+    for thr in ["thr0", "thr1"]:
+        t = np.sort(np.random.randint(-acc_max // 4, acc_max // 4, (mh, n_steps)), axis=1)
+        model.set_initializer(thr, t.astype(np.float32))
     for t, dt in [
         ("inp", idt),
         ("w0", wdt),
@@ -691,6 +673,7 @@ def make_pumped_chain_model(mw=16, mh=16, pe=4, simd=4):
         ("mm0", acc),
         ("thr0", acc),
         ("act0", adt),
+        ("mm1", acc),
         ("thr1", acc),
         ("act1", adt),
         ("outp", acc),

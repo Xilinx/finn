@@ -166,7 +166,7 @@ LAYERS: dict[str, tuple[Any, tuple[int, int, int, int]]] = {
         lambda: conv([2, 4, 7, 9], 4, [3, 5], "INT4", "INT3", group=4, pads=[1, 2, 1, 2]),
         (5, 2, 1, 1),  # G = 5, R = 3
     ),
-    # C = 64, 3 x 3: the MVAU's SIMD values between C and K*K*C
+    # C = 64, 3 x 3: the legacy SIMD values between C and K*K*C
     **{
         f"conv64_s{simd}": (
             lambda: conv([1, 64, 4, 4], 4, 3, "INT2", "INT2"),

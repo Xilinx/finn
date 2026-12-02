@@ -342,19 +342,11 @@ class InsertIODMA(Transformation):
                     self._insert_iodma_dwc(model, model.graph.node[-1])
                     modified = True
         if self.insert_extmemw:
-            # parse matrixvectoractivation layers looking for external weights with no
+            # parse dot-product layers looking for external weights with no
             # attached IODMA
             fc_extw_nodes = list(
                 filter(
-                    lambda x: x.op_type
-                    in [
-                        "MVAU_hls",
-                        "MVAU_rtl",
-                        "VVAU_hls",
-                        "VVAU_rtl",
-                        "DotProd_hls",
-                        "DotProd_rtl",
-                    ]
+                    lambda x: x.op_type in ["DotProd_hls", "DotProd_rtl"]
                     and getCustomOp(x).get_nodeattr("mem_mode") == "external"
                     and model.find_producer(x.input[1]) is None,
                     all_nodes,

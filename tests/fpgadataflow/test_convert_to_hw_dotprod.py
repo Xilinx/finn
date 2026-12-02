@@ -276,8 +276,8 @@ def test_set_folding_dotprod(group: int) -> None:
     channels of a group, PE within its outputs; beyond them several kernel
     positions per beat (dense with G = 1, depthwise) and pixel lanes. A
     dense layer takes the SIMD between the channels and the window beat
-    that the target needs (as the MVAU did), the channel folds as window
-    columns."""
+    that the target needs (as the legacy layers did), the channel folds as
+    window columns."""
     model = _layer("Conv", group=group).transform(InferDotProd())
     # the RTL backend, for its pixel lanes
     getCustomOp(_dotprods(model)[0]).set_nodeattr("preferred_impl_style", "rtl")

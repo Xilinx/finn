@@ -310,10 +310,6 @@ class InsertAndSetFIFODepths(Transformation):
         # but don't have the param input exposed as a graph input
         # we'll temporarily change them to use decoupled mode for FIFO sizing
         extw_optypes = [
-            "MVAU_hls",
-            "MVAU_rtl",
-            "VVAU_hls",
-            "VVAU_rtl",
             "DotProd_hls",
             "DotProd_rtl",
         ]
@@ -322,8 +318,6 @@ class InsertAndSetFIFODepths(Transformation):
         # these optypes may potentially be param nodes in an mlo
         # we'll temporarily change them to use external mode for FIFO sizing
         mlo_optypes = [
-            "MVAU_hls",
-            "MVAU_rtl",
             "DotProd_rtl",
             "Thresholding_rtl",
             "ElementwiseAdd_hls",
@@ -384,7 +378,7 @@ class InsertAndSetFIFODepths(Transformation):
                         "saved_initializer": None,
                     }
                     node.set_nodeattr("mlo_max_iter", 0)
-                    if node.onnx_node.op_type.startswith(("MVAU", "DotProd")):
+                    if node.onnx_node.op_type.startswith("DotProd"):
                         node.set_nodeattr("mem_mode", "external")
                         # If the weight tensor has an initializer and is not
                         # already a graph input, we must promote it so that
@@ -539,9 +533,7 @@ class InsertAndSetFIFODepths(Transformation):
                         modified_extw_nodes.remove(node.name)
                 # do the same resetting for mlo / external_mem nodes
                 if node.op_type in mlo_optypes:
-                    if node.name in modified_mlo_nodes and node.op_type.startswith(
-                        ("MVAU", "DotProd")
-                    ):
+                    if node.name in modified_mlo_nodes and node.op_type.startswith("DotProd"):
                         node_inst = getCustomOp(node)
                         node_mlo_info = modified_mlo_nodes[node.name]
                         node_inst.set_nodeattr("mlo_max_iter", node_mlo_info["orig_mlo_max_iter"])
@@ -559,7 +551,7 @@ class InsertAndSetFIFODepths(Transformation):
                             ):
                                 # The original weight tensor is the FIFO's input
                                 orig_weight_name = weight_fifo.input[0]
-                                # Reconnect MVAU directly to original weight tensor
+                                # Reconnect the layer directly to its original weight tensor
                                 node.input[1] = orig_weight_name
                                 # Defer removal of the FIFO node until after iteration
                                 weight_fifos_to_remove.append((weight_fifo, weight_fifo_out))
