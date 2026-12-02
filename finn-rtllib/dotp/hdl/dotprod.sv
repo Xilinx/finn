@@ -47,6 +47,7 @@ module dotprod #(
 	int unsigned  ACCU_WIDTH,
 	bit  NARROW_WEIGHTS = 0,
 	bit  SIGNED_ACTIVATIONS = 0,
+	bit  PUMPED_COMPUTE = 0,	// the dot products run on ap_clk2x
 	bit  FORCE_BEHAVIORAL = 0,
 
 	// input frame, crop and pad
@@ -264,7 +265,7 @@ module dotprod #(
 		.PE(PE), .SIMD(SIMD), .LANES(LANES), .SEGMENTLEN(SEGMENTLEN),
 		.ACTIVATION_WIDTH(ACTIVATION_WIDTH), .WEIGHT_WIDTH(WEIGHT_WIDTH), .ACCU_WIDTH(ACCU_WIDTH),
 		.NARROW_WEIGHTS(NARROW_WEIGHTS), .SIGNED_ACTIVATIONS(SIGNED_ACTIVATIONS),
-		.TH(TH), .WSIMD(WSIMD), .FORCE_BEHAVIORAL(FORCE_BEHAVIORAL)
+		.TH(TH), .WSIMD(WSIMD), .PUMPED_COMPUTE(PUMPED_COMPUTE), .FORCE_BEHAVIORAL(FORCE_BEHAVIORAL)
 	) dot_products (
 		.ap_clk, .ap_clk2x, .ap_rst_n,
 		.s_axis_weights_tdata, .s_axis_weights_tvalid, .s_axis_weights_tready,

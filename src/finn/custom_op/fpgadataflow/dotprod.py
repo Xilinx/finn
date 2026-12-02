@@ -126,6 +126,9 @@ class DotProd(HWCustomOp):
             ),
             "ram_style": ("s", False, "auto", {"auto", "block", "distributed", "ultra"}),
             "runtime_writeable_weights": ("i", False, 0, {0, 1}),
+            # the memstream (internal_decoupled) runs on ap_clk2x and stores
+            # a beat as two lines of half the width
+            "pumpedMemory": ("i", False, 0, {0, 1}),
         }
         my_attrs.update(super().get_nodeattr_types())
         # the weights are the second stream input, outside or dynamic
@@ -453,6 +456,8 @@ class DotProd(HWCustomOp):
         if self.get_nodeattr("PadValue") != 0 and idt == bipolar:
             errs.append("bipolar activations take no pad value")
         mem_mode = self.get_nodeattr("mem_mode")
+        if self.get_nodeattr("pumpedMemory") and mem_mode != "internal_decoupled":
+            errs.append("pumpedMemory needs the memstream of mem_mode internal_decoupled")
         if mem_mode == "dynamic" and not isinstance(lw, FcLowering):
             errs.append("mem_mode dynamic applies to matrix-vector products (Kind fc)")
         if not errs:
@@ -534,7 +539,7 @@ class DotProd(HWCustomOp):
 
     def uses_clk2x(self) -> bool:
         """Whether the layer takes ap_clk2x (pumped compute or memory)."""
-        return False
+        return bool(self.get_pumped_memory() or self.get_kernel_clk2x())
 
     def get_verilog_top_module_intf_names(self) -> dict[str, list]:
         """The interfaces of the layer: in0 and out0; in1 for weights from
@@ -592,7 +597,7 @@ class DotProd(HWCustomOp):
 
     def get_pumped_memory(self) -> int:
         """1 if the memstream runs on ap_clk2x, two lines per weight beat."""
-        return 0
+        return int(self.get_nodeattr("pumpedMemory"))
 
     def get_server_wrapper(self) -> str:
         """The module name of the weight server's wrapper. It is named after
@@ -666,6 +671,8 @@ class DotProd(HWCustomOp):
         rel = core[len(name) + 1 :]
         for p in (clk, rst):
             cmd.append(f"connect_bd_net {pin(p)} {pin(rel + '/' + p)}")
+        if clk2x is not None and self.get_kernel_clk2x():
+            cmd.append(f"connect_bd_net {pin(clk2x)} {pin(rel + '/' + clk2x)}")
         cmd.append(f"connect_bd_intf_net {ipin(din)} {ipin(rel + '/' + din)}")
         cmd.append(f"connect_bd_intf_net {ipin(dout)} {ipin(rel + '/' + dout)}")
 

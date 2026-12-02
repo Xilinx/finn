@@ -9,8 +9,9 @@ the stitched IP against the Python execution of the node, which that test
 holds against the ONNX layer. Covered: the memstream hierarchy
 (internal_decoupled), the HLS core alone (internal_embedded), the weight
 stream as a graph input (external) and the dynamic loader with one matrix per
-vector group (dynamic). A chain of two layers needs a width converter and
-FIFOs between them. CreateStitchedIP runs the stream check in every case.
+vector group (dynamic); pumped compute and memory. A chain of two layers
+needs a width converter and FIFOs between them. CreateStitchedIP runs the
+stream check in every case.
 """
 
 import pytest
@@ -254,3 +255,34 @@ def test_fpgadataflow_dotprod_stitched_chain(chain: list[tuple[str, int, int, st
     ops = [n.op_type for n in model.graph.node]
     assert any(op.startswith("StreamingDataWidthConverter") for op in ops), ops
     assert np.array_equal(run(model, inp), y), "stitched IP differs from the ONNX graph"
+
+
+# (layer, backend, part, attributes): pumped compute (dotp_axi on ap_clk2x)
+# and pumped memory (the memstream on ap_clk2x, half-width lines)
+PUMPED = [
+    ("fc", "rtl", PART_DSP58, {"pumpedCompute": 1}),
+    ("conv", "rtl", PART, {"pumpedCompute": 1, "pumpedMemory": 1}),
+    ("depthwise_window", "rtl", PART, {"pumpedCompute": 1}),
+    ("fc", "hls", PART, {"pumpedMemory": 1}),
+]
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.vivado
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "case", PUMPED, ids=["-".join([c[0], c[1]] + sorted(c[3])) for c in PUMPED]
+)
+def test_fpgadataflow_dotprod_stitched_pumped(case: tuple[str, str, str, dict]) -> None:
+    """Pumped layers in a stitched IP with an ap_clk2x input."""
+    name, impl, part, attrs = case
+    model = prepare(name)
+    inp = random_input(model)
+    y = run(model, inp)
+    model = fold(model, name, impl, "internal_decoupled", part)
+    inst = getCustomOp(model.graph.node[0])
+    for k, v in attrs.items():
+        inst.set_nodeattr(k, v)
+    assert inst.get_verilog_top_module_intf_names()["clk2x"] == ["ap_clk2x"]
+    model = stitch(model, part)
+    assert np.array_equal(run(model, inp), y), "stitched IP differs from the Python execution"

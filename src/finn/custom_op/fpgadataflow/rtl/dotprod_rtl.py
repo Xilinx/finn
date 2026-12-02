@@ -129,6 +129,8 @@ class DotProd_rtl(DotProd, RTLBackend):
             "Lanes": ("i", False, 1),
             # DSP generation of the target part, set by SpecializeLayers
             "dsp_block": ("s", False, "", {"", "DSP48E1", "DSP48E2", "DSP58"}),
+            # the dot products run on ap_clk2x, half the SIMD elements per cycle
+            "pumpedCompute": ("i", False, 0, {0, 1}),
         }
         my_attrs.update(DotProd.get_nodeattr_types(self))
         my_attrs.update(RTLBackend.get_nodeattr_types(self))
@@ -146,6 +148,9 @@ class DotProd_rtl(DotProd, RTLBackend):
         th, lanes = self.get_tile_height(), self.get_pixel_lanes()
         if self.get_nodeattr("mem_mode") not in STREAMED_MEM_MODES:
             errs.append("the RTL backend streams its weights (no internal_embedded)")
+        if self.get_nodeattr("pumpedCompute"):
+            if self.get_nodeattr("SIMD") < 2 or th > 1:
+                errs.append("pumpedCompute needs SIMD > 1 and no tiling")
         if th < 1 or lanes < 1:
             errs.append(f"TH ({th}) and Lanes ({lanes}) must be positive")
         if th > 1:
@@ -260,6 +265,7 @@ class DotProd_rtl(DotProd, RTLBackend):
             ACCU_WIDTH=odt.bitwidth(),
             NARROW_WEIGHTS=int(narrow),
             SIGNED_ACTIVATIONS=int(idt.signed()),
+            PUMPED_COMPUTE=int(self.get_nodeattr("pumpedCompute")),
             C=c,
             E=e,
             IH=h,
@@ -341,7 +347,9 @@ class DotProd_rtl(DotProd, RTLBackend):
         ver = DSP_VERSIONS[resolve_dsp_block(self, fpgapart or None, record=False)]
         idt, wdt = self.get_input_datatype(0), self.get_input_datatype(1)
         a, w, sa = idt.bitwidth(), wdt.bitwidth(), idt.signed()
-        dsp_simd = int(self.get_nodeattr("SIMD"))
+        simd = int(self.get_nodeattr("SIMD"))
+        pumped = int(self.get_nodeattr("pumpedCompute"))
+        dsp_simd = (simd + pumped) // (1 + pumped)
         chain = (dsp_simd + 2) // 3
         int8_fit = ver == 3 and w <= 8 and a + (not sa) <= 9
         depthwise = self.get_lowering().lanes
@@ -479,6 +487,9 @@ class DotProd_rtl(DotProd, RTLBackend):
             f"{code_gen_dir}{top}_core.sv",
             f"{code_gen_dir}{top}.v",
         ]
+
+    def get_kernel_clk2x(self) -> bool:
+        return bool(self.get_nodeattr("pumpedCompute"))
 
     def instantiate_ip(self, cmd: list[str], hier: str | None) -> str:
         """The kernel as a module reference, its ap_clk2x on ap_clk unless
