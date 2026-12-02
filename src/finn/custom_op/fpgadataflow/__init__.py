@@ -57,6 +57,7 @@ from finn.custom_op.fpgadataflow.convolutioninputgenerator import (
     ConvolutionInputGenerator,
 )
 from finn.custom_op.fpgadataflow.crop import Crop
+from finn.custom_op.fpgadataflow.dotprod import DotProd
 from finn.custom_op.fpgadataflow.duplicatestreams import DuplicateStreams
 from finn.custom_op.fpgadataflow.fmpadding import FMPadding
 from finn.custom_op.fpgadataflow.fmpadding_pixel import FMPadding_Pixel
@@ -91,6 +92,7 @@ from finn.custom_op.fpgadataflow.vectorvectoractivation import VVAU
 # make sure new HLSCustomOp subclasses are imported here so that they get
 # registered and plug in correctly into the infrastructure
 custom_op["MVAU"] = MVAU
+custom_op["DotProd"] = DotProd
 custom_op["StreamingFIFO"] = StreamingFIFO
 custom_op["StreamingReshape"] = StreamingReshape
 custom_op["Thresholding"] = Thresholding

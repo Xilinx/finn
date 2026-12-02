@@ -1,0 +1,274 @@
+# Copyright (C) Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: BSD-3-Clause
+"""HLS implementation of the DotProd layer: a dataflow composition of the
+finn-hlslib kernels
+
+    [crop<>] -> [pad<>] -> input_gen<> -> dotp<> / dotp_dw<> -> [input_gen<> -> crop<>]
+
+configured by the layer's lowering: the input crop and pad stage, the read
+nest, the dot products with embedded or streamed weights, and the output
+reorder and crop of a transposed convolution."""
+
+import numpy as np
+from onnx import GraphProto
+from typing import Any
+
+from finn.custom_op.fpgadataflow.dotprod import STREAMED_MEM_MODES, DotProd
+from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
+from finn.util.data_packing import hls_datatype_str
+from finn.util.dotp_lowering import Border, Nest
+from finn.util.weight_layout import to_hex
+
+_RESOURCE = {"auto": "ap_resource_dflt", "lut": "ap_resource_lut", "dsp": "ap_resource_dsp"}
+
+
+def _split_border(b: Border) -> tuple[Border, Border]:
+    """(crop, pad): the negative entries of a pad border as a crop, the
+    positive ones as a pad."""
+    crop = Border(*(max(0, -v) for v in b.onnx()))
+    pad = Border(*(max(0, v) for v in b.onnx()))
+    return crop, pad
+
+
+class DotProd_hls(DotProd, HLSBackend):
+    """DotProd composed of finn-hlslib dataflow kernels."""
+
+    def get_nodeattr_types(self) -> dict[str, Any]:
+        my_attrs = {
+            # MAC resource of dotp(): let HLS decide, LUTs or DSPs
+            "resType": ("s", False, "auto", {"auto", "lut", "dsp"}),
+        }
+        my_attrs.update(DotProd.get_nodeattr_types(self))
+        my_attrs.update(HLSBackend.get_nodeattr_types(self))
+        return my_attrs
+
+    def get_config_errors(self) -> list[str]:
+        errs = super().get_config_errors()
+        if self.get_tile_height() > 1 or self.get_pixel_lanes() > 1:
+            errs.append("the HLS backend has neither tiling nor pixel lanes")
+        return errs
+
+    # -----------------------------------------------------------------------
+    # Types and stages
+
+    def _types(self) -> dict[str, str]:
+        """Element and stream types of the generated code."""
+        pe, simd = self.get_nodeattr("PE"), self.get_nodeattr("SIMD")
+        ti = hls_datatype_str(self.get_input_datatype(0))
+        tw = hls_datatype_str(self.get_input_datatype(1))
+        to = hls_datatype_str(self.get_output_datatype())
+        # dotp_dw() takes tensor<TI, SIMD, PE> beats; with SIMD = 1 they are
+        # the bit image of the PE-channel input elements
+        if self.get_lowering().lanes:
+            tin = "tensor<%s, %d, %d>" % (ti, simd, pe)
+        else:
+            tin = "tensor<%s, %d>" % (ti, self.get_elem_channels())
+        return {
+            "TI": ti,
+            "TA": to,
+            "in": tin,
+            "wgt": "tensor<%s, %d, %d>" % (tw, pe, simd),
+            "out": "tensor<%s, %d>" % (to, pe),
+        }
+
+    def _streamed(self) -> bool:
+        return self.get_nodeattr("mem_mode") in STREAMED_MEM_MODES
+
+    def _pad_value(self, tin: str) -> str:
+        """The pad element as a constructor argument, empty for zeros."""
+        value = int(self.get_nodeattr("PadValue"))
+        if value == 0:
+            return ""
+        idt = self.get_input_datatype(0)
+        e, bits = self.get_elem_channels(), idt.bitwidth()
+        word = 0
+        for i in range(e):
+            word |= (value & ((1 << bits) - 1)) << (i * bits)
+        return ', %s(ap_uint<%d>("0x%s", 16))' % (tin, e * bits, to_hex([word], e * bits)[0])
+
+    @staticmethod
+    def _nest_args(nest: Nest) -> str:
+        return ", ".join(str(a) for a in nest.template_args())
+
+    # -----------------------------------------------------------------------
+    # Code generation
+
+    def global_includes(self) -> None:
+        lw = self.get_lowering()
+        includes = ['#include "dotp.hpp"', '#include "input_gen.hpp"']
+        if lw.pad.any():
+            includes += ['#include "pad.hpp"', '#include "crop.hpp"']
+        if lw.crop.any():
+            includes.append('#include "crop.hpp"')
+        if self.get_nodeattr("mem_mode") == "internal_embedded":
+            includes.append('#include "params.h"')
+        self.code_gen_dict["$GLOBALS$"] = list(dict.fromkeys(includes))
+
+    def defines(self, var: str) -> None:
+        errs = self.get_config_errors()
+        if errs:
+            raise ValueError(f"{self.onnx_node.name}: {'; '.join(errs)}")
+        self.code_gen_dict["$DEFINES$"] = [
+            "static constexpr unsigned  PE = %d;" % self.get_nodeattr("PE"),
+            "static constexpr unsigned  SIMD = %d;" % self.get_nodeattr("SIMD"),
+            "static constexpr unsigned  WMEM = %d;" % self.get_weight_layout().tiles,
+        ]
+
+    def strm_decl(self) -> None:
+        t = self._types()
+        decl = [
+            'hls::stream<%s> in0_V ("in0_V");' % t["in"],
+            'hls::stream<%s> out0_V ("out0_V");' % t["out"],
+            'hls::stream<%s> strm0 ("strm0");' % t["out"],
+        ]
+        if self._streamed():
+            decl.append('hls::stream<%s> in1_V ("in1_V");' % t["wgt"])
+        self.code_gen_dict["$STREAMDECLARATIONS$"] = decl
+
+    def docompute(self) -> None:
+        t = self._types()
+        lw = self.get_lowering()
+        pe, simd = self.get_nodeattr("PE"), self.get_nodeattr("SIMD")
+        lines: list[str] = []
+
+        def stream(ttype: str, name: str) -> str:
+            lines.append('static hls::stream<%s>  %s("%s");' % (ttype, name, name))
+            lines.append("#pragma HLS stream depth=2 variable=%s" % name)
+            return name
+
+        # input crop (negative pads) and pad stage, frames of (H, W, CF) beats
+        src = "in0_V"
+        h, w = lw.ishape[:2] if len(lw.ishape) == 3 else (1, 1)
+        cf = lw.ishape[-1] // self.get_elem_channels()
+        crop, pad = _split_border(lw.pad)
+        if crop.any():
+            dst = stream(t["in"], "cropped")
+            lines.append(
+                "crop<%d, %d, %d, %d, %d, %d, %d>(%s, %s);"
+                % (h, w, cf, crop.top, crop.right, crop.bottom, crop.left, src, dst)
+            )
+            h, w, src = h - crop.top - crop.bottom, w - crop.left - crop.right, dst
+        if pad.any():
+            dst = stream(t["in"], "padded")
+            lines.append(
+                "pad<%d, %d, %d, %d, %d, %d, %d, 1, 1, true>(%s, %s%s);"
+                % (
+                    h,
+                    w,
+                    cf,
+                    pad.top,
+                    pad.right,
+                    pad.bottom,
+                    pad.left,
+                    src,
+                    dst,
+                    self._pad_value(t["in"]),
+                )
+            )
+            src = dst
+
+        # read nest
+        feed = stream("flit_t<%s>" % t["in"], "feed")
+        lines.append(
+            "input_gen<%s>(%s, %s);" % (self._nest_args(lw.read_nest(simd, pe)), src, feed)
+        )
+
+        # dot products
+        reorder = lw.reorder_nest(pe)
+        dst = stream(t["out"], "blk") if reorder is not None or lw.crop.any() else "out0_V"
+        fxn = "dotp_dw" if lw.lanes else "dotp"
+        res = _RESOURCE[self.get_nodeattr("resType")]
+        if self._streamed():
+            lines.append("%s<PE, SIMD, %s, %s>(in1_V, %s, %s);" % (fxn, t["TA"], res, feed, dst))
+        else:
+            lines.append(
+                "%s<PE, SIMD, WMEM, %s, %s>(weights, %s, %s);" % (fxn, t["TA"], res, feed, dst)
+            )
+
+        # output reorder and crop
+        src = dst
+        if reorder is not None:
+            dst = stream(t["out"], "rows") if lw.crop.any() else "out0_V"
+            lines.append("input_gen<%s>(%s, %s);" % (self._nest_args(reorder), src, dst))
+            src = dst
+        if lw.crop.any():
+            oh, ow, mh = lw.out_full_shape
+            c = lw.crop
+            lines.append(
+                "crop<%d, %d, %d, %d, %d, %d, %d>(%s, out0_V);"
+                % (oh, ow, mh // pe, c.top, c.right, c.bottom, c.left, src)
+            )
+        self.code_gen_dict["$DOCOMPUTE$"] = lines
+
+    def blackboxfunction(self) -> None:
+        t = self._types()
+        args = ["hls::stream<%s> &in0_V" % t["in"]]
+        if self._streamed():
+            args.append("hls::stream<%s> &in1_V" % t["wgt"])
+        args.append("hls::stream<%s> &out0_V" % t["out"])
+        self.code_gen_dict["$BLACKBOXFUNCTION$"] = [
+            "void %s(%s)" % (self.onnx_node.name, ", ".join(args))
+        ]
+
+    def pragmas(self) -> None:
+        super().pragmas()
+        pragmas = self.code_gen_dict["$PRAGMAS$"]
+        pragmas.append("#pragma HLS aggregate variable=in0_V compact=bit")
+        pragmas.append("#pragma HLS aggregate variable=out0_V compact=bit")
+        if self._streamed():
+            pragmas.append("#pragma HLS INTERFACE axis port=in1_V")
+            pragmas.append("#pragma HLS aggregate variable=in1_V compact=bit")
+
+    def code_generation_ipi(self) -> list[str]:
+        """The HLS core as a block (embedded or outside weight stream). The
+        weight servers of the other mem_modes join with the flow integration."""
+        mem_mode = self.get_nodeattr("mem_mode")
+        if mem_mode not in ("internal_embedded", "external"):
+            raise NotImplementedError(
+                f"{self.onnx_node.name}: block design of mem_mode {mem_mode} not available yet"
+            )
+        return HLSBackend.code_generation_ipi(self)
+
+    def get_ap_int_max_w(self) -> int:
+        layout = self.get_weight_layout()
+        ret = max(
+            self.get_instream_width(0),
+            self.get_outstream_width(),
+            layout.tile_bits,
+            self.get_nodeattr("PE") * self.get_output_datatype().bitwidth(),
+        )
+        assert ret <= 8191, f"{self.onnx_node.name}: AP_INT_MAX_W={ret} exceeds 8191"
+        return ret
+
+    def timeout_value(self) -> None:
+        """Calls without output before cppsim stops: the input the first dot
+        product waits for may take more than the default 1000."""
+        self.code_gen_dict["$TIMEOUT_VALUE$"] = [str(self.get_exp_cycles() + 1000)]
+
+    # -----------------------------------------------------------------------
+    # Simulation
+
+    def fold_input_for_npy(self, inp_val: np.ndarray, ind: int) -> np.ndarray:
+        """The activations folded as usual; the weights as the stream of
+        weight tiles of an inference."""
+        if ind == 1:
+            return self.get_weight_stream(inp_val)
+        return super().fold_input_for_npy(inp_val, ind)
+
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
+        """The kernel in cppsim or rtlsim, else the Python reference."""
+        if self.get_nodeattr("exec_mode") not in ("cppsim", "rtlsim"):
+            DotProd.execute_node(self, context, graph)
+            return
+        node = self.onnx_node
+        saved = {name: context[name] for name in node.input}
+        oshape = context[node.output[0]].shape
+        context[node.input[0]] = self.prepare_kernel_input(saved[node.input[0]])
+        context[node.input[1]] = np.asarray(saved[node.input[1]], dtype=np.float32).reshape(
+            self.get_weight_shape()
+        )
+        try:
+            HLSBackend.execute_node(self, context, graph)
+        finally:
+            context.update(saved)
+        context[node.output[0]] = context[node.output[0]].reshape(oshape)

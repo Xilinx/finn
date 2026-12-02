@@ -30,6 +30,7 @@ from finn.custom_op.fpgadataflow.rtl.convolutioninputgenerator_rtl import (
     ConvolutionInputGenerator_rtl,
 )
 from finn.custom_op.fpgadataflow.rtl.crop_rtl import Crop_rtl
+from finn.custom_op.fpgadataflow.rtl.dotprod_rtl import DotProd_rtl
 from finn.custom_op.fpgadataflow.rtl.elementwise_binary_rtl import (
     ElementwiseAdd_rtl,
     ElementwiseMul_rtl,
@@ -70,6 +71,7 @@ custom_op["StreamingDataWidthConverter_rtl"] = StreamingDataWidthConverter_rtl
 custom_op["StreamingFIFO_rtl"] = StreamingFIFO_rtl
 custom_op["StreamingReshape_rtl"] = StreamingReshape_rtl
 custom_op["MVAU_rtl"] = MVAU_rtl
+custom_op["DotProd_rtl"] = DotProd_rtl
 custom_op["Pad1D_rtl"] = Pad1D_rtl
 custom_op["VVAU_rtl"] = VVAU_rtl
 custom_op["PWPolyF_rtl"] = PWPolyF_rtl

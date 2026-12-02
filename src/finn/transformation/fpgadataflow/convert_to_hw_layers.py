@@ -46,6 +46,7 @@ from qonnx.util.onnx import nchw_to_nhwc
 
 # Module containing specializations of elementwise binary operations
 import finn.custom_op.fpgadataflow.elementwise_binary as elementwise_binary
+from finn.transformation.fpgadataflow.infer_dotprod import InferDotProd  # noqa: F401
 from finn.util.basic import resolve_resize_param_input
 from finn.util.fpgadataflow import is_fpgadataflow_node
 

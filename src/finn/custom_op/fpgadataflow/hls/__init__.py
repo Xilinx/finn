@@ -56,6 +56,7 @@ import finn.custom_op.fpgadataflow.hls.elementwise_binary_hls
 from finn.custom_op.fpgadataflow.hls.checksum_hls import CheckSum_hls
 from finn.custom_op.fpgadataflow.hls.concat_hls import StreamingConcat_hls
 from finn.custom_op.fpgadataflow.hls.crop_hls import Crop_hls
+from finn.custom_op.fpgadataflow.hls.dotprod_hls import DotProd_hls
 from finn.custom_op.fpgadataflow.hls.duplicatestreams_hls import DuplicateStreams_hls
 from finn.custom_op.fpgadataflow.hls.fmpadding_pixel_hls import FMPadding_Pixel_hls
 from finn.custom_op.fpgadataflow.hls.globalaccpool_hls import GlobalAccPool_hls
@@ -90,6 +91,7 @@ custom_op["StreamingSplit_hls"] = StreamingSplit_hls
 custom_op["Thresholding_hls"] = Thresholding_hls
 custom_op["UpsampleNearestNeighbour_hls"] = UpsampleNearestNeighbour_hls
 custom_op["MVAU_hls"] = MVAU_hls
+custom_op["DotProd_hls"] = DotProd_hls
 custom_op["VVAU_hls"] = VVAU_hls
 custom_op["HWSoftmax_hls"] = HWSoftmax_hls
 custom_op["HWTopK_hls"] = HWTopK_hls
