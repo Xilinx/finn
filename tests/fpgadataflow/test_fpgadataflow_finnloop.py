@@ -741,11 +741,13 @@ def _assert_logs_cover_fifos(logs, expected_counts, scope):
 @pytest.mark.parametrize(
     "mvau_cfg",
     [
+        # dim, mvau_pe, mvau_simd, mvau_th, helper_pe
         (16, 2, 2, 1, 2),
         (12, 6, 3, 3, 6),
         (12, 4, 4, 3, 4),  # PE*SIMD=16, TH=3: WSIMD=8, NW=2 < TH
         (12, 2, 2, 9, 2),  # TH > PE*SIMD=4: WSIMD=1, NW=4 < TH
         (16, 2, 2, 1, 2, "pumpedCompute"),
+        (64, 8, 8, 1, 64),
     ],
 )
 # iteration count, number of models chained together
@@ -784,6 +786,15 @@ def test_finnloop_end2end_mlo(
         and not (eltw_param_dtype == "FLOAT32" and non_mlo_nodes)
     ):
         pytest.skip("Tiled MVAU only exercised on selected elementwise configs")
+
+    # Wide-bus config test will be satisfied by one eltwise node, no need to complicate.
+    if helper_pe > 32 and not (
+        elemwise_optype == "ElementwiseMul_hls"
+        and rhs_shape == [1]
+        and eltw_param_dtype == "INT8"
+        and not non_mlo_nodes
+    ):
+        pytest.skip("Wide-bus loop boundary only exercised on the canonical elementwise config")
     vivado_version = get_vivado_version()
     if vivado_version is None or vivado_version < (2024, 2):
         pytest.skip("At least Vivado version 2024.2 needed for MLO.")
