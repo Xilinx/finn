@@ -76,6 +76,18 @@ def test_window_cycles_bounds():
         assert max(busy, win.in_beats) <= win.cycles("shift") <= win.cycles("mux"), win
 
 
+def test_window_split_holds_each_sub_beat():
+    """A consumer splitting each sub-beat into R beats stretches the busy
+    cycles of a window R times; the chain is free once the last sub-beat is
+    loaded, so the gap overlaps its R - 1 further beats."""
+    for win in geometries():
+        split = Window(**{**win.__dict__, "split": 3})
+        busy = win.subbeats * win.nf
+        for gap in range(6):
+            assert split.period(gap, "mux") == max(3 * busy, 3 * busy - 2 + gap), win
+        assert split.weight_order(2) == win.weight_order(2), win
+
+
 def test_window_weight_order_matches_beat_order():
     rng = np.random.default_rng(0)
     simd = 2
@@ -123,6 +135,7 @@ def test_window_storage():
         dict(h=2, w=8, cf=1, kh=3, kw=3),  # kernel taller than the input
         dict(h=8, w=8, cf=1, kh=3, kw=3, lanes=4),  # OW = 6 not divisible by 4
         dict(h=8, w=8, cf=0, kh=3, kw=3),  # no channel folds
+        dict(h=8, w=8, cf=1, kh=3, kw=3, split=0),  # no beats per sub-beat
     ],
 )
 def test_window_rejects_invalid_geometry(kwargs):

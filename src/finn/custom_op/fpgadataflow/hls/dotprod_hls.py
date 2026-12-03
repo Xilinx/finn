@@ -9,7 +9,8 @@ configured by the layer's lowering: the input crop and pad stage, the read
 nest, the dot products with embedded or streamed weights, and the output
 reorder and crop of a transposed convolution. With several kernel positions
 per beat (DotProd.uses_window), window<>() serves the dot products instead
-of the read nest, and frame_window<>() marks the last beat of each."""
+of the read nest, and frame_window<>() cuts its beats into dot-product beats
+(the width split) and marks the last beat of each dot product."""
 
 import math
 import numpy as np
@@ -27,19 +28,27 @@ from finn.util.weight_layout import to_hex
 _RESOURCE = {"auto": "ap_resource_dflt", "lut": "ap_resource_lut", "dsp": "ap_resource_dsp"}
 
 #: Frames the beats of window<>() for dotp(): a beat of KH x G kernel
-#: positions has the bit image of the dot-product beat, every S-th beat
-#: completes a dot product.
+#: positions has the bit image of R dot-product beats, lowest first (the
+#: width split); every (S*R)-th dot-product beat completes a dot product.
+#: The beat waits in a register shifted by a dot-product beat per cycle.
 _FRAME_WINDOW = """
-template<unsigned  S, typename  TO, typename  TI>
+template<unsigned  S, unsigned  R, typename  TO, typename  TI>
 void frame_window(hls::stream<TI> &src, hls::stream<flit_t<TO>> &dst) {
 #pragma HLS pipeline II=1 style=flp
-	static_assert(TI::width == TO::width, "Window and dot-product beats differ in width.");
-	static unsigned  j = 0;
+	static_assert(TI::width == R*TO::width, "A window beat must hold R dot-product beats.");
+	static ap_uint<TI::width>  beat;
+	static unsigned  r = 0;	// dot-product beat of the window beat
+	static unsigned  j = 0;	// window beat of the dot product
+#pragma HLS reset variable=r
 #pragma HLS reset variable=j
-	if(!src.empty()) {
-		bool const  last = j == S-1;
-		dst.write(flit_t<TO>(last, TO(ap_uint<TO::width>(src.read()))));
-		j = last? 0 : j+1;
+	if(r != 0 || !src.empty()) {
+		if(r == 0)  beat = ap_uint<TI::width>(src.read());
+		bool const  next = r == R-1;
+		bool const  last = next && j == S-1;
+		dst.write(flit_t<TO>(last, TO(ap_uint<TO::width>(beat))));
+		if(R > 1)  beat >>= TO::width;
+		r = next? 0 : r+1;
+		if(next)  j = last? 0 : j+1;
 	}
 }
 """
@@ -229,7 +238,10 @@ class DotProd_hls(DotProd, HLSBackend):
                     dst,
                 )
             )
-            lines.append("frame_window<%d, %s>(%s, %s);" % (win.subbeats, t["feed"], dst, feed))
+            lines.append(
+                "frame_window<%d, %d, %s>(%s, %s);"
+                % (win.subbeats, win.split, t["feed"], dst, feed)
+            )
         else:
             lines.append(
                 "input_gen<%s>(%s, %s);" % (self._nest_args(lw.read_nest(simd, pe)), src, feed)
@@ -304,9 +316,13 @@ class DotProd_hls(DotProd, HLSBackend):
         layout = self.get_weight_layout()
         lw = self.get_lowering()
         feed = self.get_nodeattr("SIMD") * self.get_input_datatype(0).bitwidth()
+        feed *= self.get_nodeattr("PE") if lw.lanes else 1
+        # the window beat in frame_window(): split dot-product beats of the feed
+        beat = feed * self.get_window().split if self.uses_window() else 0
         ret = max(
             self.get_instream_width(0),
-            feed * (self.get_nodeattr("PE") if lw.lanes else 1),
+            feed,
+            beat,
             self.get_outstream_width(),
             layout.tile_bits,
             64 * layout.hls_words,
@@ -373,7 +389,8 @@ class DotProd_hls(DotProd, HLSBackend):
         PE: SIMD multipliers in LUTs unless mapped to DSPs, the adder tree and
         the accumulator, scaled by 0.8; plus the control of the composite:
         130, 200 for a sliding window (input_gen or window, pad) and 200 for
-        the reorder and crop of a transposed convolution."""
+        the reorder and crop of a transposed convolution, and the width split
+        of window beats wider than the dot-product beat."""
         pe = int(self.get_nodeattr("PE"))
         q = self._multiplications() // pe
         a = self.get_input_datatype(0).bitwidth()
@@ -392,6 +409,10 @@ class DotProd_hls(DotProd, HLSBackend):
             control += 200
         if lw.phases > 1 or lw.crop.any():
             control += 100
+        if self.uses_window() and self.get_window().split > 1:
+            # the width split: the window beat loaded or shifted, two bits per LUT6
+            beat = self.get_window().split * q * (pe if lw.lanes else 1) * a
+            control += beat // 2
         return int(control + 0.8 * pe * (mult + adder_tree + acc))
 
     # -----------------------------------------------------------------------

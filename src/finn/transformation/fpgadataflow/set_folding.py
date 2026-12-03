@@ -137,10 +137,12 @@ class SetFolding(Transformation):
     def _fold_dotprod(self, node_inst):
         """DotProd: dense layers increase SIMD first, as long as the weights per
         PE stay within mvau_wwidth_max, then PE; depthwise layers increase PE,
-        then SIMD, then the pixel lanes of the RTL backend. SIMD beyond the
-        channels of a dense convolution (G = 1) and SIMD > 1 of a depthwise
-        one take several kernel positions per beat (KH x G columns, the
-        window backend). Every step keeps the folding legal."""
+        then SIMD, then the pixel lanes of the RTL backend. A dense
+        convolution (G = 1) takes every divisor of KH*KW*C as SIMD, as the
+        MVAU did, a depthwise one every divisor of KH*KW: a SIMD that does
+        not divide C takes several kernel positions per beat (the window
+        backend, with a width split of its beats); a grouped convolution
+        keeps SIMD within C/G. Every step keeps the folding legal."""
         lw = node_inst.get_lowering()
         groups = getattr(lw, "groups", 1)
         node_inst.set_nodeattr("PE", 1)
@@ -152,13 +154,6 @@ class SetFolding(Transformation):
 
         def done():
             return node_inst.get_exp_cycles() < self.target_cycles_per_frame
-
-        def window_simds(channels):
-            # KH x G kernel positions of all channels per beat, G dividing KW
-            if not hasattr(lw, "kernel"):
-                return []
-            kh, kw = lw.kernel
-            return [channels * kh * g for g in divisors(kw)]
 
         def raise_simd(candidates):
             # the last legal SIMD within the weight width that is not too fast
@@ -172,17 +167,16 @@ class SetFolding(Transformation):
                     break
 
         if not lw.lanes:
-            c = lw.ishape[-1] // groups
-            simds = list(divisors(c))
             if groups == 1 and lw.kind == "conv":
-                simds += [s for s in window_simds(c) if s > c]
-            raise_simd(simds)
+                raise_simd(divisors(lw.k))
+            else:
+                raise_simd(divisors(lw.ishape[-1] // groups))
         for pe in divisors(lw.mh // groups):
             if done():
                 break
             node_inst.set_nodeattr("PE", pe)
         if lw.lanes:
-            raise_simd([s for s in window_simds(1) if s > 1])
+            raise_simd([s for s in divisors(lw.k) if s > 1])
         if lw.lanes and has_lanes:
             for lanes in divisors(lw.oshape[1]):
                 if done():

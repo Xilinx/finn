@@ -261,12 +261,14 @@ def test_specialize_dotprod(layer: dict, mem_mode: str, impl: str) -> None:
 def test_set_folding_dotprod(group: int) -> None:
     """SetFolding reaches its target with legal foldings: SIMD within the
     channels of a group, PE within its outputs; beyond them several kernel
-    positions per beat (dense with G = 1, depthwise) and pixel lanes."""
+    positions per beat (dense with G = 1, depthwise) and pixel lanes. A
+    dense layer takes the SIMD between the channels and the window beat
+    that the target needs (as the MVAU did), with a width split."""
     model = _layer("Conv", group=group).transform(InferDotProd())
     # the RTL backend, for its pixel lanes
     getCustomOp(_dotprods(model)[0]).set_nodeattr("preferred_impl_style", "rtl")
     model = model.transform(SpecializeLayers(PART))
-    for target in (10000, 300, 50):
+    for target in (10000, 1000, 300, 50):
         model = model.transform(
             SetFolding(
                 target_cycles_per_frame=target, mvau_wwidth_max=256, two_pass_relaxation=False
@@ -280,6 +282,10 @@ def test_set_folding_dotprod(group: int) -> None:
             assert inst.uses_window() and inst.get_nodeattr("SIMD") in (24, 72)
         if target == 50 and group == 2:
             assert not inst.uses_window() and inst.get_nodeattr("SIMD") == 4
+        if target == 1000 and group == 1:
+            # 16 pixels x 8 rows x 72 / SIMD cycles: SIMD 12 (KH x 1 x 8 = 24 split in two)
+            assert inst.get_nodeattr("SIMD") == 12, inst.get_nodeattr("SIMD")
+            assert inst.uses_window() and inst.get_window().split == 2
 
 
 @pytest.mark.fpgadataflow

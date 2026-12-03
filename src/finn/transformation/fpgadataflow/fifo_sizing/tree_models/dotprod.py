@@ -16,7 +16,9 @@ The stages run with the input always valid and the output always ready:
   capacity. The banked buffers of pixel lanes and multi-atom input take
   ``finn.util.taps``' capacity and delays, as for InnerShuffle_rtl.
 - window: an input beat completing a window holds the chain for the
-  window's S*NF sub-beats ("mux"), as ``finn.util.window.Window.period``.
+  window's S*NF sub-beats ("mux"), as ``finn.util.window.Window.period``;
+  behind a width split each sub-beat takes R cycles, one per slice, and the
+  chain waits for the consumer.
 - dotp: one activation beat per cycle; a dot product leaves ``dotp`` cycles
   after the beat marked last (TH > 1: on each of the TH beats of the final
   step).
@@ -69,6 +71,7 @@ class Latencies:
     out: int
     dotp: int
     window: int
+    queue: int = 1
 
 
 @dataclass(frozen=True)
@@ -127,12 +130,13 @@ def run_buffer(buf: Buffer, avail: np.ndarray) -> tuple[np.ndarray, np.ndarray, 
 
 
 def run_window(
-    win: Window, avail: np.ndarray, lat: int
+    win: Window, avail: np.ndarray, lat: int, queue: int = 1
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The window core over the padded words available at ``avail`` (whole
     frames). A word completing a window holds the chain until its last
     sub-beat ("mux") or the load of its last replay ("shift") reads it; its
     S*NF beats follow, one per cycle, ``lat`` cycles after their load.
+    Behind a width split (``win.split`` = R > 1) see ``_run_window_split``.
     Returns the times of the beats, of the accepted words, and the last word
     each beat needs."""
     fm = win.h * win.w * win.cf
@@ -146,6 +150,8 @@ def run_window(
         & ((col - win.span) % (win.lanes * win.sw) == 0)
     )
     done = np.tile(np.repeat(on_grid, win.cf), frames)
+    if win.split > 1:
+        return _run_window_split(win, avail, done, lat, queue)
     busy = win.subbeats * win.nf
     hold = busy if win.select() == "mux" else (win.nf - 1) * win.subbeats + 1
     accept = _running(avail, np.where(done, hold, 1))
@@ -153,6 +159,59 @@ def run_window(
     base = (accept[words][:, None] + 1 + np.arange(busy)[None, :]).ravel()
     beats = _running(base) + lat
     return beats, accept, np.repeat(words, busy)
+
+
+def _run_window_split(
+    win: Window, avail: np.ndarray, done: np.ndarray, lat: int, queue: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The window core behind a width split: each of its S*NF sub-beats per
+    window is taken in R = ``win.split`` beats, one per cycle. The window
+    loads a sub-beat once the consumer has taken all beats of the sub-beat
+    ``queue`` before it (1: the RTL selects from the window's output
+    register; HLS: a stream and a register in between), and releases the
+    chain, the input, at the load of the last sub-beat ("mux") or of the
+    last replay ("shift"). This couples the input to the consumer, so the
+    model steps through the sub-beats; the input words between two windows
+    are taken in closed form (running maxima per segment)."""
+    words = np.flatnonzero(done)
+    nw = words.size
+    n_words = avail.size
+    idx = np.arange(n_words, dtype=np.int64)
+    f = avail.astype(np.int64) - idx
+    # segment k: the words after window k-1's completing word up to window
+    # k's; the trailing words after the last window form segment nw
+    starts = np.concatenate(([0], words + 1)).astype(np.int64)
+    segmax = np.maximum.reduceat(f[: words[-1] + 1], starts[:-1])
+    b, r = win.subbeats * win.nf, win.split
+    rel_at = b - 1 if win.select() == "mux" else (win.nf - 1) * win.subbeats
+    load = np.zeros(nw * b, dtype=np.int64)
+    take = np.zeros(nw * b, dtype=np.int64)
+    s0 = np.zeros(nw + 1, dtype=np.int64)
+    low = np.iinfo(np.int64).min // 4
+    acc_prev, rel = low, low
+    a_prev, c_prev = low, low
+    for k in range(nw):
+        s0[k] = max(rel, acc_prev + 1)
+        acc = int(words[k] + max(s0[k] - starts[k], segmax[k]))
+        for m in range(b):
+            n = k * b + m
+            a = max(a_prev + 1, acc + 1 if m == 0 else low)
+            if n >= queue:
+                a = max(a, int(take[n - queue]) + r)
+            c = max(a, c_prev + r)
+            load[n], take[n] = a, c
+            a_prev, c_prev = a, c
+        rel = int(load[k * b + rel_at])
+        acc_prev = acc
+    s0[nw] = max(rel, acc_prev + 1)
+    # every word: the running maximum within its segment from its start s0
+    seg = np.searchsorted(starts, idx, side="right") - 1
+    g = f - f.min()
+    big = int(g.max()) + 1
+    cum = np.maximum.accumulate(g + seg * big) - seg * big + f.min()
+    accept = idx + np.maximum(s0[seg] - starts[seg], cum)
+    beats = (take[:, None] + np.arange(r)[None, :]).ravel() + lat
+    return beats, accept, np.repeat(words, b * r)
 
 
 def _input_words(op: Any, fm: int) -> tuple[np.ndarray, np.ndarray]:
@@ -229,8 +288,9 @@ class DotProdModel(TreeModel):
         s = np.tile(src, reps)
         avail = np.where(s >= 0, f * n_in + s, 0) + lat.inp
         if op.uses_window():
-            beats, write, need = run_window(win, avail, lat.window)
-            last = np.arange(win.subbeats) == win.subbeats - 1
+            beats, write, need = run_window(win, avail, lat.window, lat.queue)
+            per_dotp = win.subbeats * win.split
+            last = np.arange(per_dotp) == per_dotp - 1
         else:
             beats, write, need = run_buffer(buf, avail)
         # input words: the kept ones when written, the cropped ones in between
@@ -329,7 +389,7 @@ def _nest_spec(nest: Nest, par: list[tuple[int, int]] | None = None) -> Spec:
 @register("DotProd_hls")
 class DotProdHlsModel(DotProdModel):
     def latencies(self, op: Any) -> Latencies:
-        return Latencies(inp=2, read=3, fp=1, out=1, dotp=10, window=4)
+        return Latencies(inp=2, read=3, fp=1, out=1, dotp=10, window=4, queue=2)
 
     def read_stage(self, op: Any, lat: Latencies) -> tuple[Buffer, np.ndarray]:
         lw = op.get_lowering()

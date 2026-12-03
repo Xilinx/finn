@@ -134,6 +134,8 @@ CASES = [
     ("depthwise_lanes", "rtl", "internal_decoupled", PART),
     ("conv_window", "rtl", "internal_decoupled", PART),
     ("depthwise_window", "hls", "internal_decoupled", PART),
+    ("conv_split", "rtl", "internal_decoupled", PART),
+    ("conv_split_xnor", "hls", "internal_embedded", PART),
     ("grouped", "rtl", "external", PART),
     ("conv_xnor", "hls", "external", PART),
     # weights fetched over AXI-MM from the image in memblock.dat

@@ -13,10 +13,13 @@ The layer is a composition of the libraries underneath it:
   (``get_weight_layout()``): tiles, stream beats, files and server parameters;
 - the backends instantiate the finn-hlslib (``DotProd_hls``) or finn-rtllib
   (``DotProd_rtl``) kernels for this composition;
-- with several kernel positions per beat (SIMD beyond the channels of a
-  dense convolution, SIMD > 1 of a depthwise one), the window core
-  (``finn.util.window``) serves the dot products instead of the read nest,
-  and the weight columns follow its order (``Window.weight_order``).
+- with several kernel positions per beat (a SIMD of a dense convolution
+  that does not divide its channels, SIMD > 1 of a depthwise one), the
+  window core (``finn.util.window``) serves the dot products instead of the
+  read nest, and the weight columns follow its order
+  (``Window.weight_order``); a width split behind it cuts each of its beats
+  into dot-product beats of SIMD products, in the same order, so that every
+  divisor of KH*KW*C (dense) or KH*KW (depthwise) is a legal SIMD.
 
 The node attributes are those that rebuild the lowering, the folding and the
 datatypes. Tensors are channels-last: the input is (*numInputVectors, K) for a
@@ -209,20 +212,25 @@ class DotProd(HWCustomOp):
     def uses_window(self) -> bool:
         """Whether the window core (finn-rtllib/window, finn-hlslib window())
         serves the dot products instead of the read nest of input_gen: for a
-        dense convolution with SIMD beyond the channels C (SIMD = KH*G*C, G
-        kernel columns per beat), for a depthwise one with SIMD > 1 kernel
-        taps per beat (SIMD = KH*G)."""
+        dense convolution (G = 1) with a SIMD that does not divide the
+        channels C, for a depthwise one with SIMD > 1 kernel taps per beat.
+        A grouped convolution keeps SIMD within C/G (the read nest)."""
         lw = self.get_lowering()
         simd = int(self.get_nodeattr("SIMD"))
         if isinstance(lw, DepthwiseLowering):
             return simd > 1
-        return isinstance(lw, ConvLowering) and simd > lw.c // lw.groups
+        if not isinstance(lw, ConvLowering):
+            return False
+        return simd > lw.c // lw.groups or (lw.groups == 1 and lw.c % simd != 0)
 
     def get_window(self) -> Window:
         """The window core of the layer (see uses_window). A beat carries
-        KH x G kernel positions of E = C (dense) or PE (depthwise) channels;
-        a dense window is replayed for each of the NF row blocks. Raises
-        ValueError for a SIMD the window cannot serve."""
+        KH x G kernel positions of E = C (dense) or PE (depthwise) channels,
+        G the smallest divisor of KW for which the beat is a multiple of the
+        SIMD products of a dot-product beat; a width split cuts it into
+        ``split`` = KH*G*C/SIMD (dense) or KH*G/SIMD (depthwise) beats. A
+        dense window is replayed for each of the NF row blocks. Raises
+        ValueError for a SIMD that does not divide the dot product."""
         lw = self.get_lowering()
         simd, pe = int(self.get_nodeattr("SIMD")), int(self.get_nodeattr("PE"))
         if not isinstance(lw, (ConvLowering, DepthwiseLowering)):
@@ -231,24 +239,31 @@ class DotProd(HWCustomOp):
         if isinstance(lw, DepthwiseLowering):
             if lw.c % pe != 0:
                 raise ValueError(f"PE ({pe}) must divide C ({lw.c})")
-            cf, nf, taps = lw.c // pe, 1, simd
+            # SIMD counts kernel taps of PE channels each
+            cf, nf, e, what = lw.c // pe, 1, 1, "KH*KW"
         else:
             if lw.groups != 1:
                 raise ValueError(f"SIMD ({simd}) beyond C/G needs a dense convolution (G = 1)")
-            if simd % lw.c != 0 or lw.mh % pe != 0:
-                raise ValueError(
-                    f"SIMD ({simd}) must be a multiple of C ({lw.c}), PE ({pe}) divide MH"
-                )
-            cf, nf, taps = 1, lw.mh // pe, simd // lw.c
-        if taps % kh != 0 or kw % (taps // kh) != 0:
+            if lw.mh % pe != 0:
+                raise ValueError(f"PE ({pe}) must divide MH ({lw.mh})")
+            cf, nf, e, what = 1, lw.mh // pe, lw.c, "KH*KW*C"
+        if (kh * kw * e) % simd != 0:
+            raise ValueError(f"SIMD ({simd}) must divide {what} ({kh * kw * e})")
+        g = min(g for g in range(1, kw + 1) if kw % g == 0 and (kh * g * e) % simd == 0)
+        split = kh * g * e // simd
+        lanes = self.get_pixel_lanes()
+        if split > 1 and lanes > 1:
             raise ValueError(
-                f"SIMD ({simd}) must serve KH ({kh}) x G kernel positions with G dividing KW ({kw})"
+                f"SIMD ({simd}) splits the window beats of KH x G = {kh} x {g} positions, "
+                f"which excludes pixel lanes (Lanes={lanes})"
             )
-        return Window(**lw.window_kwargs(cf, nf), lanes=self.get_pixel_lanes(), g=taps // kh)
+        return Window(**lw.window_kwargs(cf, nf), lanes=lanes, g=g, split=split)
 
     def get_window_order(self) -> list[int]:
         """The window's order of the K elements of a dot product, as indices
-        into the column order of the logical weight matrix."""
+        into the column order of the logical weight matrix. The width split
+        takes SIMD consecutive elements of a window beat per dot-product beat,
+        lowest first, which keeps this order."""
         lw = self.get_lowering()
         win = self.get_window()
         # one channel fold covers the dot product: all C channels (dense) or
@@ -1038,7 +1053,7 @@ class DotProd(HWCustomOp):
         """Activation beats into the dot-product kernel per inference."""
         if self.uses_window():
             win = self.get_window()
-            return self.get_frames() * win.windows * win.nf * win.subbeats
+            return self.get_frames() * win.windows * win.nf * win.subbeats * win.split
         nest = self.get_lowering().read_nest(self.get_nodeattr("SIMD"), self.get_nodeattr("PE"))
         return self.get_frames() * nest.beats // self.get_pixel_lanes()
 

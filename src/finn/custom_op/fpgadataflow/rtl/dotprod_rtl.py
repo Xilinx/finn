@@ -15,8 +15,9 @@ configured by the layer's lowering, plus what only the RTL kernel has:
   reorder taking LANES results per beat.
 - Several kernel positions per beat (DotProd.uses_window): the window core
   (``finn-rtllib/window``, ``finn.util.window``) replaces the read nest, a
-  dot product completing every S = KW/G beats; for depthwise layers with
-  its own lanes.
+  dot product completing every S = KW/G window beats; for depthwise layers
+  with its own lanes. A SIMD below the window beat selects its R slices in
+  turn (width split, no buffer), a dot product completing every S*R beats.
 """
 
 import numpy as np
@@ -93,6 +94,17 @@ def lane_count(
     guard = int(not x_narrow) if x_signed else 1
     lw = x_width + y_width - int(x_signed or y_signed)
     return 1 if aw < x_width + guard else 1 + (aw - guard - x_width) // lw
+
+
+def _split_mux_luts(r: int, bits: int) -> int:
+    """LUTs of an r:1 selection of ``bits`` wide slices (the width split
+    behind the window): two 2:1 bits per LUT6, a 4:1 bit per LUT6, wider
+    selections over the F7/F8 multiplexers of a slice."""
+    if r < 2:
+        return 0
+    if r == 2:
+        return (bits + 1) // 2
+    return bits * -(-r // 4)
 
 
 def _input_gen_memories(spec: Spec, width: int) -> list[tuple[int, int, str]]:
@@ -296,6 +308,7 @@ class DotProd_rtl(DotProd, RTLBackend):
                 DW=win.dw,
                 WIN_G=win.cols,
                 WIN_NF=win.nf,
+                WIN_R=win.split,
             )
         if par:
             g["LANE_COEF"] = par[0][1]
@@ -399,7 +412,7 @@ class DotProd_rtl(DotProd, RTLBackend):
         synthesis (test_dotprod_res_estimate): the output queue (a LUT per
         result bit, half behind the DSP58 INT8 core), per multiplication the
         operand slicing of the lane-sliced core (plus the tile buffer of
-        TH > 1), the window's tap selection, pad, crop and the reorders'
+        TH > 1), the window's tap selection and width split, pad, crop and the reorders'
         control."""
         pe, simd = int(self.get_nodeattr("PE")), int(self.get_nodeattr("SIMD"))
         acc = self.get_output_datatype().bitwidth()
@@ -422,8 +435,10 @@ class DotProd_rtl(DotProd, RTLBackend):
         if self.uses_window():
             win = self.get_window()
             bits = win.storage(self.get_elem_channels(), a)
-            # tap chain in SRLs, selection of the beat's columns
-            luts += 50 + bits["register_bits"] // 4
+            # tap chain in SRLs, selection of the beat's columns among the
+            # S sub-beats (none for whole windows, S = 1)
+            luts += 50 + (bits["register_bits"] // 4 if win.subbeats > 1 else 0)
+            luts += _split_mux_luts(win.split, simd * a * (pe if lw.lanes else 1))
         return int(luts)
 
     # -----------------------------------------------------------------------

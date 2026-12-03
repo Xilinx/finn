@@ -21,7 +21,9 @@
  *	 - Window (WINDOW): instead of the read nest, the window core serves
  *	   KH x WIN_G kernel positions of E channels per beat (LANES output
  *	   pixels for DEPTHWISE), each window WIN_NF times in S = KW/WIN_G
- *	   beats; every S-th beat completes a dot product.
+ *	   beats. A width split cuts each beat into WIN_R dot-product beats,
+ *	   lowest elements first; every (S*WIN_R)-th beat completes a dot
+ *	   product.
  *	 - Dot products: dotp_axi, dense or per channel (DEPTHWISE) with LANES
  *	   pixel lanes, TH tiling; weights from s_axis_weights.
  *	 - Output reorder: input_gen over elements of PE results (R_*), taking
@@ -92,6 +94,7 @@ module dotprod #(
 	int unsigned  DW = 1,
 	int unsigned  WIN_G = KW,	// kernel columns per beat
 	int unsigned  WIN_NF = 1,	// replays of each window
+	int unsigned  WIN_R = 1,	// dot-product beats per window beat (width split)
 
 	// output reorder
 	bit  REORDER = 0,
@@ -156,6 +159,10 @@ module dotprod #(
 			$error("%m: WIN_G=%0d does not divide KW=%0d.", WIN_G, KW);
 			$finish;
 		end
+		if(WINDOW && (WIN_R > 1) && ((LANES > 1) || ((WIN_G*KH*E) % WIN_R != 0))) begin
+			$error("%m: WIN_R=%0d does not split window beats of %0d elements (LANES=%0d).", WIN_R, WIN_G*KH*E, LANES);
+			$finish;
+		end
 		if(LAST_MASK >= 2**D) begin
 			$error("%m: LAST_MASK=%0d selects levels beyond D=%0d.", LAST_MASK, D);
 			$finish;
@@ -214,7 +221,8 @@ module dotprod #(
 	end : genPadPass
 
 	//=== Read Nest or Window ===============================================
-	localparam int unsigned  ACT_WIDTH = LANES * (WINDOW? WIN_G*KH : 1) * ELEM_WIDTH;
+	localparam int unsigned  WIN_WIDTH = LANES * WIN_G*KH * ELEM_WIDTH;	// window beat
+	localparam int unsigned  ACT_WIDTH = WINDOW? WIN_WIDTH / WIN_R : LANES * ELEM_WIDTH;
 	localparam int unsigned  ACT_WIDTH_BA = (ACT_WIDTH + 7)/8 * 8;
 	uwire [ACT_WIDTH-1:0]  a_dat;
 	uwire  a_vld;
@@ -236,7 +244,10 @@ module dotprod #(
 		assign	a_lst = &(done | ~D'(LAST_MASK));
 	end : blkReadNest
 	else begin : blkWindow
-		localparam int unsigned  S = KW / WIN_G;	// beats per dot product
+		localparam int unsigned  S = KW / WIN_G * WIN_R;	// beats per dot product
+		uwire [WIN_WIDTH-1:0]  w_dat;
+		uwire  w_vld;
+		uwire  w_rdy;
 		window #(
 			.SIMD(E), .ELEM_WIDTH(ACTIVATION_WIDTH),
 			.H(CH + PAD_N + PAD_S), .W(CW + PAD_W + PAD_E), .CF(C/E),
@@ -245,8 +256,38 @@ module dotprod #(
 		) read_window (
 			.clk(ap_clk), .rst,
 			.idat(p_dat), .ivld(p_vld), .irdy(p_rdy),
-			.odat(a_dat), .ovld(a_vld), .ordy(a_rdy)
+			.odat(w_dat), .ovld(w_vld), .ordy(w_rdy)
 		);
+
+		// Width split: the window holds a beat until it is taken, so its
+		// WIN_R slices are selected in turn without a buffer of their own.
+		if(WIN_R == 1) begin : genWhole
+			assign	a_dat = w_dat;
+			assign	a_vld = w_vld;
+			assign	w_rdy = a_rdy;
+		end : genWhole
+		else begin : genSplit
+			uwire [WIN_R-1:0][ACT_WIDTH-1:0]  slices = w_dat;
+			// slice in a_dat (WIN_R-2, ..., -1), the sign marks the last
+			logic signed [$clog2(WIN_R-1):0]  Slice = WIN_R-2;
+			uwire  slice_last = Slice[$left(Slice)];
+			always_ff @(posedge ap_clk) begin
+				if(rst)  Slice <= WIN_R-2;
+				else if(a_vld && a_rdy)  Slice <= Slice + (slice_last? WIN_R-1 : -1);
+			end
+			// constant slice indices, as for the window's tap selection
+			logic [ACT_WIDTH-1:0]  sel_dat;
+			always_comb begin
+				sel_dat = 'x;
+				for(int unsigned  r = 0; r < WIN_R; r++) begin
+					if(Slice == int'(WIN_R)-2-int'(r))  sel_dat = slices[r];
+				end
+			end
+			assign	a_dat = sel_dat;
+			assign	a_vld = w_vld;
+			assign	w_rdy = a_rdy && slice_last;
+		end : genSplit
+
 		// beat of the dot product (S-2, ..., -1), the sign marks the last
 		logic signed [$clog2(S-1):0]  J = S-2;
 		assign	a_lst = J[$left(J)];

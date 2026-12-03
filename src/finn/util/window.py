@@ -6,7 +6,9 @@ Mirrors ``finn-rtllib/window/hdl/window.sv``: the input is a padded feature map
 streamed as (H, W, CF) beats of SIMD elements, frames back to back; each window
 is served NF times in S = KW/G sub-beats of G kernel columns for L lanes along
 W. The timing model is exact for a producer and consumer that never stall and
-is checked against the rate runs of ``window_tb``.
+is checked against the rate runs of ``window_tb``; a consumer splitting each
+sub-beat into R beats of its own (``split``, one a cycle) holds every sub-beat
+for R cycles.
 """
 
 from dataclasses import dataclass
@@ -16,7 +18,9 @@ from dataclasses import dataclass
 class Window:
     """Geometry of a window core instance, named after the RTL generics.
 
-    ``g`` defaults to ``kw`` (whole windows per beat).
+    ``g`` defaults to ``kw`` (whole windows per beat). ``split`` is not a
+    generic of the core: the beats its consumer cuts each sub-beat into, one
+    a cycle (a width split behind the core).
     """
 
     h: int
@@ -31,10 +35,11 @@ class Window:
     lanes: int = 1
     g: int | None = None
     nf: int = 1
+    split: int = 1
 
     def __post_init__(self) -> None:
         positive = (self.h, self.w, self.cf, self.kh, self.kw, self.sh, self.sw, self.dh, self.dw)
-        if min(positive + (self.lanes, self.nf, self.cols)) < 1:
+        if min(positive + (self.lanes, self.nf, self.cols, self.split)) < 1:
             raise ValueError(f"window parameters must be positive: {self}")
         if self.kw % self.cols != 0:
             raise ValueError(f"G = {self.cols} does not divide KW = {self.kw}")
@@ -127,16 +132,19 @@ class Window:
 
     def period(self, gap: int, select: str = "auto") -> int:
         """Cycles from the start of a window to the start of the next, with
-        ``gap`` input beats without a window between them.
+        ``gap`` input beats without a window between them; each sub-beat
+        takes ``split`` cycles.
 
-        "mux" reads the chain in every sub-beat, so the gap follows the last
-        one; "shift" releases the chain after loading the last replay, so the
-        gap overlaps the remaining S-1 sub-beats.
+        "mux" reads the chain in every sub-beat, so the gap follows the load
+        of the last one; "shift" releases the chain after loading the last
+        replay, so the gap overlaps the remaining S-1 sub-beats.
         """
-        busy = self.subbeats * self.nf
+        busy = self.subbeats * self.nf * self.split
         if self.select(select) == "mux":
-            return busy + gap
-        return max(busy, (self.nf - 1) * self.subbeats + gap + 1)
+            # the last sub-beat releases the chain at its load, before the
+            # consumer has taken its split beats
+            return max(busy, busy - self.split + 1 + gap)
+        return max(busy, (self.nf - 1) * self.subbeats * self.split + gap + 1)
 
     def cycles(self, select: str = "auto") -> int:
         """Cycles per frame in steady state, frames back to back."""
@@ -148,7 +156,8 @@ class Window:
         output beat of ``frames`` frames, as measured by ``window_tb``."""
         inner = sum(n * self.period(gap, select) for n, gap in self.gaps())
         wraps = (frames - 1) * self.period(self.wrap_gap(), select)
-        return self.lead_gap() + 1 + frames * inner + wraps + self.subbeats * self.nf
+        busy = self.subbeats * self.nf * self.split
+        return self.lead_gap() + 1 + frames * inner + wraps + busy
 
     # --- Storage ----------------------------------------------------------
 

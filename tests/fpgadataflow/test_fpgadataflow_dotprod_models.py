@@ -50,6 +50,9 @@ TREE_CASES = [
     ("depthwise_window", "hls", "internal_embedded"),
     ("conv_window", "rtl", "internal_decoupled"),
     ("depthwise_window_lanes", "rtl", "internal_decoupled"),
+    ("conv_split", "hls", "internal_embedded"),
+    ("conv_split", "rtl", "internal_decoupled"),
+    ("depthwise_split", "rtl", "internal_decoupled"),
 ]
 
 
@@ -103,6 +106,10 @@ RES_CASES: dict[str, tuple[Any, str, str, tuple[int, int, int, int], str]] = {
     "conv-rtl": (_conv16, "rtl", E2, (4, 4, 1, 1), DEC),
     "conv_window-rtl": (_conv16, "rtl", E2, (48, 4, 1, 1), DEC),
     "conv_window-hls": (_conv16, "hls", E2, (48, 4, 1, 1), DEC),
+    # the window beat of 48 (G = 1) or 144 (G = 3) split in 2 or 8
+    "conv_split-rtl": (_conv16, "rtl", E2, (24, 4, 1, 1), DEC),
+    "conv_split-hls": (_conv16, "hls", E2, (24, 4, 1, 1), DEC),
+    "conv_split8-rtl": (_conv16, "rtl", E2, (18, 4, 1, 1), DEC),
     "depthwise_lanes-rtl": (_dw32, "rtl", E2, (1, 8, 1, 2), DEC),
     "depthwise_window-rtl-dsp58": (_dw32, "rtl", D58, (9, 8, 1, 1), DEC),
     "deconv-hls": (
@@ -117,14 +124,8 @@ RES_CASES: dict[str, tuple[Any, str, str, tuple[int, int, int, int], str]] = {
 
 #: Known outliers of the LUT estimate (measured over estimate): Vitis HLS
 #: takes six DSPs for the 4 x 4 bit products of embedded weights (268 / 408);
-#: place and route trims a 4-deep memstream and the window registers of a
-#: small depthwise layer far below their synthesized size (807 / 1292);
 #: FINN-R's model underestimates the 2 x 2 bit LUT products (1150 / 802).
-LUT_TOLERANCE = {
-    "fc_embedded-hls": 0.6,
-    "depthwise_window-rtl-dsp58": 0.65,
-    "fc_narrow-hls": 0.35,
-}
+LUT_TOLERANCE = {"fc_embedded-hls": 0.6, "fc_narrow-hls": 0.35}
 
 
 @pytest.mark.fpgadataflow

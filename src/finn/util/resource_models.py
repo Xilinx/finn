@@ -260,9 +260,9 @@ def _fifo_cost(depth, W, style, versal=False):
 
 #: Fitted thresholds of Vivado's automatic RAM inference (RAM_STYLE "auto") for
 #: a plain memory array of an operator, as (rows, bits) from which it takes BRAM:
-#: out of context, 256 x 16, 256 x 24, 512 x 16 and 128 x 64 went to BRAM,
-#: 224 x 32 did not.
-AUTO_BLOCK_MIN = ((256, 4096), (128, 8192))
+#: out of context, 256 x 16, 256 x 24, 512 x 16, 128 x 64 and 64 x 288 went to
+#: BRAM, 224 x 32 and 48 x 384 did not.
+AUTO_BLOCK_MIN = ((256, 4096), (128, 8192), (64, 16384))
 
 
 def resolve_memory_style(depth, W, requested):

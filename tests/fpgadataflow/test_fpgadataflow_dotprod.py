@@ -135,6 +135,37 @@ LAYERS: dict[str, tuple[Any, tuple[int, int, int, int]]] = {
         ),
         (9, 2, 1, 2),
     ),
+    # a SIMD between the read nest's and the window's: the window beat of
+    # KH x G columns is split into R = KH*G*C/SIMD (dense) or KH*G/SIMD
+    # (depthwise) dot-product beats; two frames each
+    "conv_split": (
+        lambda: conv([2, 6, 6, 6], 4, 3, "INT4", "INT3", pads=[1] * 4),
+        (9, 2, 1, 1),  # G = 1, R = 2
+    ),
+    "conv_split27": (
+        lambda: conv([2, 6, 6, 6], 4, 3, "INT4", "INT3", pads=[1] * 4),
+        (27, 4, 1, 1),  # G = 3, R = 2
+    ),
+    "conv_split_lt": (
+        lambda: conv([2, 8, 7, 6], 6, 3, "UINT3", "INT4", strides=[2, 1], pads=[1, 0, 1, 2]),
+        (6, 3, 1, 1),  # SIMD < C, not dividing it: G = 1, R = 4
+    ),
+    "conv_split_xnor": (
+        lambda: conv([2, 6, 5, 5], 4, 3, "BIPOLAR", "BIPOLAR"),
+        (9, 2, 1, 1),
+    ),
+    "depthwise_split": (
+        lambda: conv([2, 4, 7, 9], 4, [3, 5], "INT4", "INT3", group=4, pads=[1, 2, 1, 2]),
+        (5, 2, 1, 1),  # G = 5, R = 3
+    ),
+    # C = 64, 3 x 3: the MVAU's SIMD values between C and K*K*C
+    **{
+        f"conv64_s{simd}": (
+            lambda: conv([1, 64, 4, 4], 4, 3, "INT2", "INT2"),
+            (simd, 2, 1, 1),
+        )
+        for simd in (72, 96, 144, 288)
+    },
     "deconv": (
         lambda: deconv([1, 4, 4, 5], 4, 4, "INT3", "INT3", strides=[2, 2], pads=[1, 1, 2, 1]),
         (2, 2, 1, 1),
@@ -214,6 +245,9 @@ CASES = (
         ("deconv", "hls", "rtlsim", "internal_decoupled", PART),
         ("depthwise", "hls", "rtlsim", "internal_embedded", PART),
         ("conv_window", "hls", "rtlsim", "internal_decoupled", PART),
+        ("conv_split", "hls", "rtlsim", "internal_decoupled", PART),
+        ("depthwise_split", "hls", "rtlsim", "internal_embedded", PART),
+        ("conv_split_xnor", "hls", "rtlsim", "internal_decoupled", PART),
     ]
     + [
         (name, "rtl", "rtlsim", "internal_decoupled", PART)
@@ -224,6 +258,7 @@ CASES = (
         ("conv", "rtl", "rtlsim", "external", PART_DSP58),
         ("depthwise_lanes", "rtl", "rtlsim", "internal_decoupled", PART_DSP58),
         ("conv_window", "rtl", "rtlsim", "external", PART_DSP58),
+        ("conv64_s144", "rtl", "rtlsim", "external", PART_DSP58),
     ]
 )
 
@@ -256,8 +291,18 @@ def _im2col_order(self: DotProd) -> list[int]:
     return list(range(self.get_lowering().k))
 
 
+def _reversed_split_order(self: DotProd) -> list[int]:
+    """The weight columns of the window's order with the slices of each
+    window beat reversed, as if the width split served the highest first."""
+    win = self.get_window()
+    order = np.asarray(_window_order(self))
+    beat = order.size // win.subbeats  # elements of a window beat
+    return order.reshape(-1, win.split, beat // win.split)[:, ::-1].ravel().tolist()
+
+
 _get_tiles = WeightLayout.get_tiles
 _read_nest = ConvLowering.read_nest
+_window_order = DotProd.get_window_order
 
 MUTATIONS = [
     ("tiles", "conv", "hls", "cppsim"),
@@ -266,6 +311,8 @@ MUTATIONS = [
     ("order", "conv_window", "rtl", "rtlsim"),
     ("nest", "conv_th", "hls", "cppsim"),
     ("nest", "conv_th", "rtl", "rtlsim"),
+    ("split", "conv_split", "hls", "cppsim"),
+    ("split", "conv_split", "rtl", "rtlsim"),
 ]
 
 
@@ -274,15 +321,18 @@ MUTATIONS = [
 @pytest.mark.slow
 @pytest.mark.parametrize("mutation", MUTATIONS, ids=["-".join(m) for m in MUTATIONS])
 def test_fpgadataflow_dotprod_mutated(mutation: tuple[str, str, str, str], monkeypatch) -> None:
-    """A wrong tile order of the weight stream, a wrong read nest or weight
-    columns not in the window's order, applied after the Python check, make
-    the kernel output differ from the layer."""
+    """A wrong tile order of the weight stream, a wrong read nest, weight
+    columns not in the window's order or not in the order of its width split,
+    applied after the Python check, make the kernel output differ from the
+    layer."""
     kind, name, impl, exec_mode = mutation
     model, inp, y = _prepare(name)
     if kind == "tiles":
         monkeypatch.setattr(WeightLayout, "get_tiles", _reverse_tiles)
     elif kind == "order":
         monkeypatch.setattr(DotProd, "get_window_order", _im2col_order)
+    elif kind == "split":
+        monkeypatch.setattr(DotProd, "get_window_order", _reversed_split_order)
     else:
         monkeypatch.setattr(ConvLowering, "read_nest", _swap_kernel_levels)
     mem_mode = "internal_embedded" if impl == "hls" else "internal_decoupled"
