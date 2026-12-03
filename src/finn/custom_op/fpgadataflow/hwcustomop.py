@@ -71,6 +71,8 @@ class HWCustomOp(CustomOp):
             "exec_mode": ("s", False, "", {"", "rtlsim", "cppsim"}),
             "cycles_rtlsim": ("i", False, 0),
             "cycles_estimate": ("i", False, 0),
+            # cycles of a single inference, first input to last output
+            "latency_estimate": ("i", False, 0),
             "rtlsim_trace": ("s", False, ""),
             "res_estimate": ("s", False, ""),
             "res_synth": ("s", False, ""),
@@ -242,6 +244,13 @@ class HWCustomOp(CustomOp):
         is member function of HWCustomOp class but has to be filled
         by every node"""
         return 0
+
+    def get_exp_latency(self):
+        """Expected cycles of a single inference, from its first input to its
+        last output, for latency estimates (dataflow_performance's critical
+        path). Layers whose pipeline fill matters beyond their cycles per
+        inference override it; by default it equals get_exp_cycles()."""
+        return self.get_exp_cycles()
 
     def get_op_and_param_counts(self):
         """Return a dictionary with number of ops needed per inference for

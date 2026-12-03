@@ -15,9 +15,18 @@ from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.general import GiveUniqueNodeNames
 from qonnx.transformation.infer_datatypes import InferDataTypes
 from test_fpgadataflow_dotprod import PART, PART_DSP58, conv, deconv, fc
-from test_fpgadataflow_dotprod_stitched import fold, isolate, prepare, stitch
+from test_fpgadataflow_dotprod_stitched import (
+    CHAINS,
+    _fc_chain,
+    fold,
+    isolate,
+    prepare,
+    stitch,
+)
 from typing import Any
 
+from finn.analysis.fpgadataflow.dataflow_performance import dataflow_performance
+from finn.transformation.fpgadataflow.annotate_cycles import AnnotateCycles
 from finn.transformation.fpgadataflow.create_stitched_ip import CreateStitchedIP
 from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import (
     get_tree_model,
@@ -271,3 +280,36 @@ def test_dotprod_dsp58_segment_within_chain(simd: int, pumped: int) -> None:
     g = inst.get_generics(PART_DSP58, 10.0)
     chain = ((simd + pumped) // (1 + pumped) + 2) // 3
     assert 1 <= g["SEGMENTLEN"] <= chain, (g["SEGMENTLEN"], chain)
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.vivado
+@pytest.mark.slow
+@pytest.mark.parametrize("chain", CHAINS, ids=["chain%d" % i for i in range(len(CHAINS))])
+def test_dotprod_chain_critical_path_covers_latency(chain: list) -> None:
+    """dataflow_performance's critical path sums the latencies of the layers
+    (latency_estimate), not their cycles per inference: in a shallow chain
+    the fill of the DotProd composites exceeds the per-frame cycles, and the
+    critical path must cover the first-output latency of stitched rtlsim
+    (it sets the liveness thresholds and watchdogs of the simulations)."""
+    model = _fc_chain().transform(InferDotProd())
+    for node, (impl, simd, pe, mem_mode) in zip(model.graph.node, chain):
+        inst = getCustomOp(node)
+        attrs = {"SIMD": simd, "PE": pe, "mem_mode": mem_mode, "preferred_impl_style": impl}
+        for k, v in attrs.items():
+            inst.set_nodeattr(k, v)
+    model = stitch(model.transform(SpecializeLayers(PART)), PART)
+    model = model.transform(AnnotateCycles())
+    perf = model.analysis(dataflow_performance)
+    per_frame_sum = sum(
+        int(getCustomOp(n).get_nodeattr("cycles_estimate"))
+        for n in model.graph.node
+        if n.op_type.startswith("DotProd")
+    )
+    ret = xsi_fifosim(model, n_inferences=1, max_iters=10 * perf["critical_path_cycles"] + 1000)
+    latency = int(ret["latency_cycles"])
+    print(
+        "CRITICAL %d LATENCY %d PER-FRAME SUM %d"
+        % (perf["critical_path_cycles"], latency, per_frame_sum)
+    )
+    assert perf["critical_path_cycles"] >= latency
