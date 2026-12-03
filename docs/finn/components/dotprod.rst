@@ -97,6 +97,8 @@ The attributes rebuild the layer geometry, the folding and the datatypes:
      - weight memory on the doubled clock, see :ref:`double_pumping`
    * - ``TH``, ``Lanes``, ``pumpedCompute``, ``dsp_block``
      - ``DotProd_rtl`` only: tiling, pixel lanes, pumped compute and the DSP generation (set by ``SpecializeLayers``)
+   * - ``addMultiImpl``
+     - ``DotProd_rtl`` only: ``compressor`` (default) or ``tree``, the fabric additions of the lane-sliced core
    * - ``resType``
      - ``DotProd_hls`` only: ``auto``, ``lut`` or ``dsp`` for the multiplications
 
@@ -313,6 +315,21 @@ See :ref:`mem_mode`.
 the doubled clock ``ap_clk2x``, half of the SIMD elements per cycle;
 ``pumpedMemory`` runs the weight memory of ``internal_decoupled`` on
 ``ap_clk2x`` with half-width lines. See :ref:`double_pumping`.
+
+The lane-sliced core of ``DotProd_rtl`` sums the lane parts of its DSP slices
+over SIMD in the fabric. ``addMultiImpl = "compressor"`` (the default, on all
+fabric families) builds these additions as compressor trees
+(``finn-rtllib/arith/add_multi_comp.vhdl``), ``"tree"`` as binary adder trees.
+The compressor trees read their schedules during elaboration from a project
+cache that ``PrepareIP`` writes (``WriteCompressorCache``,
+:py:mod:`finn.util.compressor_sched`); a configuration missing from the cache is
+computed during elaboration, more slowly, with a warning. The HDL names the
+cache by its absolute path, as it does the ``.dat`` files of the weight
+memories, so a packaged IP is not relocatable. Node and stitched-IP rtlsim
+replace the compressor trees by a plain sum of the same latency and width
+(``compressorSim = "behavioral"``, the default), which simulates much faster and
+skips the schedules; ``compressorSim = "netlist"`` simulates the trees as
+synthesized. Synthesis always takes the trees.
 
 Backend selection
 =================

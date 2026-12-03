@@ -54,6 +54,9 @@ module dotprod #(
 	bit  NARROW_WEIGHTS = 0,
 	bit  SIGNED_ACTIVATIONS = 0,
 	bit  PUMPED_COMPUTE = 0,	// the dot products run on ap_clk2x
+	bit  COMPRESSOR = 0,	// compressor trees for the fabric additions, see dotp_add_multi
+	string  CACHE = "",	// COMPRESSOR: schedule cache index
+	bit  COMPRESSOR_BEHAVIORAL = 0,	// COMPRESSOR: a plain sum in place of the trees (simulation only)
 	bit  FORCE_BEHAVIORAL = 0,
 
 	// input frame, crop and pad
@@ -336,7 +339,9 @@ module dotprod #(
 		.PE(PE), .SIMD(SIMD), .LANES(LANES), .SEGMENTLEN(SEGMENTLEN),
 		.ACTIVATION_WIDTH(ACTIVATION_WIDTH), .WEIGHT_WIDTH(WEIGHT_WIDTH), .ACCU_WIDTH(ACCU_WIDTH),
 		.NARROW_WEIGHTS(NARROW_WEIGHTS), .SIGNED_ACTIVATIONS(SIGNED_ACTIVATIONS),
-		.TH(TH), .WSIMD(WSIMD), .PUMPED_COMPUTE(PUMPED_COMPUTE), .FORCE_BEHAVIORAL(FORCE_BEHAVIORAL)
+		.TH(TH), .WSIMD(WSIMD), .PUMPED_COMPUTE(PUMPED_COMPUTE),
+		.COMPRESSOR(COMPRESSOR), .CACHE(CACHE), .COMPRESSOR_BEHAVIORAL(COMPRESSOR_BEHAVIORAL),
+		.FORCE_BEHAVIORAL(FORCE_BEHAVIORAL)
 	) dot_products (
 		.ap_clk, .ap_clk2x, .ap_rst_n,
 		.s_axis_weights_tdata, .s_axis_weights_tvalid, .s_axis_weights_tready,

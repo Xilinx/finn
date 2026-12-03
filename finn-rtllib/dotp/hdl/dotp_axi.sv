@@ -65,6 +65,9 @@ module dotp_axi import dotp_pkg::*; #(
 	int unsigned  N_DCPL_STAGES = 2,	// weight output decoupling stages (TH > 1 only)
 
 	bit  PUMPED_COMPUTE = 0,	// not meaningful for SIMD < 2, nor supported with TH > 1
+	bit  COMPRESSOR = 0,	// compressor trees for the fabric additions of the lane-sliced core
+	string  CACHE = "",	// COMPRESSOR: schedule cache index
+	bit  COMPRESSOR_BEHAVIORAL = 0,	// COMPRESSOR: a plain sum in place of the trees (simulation only)
 	bit  FORCE_BEHAVIORAL = 0,
 
 	// Safely deducible parameters
@@ -409,6 +412,7 @@ module dotp_axi import dotp_pkg::*; #(
 				.X_WIDTH(WEIGHT_WIDTH), .Y_WIDTH(ACTIVATION_WIDTH), .ACCU_WIDTH(ACCU_WIDTH),
 				.X_SIGNED(1), .X_NARROW(NARROW_WEIGHTS), .Y_SIGNED(SIGNED_ACTIVATIONS),
 				.TH(TH),
+				.COMPRESSOR(COMPRESSOR), .CACHE(CACHE), .COMPRESSOR_BEHAVIORAL(COMPRESSOR_BEHAVIORAL),
 				.FORCE_BEHAVIORAL(FORCE_BEHAVIORAL)
 			) core (
 				.clk(core_clk), .rst, .en(dsp_en),
@@ -432,6 +436,7 @@ module dotp_axi import dotp_pkg::*; #(
 					.LANES(LANES), .SIMD(DSP_SIMD),
 					.X_WIDTH(ACTIVATION_WIDTH), .Y_WIDTH(WEIGHT_WIDTH), .ACCU_WIDTH(ACCU_WIDTH),
 					.X_SIGNED(SIGNED_ACTIVATIONS), .X_NARROW(0), .Y_SIGNED(1),
+					.COMPRESSOR(COMPRESSOR), .CACHE(CACHE), .COMPRESSOR_BEHAVIORAL(COMPRESSOR_BEHAVIORAL),
 					.FORCE_BEHAVIORAL(FORCE_BEHAVIORAL)
 				) core (
 					.clk(core_clk), .rst, .en(dsp_en),

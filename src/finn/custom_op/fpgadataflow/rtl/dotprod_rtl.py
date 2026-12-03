@@ -18,6 +18,11 @@ configured by the layer's lowering, plus what only the RTL kernel has:
   dot product completing every S = KW/G window beats; for depthwise layers
   with its own lanes. A SIMD below the window beat selects its R slices in
   turn (width split, no buffer), a dot product completing every S*R beats.
+- Compressor trees (addMultiImpl = "compressor", the default; "tree" selects
+  binary adder trees): the lane-sliced core sums the lane parts over SIMD in
+  the fabric by compressor trees (``finn-rtllib/arith/add_multi_comp.vhdl``).
+  Their schedules come from the project cache that ``WriteCompressorCache``
+  writes (``finn.util.compressor_sched``), named by its absolute path.
 """
 
 import numpy as np
@@ -28,6 +33,7 @@ from typing import Any
 
 from finn.custom_op.fpgadataflow.dotprod import STREAMED_MEM_MODES, DotProd
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
+from finn.util import compressor_sched
 from finn.util.basic import (
     DSP_VERSIONS,
     get_dsp_block,
@@ -57,6 +63,27 @@ RTL_FILES = [
     "crop/hdl/crop.sv",
     "dotp/hdl/dotprod.sv",
 ]
+
+#: LUTs of the operand slicing and fabric additions per multiplication with
+#: compressor trees, relative to binary adder trees: fitted to the out-of-context
+#: synthesis of test_dotprod_res_estimate (DSP48E2 cases, est/syn 0.82 to 1.19);
+#: dotp_add_multi alone takes 50 to 91 % of the tree's LUTs
+#: (test_dotp_add_multi_compressor_luts).
+COMPRESSOR_LUT_SCALE = 0.55
+
+#: The compressor trees: the SV netlist builder, then the VHDL schedule reader
+#: and adder (VHDL-2019), instantiated by dotp_add_multi.
+COMPRESSOR_FILES = [
+    "arith/compressor_pkg.sv",
+    "arith/compressor_counters.sv",
+    "arith/compress_core.sv",
+    "arith/schedule_core.vhdl",
+    "arith/add_multi_comp.vhdl",
+]
+
+#: compressor_sched.FAMILIES key of the fabric beside a DSP slice version,
+#: as fabric_family() of dotp_pkg.sv
+_FAMILY = {1: "7series", 2: "ultrascale", 3: "versal"}
 
 _BANK_KEYS = ("NB", "K", "SKEW", "Q", "G", "PHASE", "ROW_OR", "ADDR_REG", "CAP")
 
@@ -102,6 +129,46 @@ def lane_count(
     guard = int(not x_narrow) if x_signed else 1
     lw = x_width + y_width - int(x_signed or y_signed)
     return 1 if aw < x_width + guard else 1 + (aw - guard - x_width) // lw
+
+
+def add_multi_configs(
+    ver: int,
+    lanes: int,
+    simd: int,
+    x_width: int,
+    x_signed: bool,
+    x_narrow: bool,
+    y_width: int,
+    y_signed: bool,
+    accu_width: int,
+) -> set[tuple[int, int, bool]]:
+    """The (N, ARG_WIDTH, signed) of the dotp_add_multi instances of one
+    lane-sliced core dotp.sv: per lane in use, the low part (unsigned, of the
+    lane width) and the high part (2-bit signed) unless the lane needs none,
+    each summed over SIMD. Mirrors sliceLanes() and hi_width() of dotp.sv."""
+    aw = 25 + 2 * (ver > 1)
+    pw = 58 if ver == 3 else 48
+    top_guard = int(not x_narrow) if x_signed else 1
+    min_lw = x_width + y_width - int(x_signed or y_signed)
+    num = lane_count(ver, x_width, x_signed, x_narrow, y_width, y_signed)
+    slack = aw - (top_guard + x_width + (num - 1) * min_lw)
+    offsets = [0]
+    for i in range(1, num):
+        extra = (slack + (num - 1 - i)) // (num - i)
+        offsets.append(offsets[-1] + min_lw + extra)
+        slack -= extra
+    offsets.append(min(offsets[-1] + accu_width, pw))
+    # the lanes of the last of the 1 + (lanes-1)//num cores may leave the
+    # lowest num*cores - lanes slices unused
+    pipes = 1 + (lanes - 1) // num
+    first = 0 if pipes > 1 else num - lanes
+    configs = set()
+    for i in range(first, num):
+        lo_width = offsets[i + 1] - offsets[i]
+        configs.add((simd, lo_width, False))
+        if not (accu_width <= lo_width and i == num - 1):
+            configs.add((simd, 2, True))
+    return configs
 
 
 def _split_mux_luts(r: int, bits: int) -> int:
@@ -153,6 +220,16 @@ class DotProd_rtl(DotProd, RTLBackend):
             # sub-beats per window, the window core's tap registers, or the
             # column buffers
             "windowImpl": ("s", False, "auto", {"auto", "window", "colbuf"}),
+            # fabric additions of the lane-sliced core: compressor trees (the
+            # default on all fabric families) or binary adder trees
+            "addMultiImpl": ("s", False, "compressor", {"compressor", "tree"}),
+            # schedule cache index of the compressor trees, set by
+            # WriteCompressorCache; empty: the schedules are computed at elaboration
+            "compressor_cache": ("s", False, ""),
+            # compressor trees in rtlsim (xsim only, synthesis always takes the
+            # netlist): "behavioral", a plain sum of the same latency and width
+            # (fast), or "netlist", the compressor trees as synthesized
+            "compressorSim": ("s", False, "behavioral", {"behavioral", "netlist"}),
         }
         my_attrs.update(DotProd.get_nodeattr_types(self))
         my_attrs.update(RTLBackend.get_nodeattr_types(self))
@@ -366,6 +443,13 @@ class DotProd_rtl(DotProd, RTLBackend):
             if ri > 1:
                 bank = generics(Spec(reorder.fm_size, ri, reorder.seq()))
                 g.update({"R_" + k: bank[k] for k in _BANK_KEYS})
+        if self.get_nodeattr("addMultiImpl") == "compressor":
+            # The index by its absolute path, as FINN's $readmemh files: the
+            # out-of-context synthesis runs of block design module references
+            # do not find it by plain name although registered as memory
+            # initialization file, unlike xsim and a project's top synthesis.
+            # Like the .dat files, this makes the packaged IP not relocatable.
+            g.update(COMPRESSOR=1, CACHE='"%s"' % self.get_nodeattr("compressor_cache"))
         if lw.crop.any():
             oh, ow, mh = lw.out_full_shape
             g.update(
@@ -378,6 +462,54 @@ class DotProd_rtl(DotProd, RTLBackend):
                 OCROP_W=lw.crop.left,
             )
         return g
+
+    def narrow_weights(self, model: ModelWrapper) -> bool:
+        """Whether the weights never take the most negative value of their
+        type: constant weights (not dynamic, not runtime-writeable) above
+        it."""
+        w = model.get_initializer(self.onnx_node.input[1])
+        return bool(
+            w is not None
+            and self.get_nodeattr("mem_mode") != "dynamic"
+            and not self.get_nodeattr("runtime_writeable_weights")
+            and float(np.min(w)) > self.get_input_datatype(1).min()
+        )
+
+    def _compressor(self) -> bool:
+        """Whether the fabric additions are compressor trees."""
+        return self.get_nodeattr("addMultiImpl") == "compressor"
+
+    def get_add_multi_configs(
+        self, model: ModelWrapper, fpgapart: str
+    ) -> list[tuple[str, int, int, bool]]:
+        """The compressor_sched keys (family, N, ARG_WIDTH, signed) of the
+        compressor trees of the layer, none with addMultiImpl = "tree" or on
+        the DSP58 INT8 core, which adds in its DSP cascade. Mirrors the core
+        selection of dotp_axi.sv."""
+        if self.get_nodeattr("addMultiImpl") != "compressor":
+            return []
+        ver = DSP_VERSIONS[resolve_dsp_block(self, fpgapart or None, record=False)]
+        idt, wdt = self.get_input_datatype(0), self.get_input_datatype(1)
+        a, w, sa = idt.bitwidth(), wdt.bitwidth(), idt.signed()
+        acc = self.get_output_datatype().bitwidth()
+        narrow = self.narrow_weights(model)
+        pumped = int(self.get_nodeattr("pumpedCompute"))
+        dsp_simd = (int(self.get_nodeattr("SIMD")) + pumped) // (1 + pumped)
+        chain = (dsp_simd + 2) // 3
+        pe = int(self.get_nodeattr("PE"))
+        int8_fit = ver == 3 and w <= 8 and a + (not sa) <= 9
+        if self.get_lowering().lanes:
+            lanes = self.get_pixel_lanes()
+            num = lane_count(ver, a, sa, False, w, True)
+            if int8_fit and lanes * chain <= -(-lanes // num) * dsp_simd:
+                return []
+            configs = add_multi_configs(ver, lanes, dsp_simd, a, sa, False, w, True, acc)
+        else:
+            num = lane_count(ver, w, True, narrow, a, sa)
+            if int8_fit and num <= 3:
+                return []
+            configs = add_multi_configs(ver, pe, dsp_simd, w, True, narrow, a, sa, acc)
+        return sorted((_FAMILY[ver], n, aw, signed) for n, aw, signed in configs)
 
     def _segment_len(self, dsp_block: str, clk: float) -> int:
         """DSP58 chain segment meeting the clock: ~0.741 ns through the first
@@ -452,7 +584,8 @@ class DotProd_rtl(DotProd, RTLBackend):
         """dotp_axi and the control of the composite, fitted to out-of-context
         synthesis (test_dotprod_res_estimate): the output queue (a LUT per
         result bit, half behind the DSP58 INT8 core), per multiplication the
-        operand slicing of the lane-sliced core (plus the tile buffer of
+        operand slicing and fabric additions of the lane-sliced core (scaled by
+        COMPRESSOR_LUT_SCALE for compressor trees; plus the tile buffer of
         TH > 1), the window's tap selection and width split, pad, crop and the reorders'
         control."""
         pe, simd = int(self.get_nodeattr("PE")), int(self.get_nodeattr("SIMD"))
@@ -465,7 +598,10 @@ class DotProd_rtl(DotProd, RTLBackend):
         if is_int8:
             luts = 100 + rows * acc // 2 + rows * simd // 2
         else:
-            luts = 100 + rows * acc + (6 + a + w + (2 * w if th > 1 else 0)) * rows * simd
+            # the operand slicing and the fabric additions per multiplication:
+            # compressor trees take about half the LUTs of binary adder trees
+            per_mul = (6 + a + w) * (COMPRESSOR_LUT_SCALE if self._compressor() else 1)
+            luts = 100 + rows * acc + int((per_mul + (2 * w if th > 1 else 0)) * rows * simd)
         lw = self.get_lowering()
         if lw.pad.any():
             luts += 30
@@ -500,14 +636,7 @@ class DotProd_rtl(DotProd, RTLBackend):
             raise ValueError(f"{self.onnx_node.name}: {'; '.join(errs)}")
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
         self.generate_params(model, code_gen_dir)
-        w = model.get_initializer(self.onnx_node.input[1])
-        wdt = self.get_input_datatype(1)
-        narrow = (
-            w is not None
-            and self.get_nodeattr("mem_mode") != "dynamic"
-            and not self.get_nodeattr("runtime_writeable_weights")
-            and float(np.min(w)) > wdt.min()
-        )
+        narrow = self.narrow_weights(model)
         top = self.get_verilog_top_module_name()
         values: dict[str, Any] = {
             "TOP_MODULE_NAME": top,
@@ -522,6 +651,8 @@ class DotProd_rtl(DotProd, RTLBackend):
                 value = "'{%s}" % ", ".join(map(str, value))
             lines.append("\t\t.%s(%s)" % (key, value))
         values["GENERICS"] = ",\n".join(lines)
+        sim_behav = self._compressor() and self.get_nodeattr("compressorSim") == "behavioral"
+        values["COMPRESSOR_BEHAVIORAL"] = int(sim_behav)
         hdl = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/dotp/hdl")
         for template, suffix in (
             ("dotprod_template.v", ".v"),
@@ -545,10 +676,20 @@ class DotProd_rtl(DotProd, RTLBackend):
         else:
             code_gen_dir = rtllib = ""
         top = self.get_nodeattr("gen_top_module")
-        return [rtllib + f for f in RTL_FILES] + [
-            f"{code_gen_dir}{top}_core.sv",
-            f"{code_gen_dir}{top}.v",
-        ]
+        files = [rtllib + f for f in RTL_FILES]
+        if self.get_nodeattr("addMultiImpl") == "compressor":
+            files[1:1] = [rtllib + f for f in COMPRESSOR_FILES]
+        files += [f"{code_gen_dir}{top}_core.sv", f"{code_gen_dir}{top}.v"]
+        return files + self.get_compressor_cache_files(abspath)
+
+    def get_compressor_cache_files(self, abspath: bool = False) -> list[str]:
+        """The project's compressor schedule cache, the index and its schedule
+        files, read during the VHDL elaboration. Empty without a cache."""
+        index = self.get_nodeattr("compressor_cache")
+        if self.get_nodeattr("addMultiImpl") != "compressor" or not index:
+            return []
+        files = [str(f) for f in compressor_sched.cache_files(index)]
+        return files if abspath else [os.path.basename(f) for f in files]
 
     def adapt_for_loop_body(self, input_types: Any) -> None:
         """Weights indexed per loop iteration (mlo_max_iter, set by
@@ -565,6 +706,20 @@ class DotProd_rtl(DotProd, RTLBackend):
         """The kernel as a module reference, its ap_clk2x on ap_clk unless
         the compute is pumped."""
         cmd += ["add_files -norecurse %s" % f for f in self.get_rtl_file_list(abspath=True)]
+        if self.get_nodeattr("addMultiImpl") == "compressor":
+            rtllib = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib")
+            vhdl = " ".join(
+                os.path.join(rtllib, f) for f in COMPRESSOR_FILES if f.endswith(".vhdl")
+            )
+            cmd.append("set_property FILE_TYPE {VHDL 2019} [get_files {%s}]" % vhdl)
+            cache = self.get_compressor_cache_files(abspath=True)
+            if cache:
+                # read during elaboration: the packaged IP carries memory
+                # initialization files along
+                cmd.append(
+                    "set_property FILE_TYPE {Memory Initialization Files} [get_files {%s}]"
+                    % " ".join(cache)
+                )
         name = self.onnx_node.name
         cell = name if hier is None else f"{hier}/{name}"
         cmd.append(
