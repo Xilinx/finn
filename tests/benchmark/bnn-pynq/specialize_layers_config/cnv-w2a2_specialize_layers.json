@@ -3,63 +3,69 @@
   "Thresholding_0": {
     "preferred_impl_style": "rtl"
   },
-  "ConvolutionInputGenerator_0": {
-    "preferred_impl_style": "rtl"
-  },
-  "MVAU_0": {
+  "DotProd_0": {
     "preferred_impl_style": "hls",
     "mem_mode": "internal_embedded"
   },
-  "ConvolutionInputGenerator_1": {
+  "Thresholding_1": {
     "preferred_impl_style": "rtl"
   },
-  "MVAU_1": {
+  "DotProd_1": {
     "preferred_impl_style": "hls",
     "mem_mode": "internal_embedded"
+  },
+  "Thresholding_2": {
+    "preferred_impl_style": "rtl"
   },
   "Pool_0": {
     "preferred_impl_style": "hls"
   },
-  "ConvolutionInputGenerator_2": {
-    "preferred_impl_style": "rtl"
-  },
-  "MVAU_2": {
+  "DotProd_2": {
     "preferred_impl_style": "hls",
     "mem_mode": "internal_embedded"
   },
-  "ConvolutionInputGenerator_3": {
+  "Thresholding_3": {
     "preferred_impl_style": "rtl"
   },
-  "MVAU_3": {
+  "DotProd_3": {
     "preferred_impl_style": "hls",
     "mem_mode": "internal_embedded"
+  },
+  "Thresholding_4": {
+    "preferred_impl_style": "rtl"
   },
   "Pool_1": {
     "preferred_impl_style": "hls"
   },
-  "ConvolutionInputGenerator_4": {
+  "DotProd_4": {
+    "preferred_impl_style": "hls",
+    "mem_mode": "internal_embedded"
+  },
+  "Thresholding_5": {
     "preferred_impl_style": "rtl"
   },
-  "MVAU_4": {
+  "DotProd_5": {
     "preferred_impl_style": "hls",
     "mem_mode": "internal_embedded"
   },
-  "ConvolutionInputGenerator_5": {
+  "Thresholding_6": {
     "preferred_impl_style": "rtl"
   },
-  "MVAU_5": {
+  "DotProd_6": {
     "preferred_impl_style": "hls",
     "mem_mode": "internal_embedded"
   },
-  "MVAU_6": {
+  "Thresholding_7": {
+    "preferred_impl_style": "rtl"
+  },
+  "DotProd_7": {
     "preferred_impl_style": "hls",
     "mem_mode": "internal_embedded"
   },
-  "MVAU_7": {
-    "preferred_impl_style": "hls",
-    "mem_mode": "internal_embedded"
+  "Thresholding_8": {
+    "preferred_impl_style": "rtl"
   },
-  "MVAU_8": {
+  "DotProd_8": {
     "preferred_impl_style": "hls",
     "mem_mode": "internal_embedded"
   },

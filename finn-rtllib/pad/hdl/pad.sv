@@ -7,10 +7,11 @@
  * @description
  *	Pads frames of IH x IW image positions by PAD_N/PAD_S rows and PAD_W/PAD_E
  *	columns. Every position carries C channels in CF = C/PE folds of PE
- *	elements. Image positions consume input, all others are padding: zeros or,
- *	with TOKENS, the token tables TOKENS_W (PAD_W tokens) and TOKENS_E (PAD_E
- *	tokens) on the W/E edges, which requires PAD_N = PAD_S = 0. A 1D sequence
- *	has IH = 1. The geometry is static; the counter widths follow from it.
+ *	elements. Image positions consume input, all others are padding: elements
+ *	of PAD_VALUE (zero by default) or, with TOKENS, the token tables
+ *	TOKENS_W (PAD_W tokens) and TOKENS_E (PAD_E tokens) on the W/E edges,
+ *	which requires PAD_N = PAD_S = 0. A 1D sequence has IH = 1. The
+ *	geometry is static; the counter widths follow from it.
  *	Without any padding, the input passes through as is.
  ***************************************************************************/
 
@@ -25,6 +26,7 @@ module pad #(
 	int unsigned  PAD_S = 0,	// padding rows below the image
 	int unsigned  PAD_W = 0,	// padding columns left of the image
 	int unsigned  PAD_E = 0,	// padding columns right of the image
+	logic [W-1:0]  PAD_VALUE = '0,	// element of the padding (rows and, without tokens, columns)
 
 	bit  EAGER  = 1,	// emit leading padding without waiting for the first input of a frame
 	bit  TOKENS = 0,	// W/E padding from TOKENS_W/TOKENS_E rather than zeros, requires PAD_N = PAD_S = 0
@@ -145,7 +147,7 @@ module pad #(
 		//=== Pad Data ==========================================================
 		uwire fold_t  pad_dat;
 		if(!TOKENS || (PAD_W + PAD_E == 0)) begin : genZeroPad
-			assign	pad_dat = '0;
+			assign	pad_dat = {PE{PAD_VALUE}};
 		end : genZeroPad
 		else begin : genTokenPad
 			localparam int unsigned  MAX_TOKENS = (PAD_W > PAD_E)? PAD_W : PAD_E;
@@ -175,7 +177,7 @@ module pad #(
 			endfunction : INIT_PAD_FOLDS
 			localparam pad_folds_t  PAD_FOLDS = INIT_PAD_FOLDS();
 
-			assign	pad_dat = yfwd? PAD_FOLDS[{east, PIdx[PIDX_BITS-1:0]}] : '0;
+			assign	pad_dat = yfwd? PAD_FOLDS[{east, PIdx[PIDX_BITS-1:0]}] : {PE{PAD_VALUE}};
 		end : genTokenPad
 
 		//=== Input Sidestep Register ===========================================

@@ -76,6 +76,18 @@ def test_window_cycles_bounds():
         assert max(busy, win.in_beats) <= win.cycles("shift") <= win.cycles("mux"), win
 
 
+def test_window_split_holds_each_sub_beat():
+    """A consumer splitting each sub-beat into R beats stretches the busy
+    cycles of a window R times; the chain is free once the last sub-beat is
+    loaded, so the gap overlaps its R - 1 further beats."""
+    for win in geometries():
+        split = Window(**{**win.__dict__, "split": 3})
+        busy = win.subbeats * win.nf
+        for gap in range(6):
+            assert split.period(gap, "mux") == max(3 * busy, 3 * busy - 2 + gap), win
+        assert split.weight_order(2) == win.weight_order(2), win
+
+
 def test_window_weight_order_matches_beat_order():
     rng = np.random.default_rng(0)
     simd = 2
@@ -123,8 +135,110 @@ def test_window_storage():
         dict(h=2, w=8, cf=1, kh=3, kw=3),  # kernel taller than the input
         dict(h=8, w=8, cf=1, kh=3, kw=3, lanes=4),  # OW = 6 not divisible by 4
         dict(h=8, w=8, cf=0, kh=3, kw=3),  # no channel folds
+        dict(h=8, w=8, cf=1, kh=3, kw=3, split=0),  # no beats per sub-beat
     ],
 )
 def test_window_rejects_invalid_geometry(kwargs):
     with pytest.raises(ValueError):
         Window(**kwargs)
+
+
+# (H, W, KH, KW, SH, SW, G, NF) of the colbuf_window_tb configurations with the
+# cycles per frame its full-rate runs measure (xsim 2026.1)
+COLBUF_TB = [
+    ((5, 6, 3, 3, 1, 1, 3, 1), 30),
+    ((6, 12, 3, 6, 1, 2, 3, 4), 152),
+    ((5, 20, 3, 12, 1, 4, 1, 5), 540),
+    ((5, 24, 3, 24, 1, 8, 3, 3), 138),
+    ((3, 48, 3, 48, 1, 16, 1, 2), 144),
+    ((4, 36, 3, 24, 1, 8, 3, 2), 154),
+    ((7, 15, 3, 9, 2, 3, 3, 2), 111),
+    ((9, 14, 2, 4, 2, 2, 4, 1), 126),
+    ((3, 17, 1, 6, 1, 2, 2, 3), 177),
+    ((6, 10, 3, 6, 3, 4, 2, 1), 60),
+    ((4, 9, 4, 9, 1, 3, 1, 2), 36),
+    ((5, 16, 3, 8, 1, 2, 4, 3), 122),
+]
+
+
+def colbuf(cfg: tuple[int, ...], split: int = 1) -> Window:
+    h, w, kh, kw, sh, sw, g, nf = cfg
+    return Window(h, w, 1, kh, kw, sh, sw, 1, 1, 1, g, nf, split=split, colbuf=True)
+
+
+@pytest.mark.parametrize("cfg,cycles", COLBUF_TB)
+def test_colbuf_cycles_match_colbuf_window_tb(cfg, cycles):
+    assert colbuf(cfg).cycles() == cycles
+
+
+def colbuf_geometries() -> list[Window]:
+    """A sweep over strides, columns per sub-beat, replays and widths."""
+    out = []
+    for kh, kw, sh, sw, nf, w in itertools.product(
+        (1, 2, 3), (3, 6, 12), (1, 2), (1, 2, 3, 4, 8), (1, 3), (12, 25)
+    ):
+        for g in (c for c in range(1, kw + 1) if kw % c == 0):
+            try:
+                out.append(Window(kh + 4, w, 1, kh, kw, sh, sw, nf=nf, g=g, colbuf=True))
+            except ValueError:
+                pass
+    return out
+
+
+def test_colbuf_serves_every_window_at_its_bounds():
+    """Every sub-beat is loaded after the last word it reads and at least
+    ``split`` cycles after the one before; a frame takes at least its input
+    words and its sub-beats, and at most both in turn."""
+    for win in colbuf_geometries():
+        for split in (1, 2):
+            w = Window(**{**win.__dict__, "split": split})
+            frames = 3
+            avail = np.zeros(frames * w.h * w.w, dtype=np.int64)
+            load, accept, need = w.colbuf_run(avail)
+            per_frame = w.oh * w.ow * w.nf * w.subbeats
+            assert load.size == frames * per_frame, w
+            assert (np.diff(load) >= split).all() and (np.diff(accept) >= 1).all(), w
+            assert (load >= accept[need] + 2).all(), w
+            busy = per_frame * split
+            assert max(busy, w.h * w.w) <= w.cycles() <= busy + w.h * w.w, w
+
+
+def test_colbuf_keeps_im2col_order_of_folded_channels():
+    """Channel folds as columns: a feature map of C = CF*E channels per pixel
+    seen as CF columns of E channels serves the elements of a window in the
+    im2col order (kh, kw, c) of the original geometry, permuted by
+    weight_order, for every G; column buffers serve the same order."""
+    rng = np.random.default_rng(1)
+    h, w, c, e, kh, kw, sw = 5, 6, 8, 2, 3, 3, 1
+    cf = c // e
+    img = rng.integers(0, 1000, size=(h, w, c))
+    folded = img.reshape(h, w * cf, e)
+    for g in (g for g in range(1, kw * cf + 1) if (kw * cf) % g == 0):
+        win = Window(h, w * cf, 1, kh, kw * cf, sw=sw * cf, g=g)
+        order = win.weight_order(e)
+        assert Window(**{**win.__dict__, "colbuf": True}).weight_order(e) == order
+        for oh, ow in ((0, 0), (h - kh, w - kw)):
+            im2col = img[oh : oh + kh, ow : ow + kw, :].reshape(-1)
+            beats = [
+                folded[oh + k, ow * cf + j * g + x, s]
+                for j in range(win.subbeats)
+                for x in range(g)
+                for k in range(kh)
+                for s in range(e)
+            ]
+            assert list(im2col[order]) == beats
+
+
+def test_colbuf_storage():
+    win = colbuf((5, 24, 3, 24, 1, 8, 3, 3))
+    st = win.storage(simd=8, elem_width=2)
+    assert win.colbuf_depth == 8 + 3
+    assert st["tap_chain_bits"] == 0
+    assert st["colbuf_bits"] == 3 * 11 * 3 * 16
+    assert st["row_buffer_bits"] == 2 * 24 * 16
+
+
+def test_colbuf_rejects_lanes_folds_and_dilation():
+    for kwargs in (dict(lanes=2), dict(cf=2), dict(dh=2), dict(dw=2)):
+        with pytest.raises(ValueError):
+            Window(**{**dict(h=8, w=12, cf=1, kh=3, kw=3, g=3, colbuf=True), **kwargs})

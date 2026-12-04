@@ -38,8 +38,10 @@ from finn.util.fpgadataflow import is_hls_node, is_rtl_node
 def dataflow_performance(model: ModelWrapper, use_characterized: bool = False) -> dict[str, Any]:
     """Extract key performance indicators from given model with dataflow nodes.
     Note that the latency (critical path) analysis is very pessimistic, it
-    assumes no overlap between executions and simply sums the expected cycles
-    for each node along the critical path.
+    assumes no overlap between executions and simply sums the expected
+    latency (latency_estimate, the cycles of a single sample through the node;
+    cycles_estimate where it is not annotated) of each node along the
+    critical path.
 
     Preconditions:
     - model consists of HLS/RTL nodes, exception are Shuffle nodes
@@ -72,8 +74,10 @@ def dataflow_performance(model: ModelWrapper, use_characterized: bool = False) -
                 # the period DeriveTokenAccessVectors stored with the TAVs; 0
                 # for a node that has not been characterized
                 node_cycles = inst.get_nodeattr("io_chrc_period")
+                node_latency = node_cycles
             else:
                 node_cycles = int(inst.get_nodeattr("cycles_estimate"))
+                node_latency = max(int(inst.get_nodeattr("latency_estimate")), node_cycles)
             if node_cycles > max_cycles:
                 max_cycles = node_cycles
                 max_node_name = node.name
@@ -87,7 +91,7 @@ def dataflow_performance(model: ModelWrapper, use_characterized: bool = False) -
                     # find max of any of predecessors
                     pred_latencies = map(lambda x: latency_at_node_output[x.name], predecessors)
                     max_pred_latency = max(pred_latencies)
-                latency_at_node_output[node.name] = node_cycles + max_pred_latency
+                latency_at_node_output[node.name] = node_latency + max_pred_latency
     critical_path_cycles = max(latency_at_node_output.values())
     return {
         "critical_path_cycles": int(critical_path_cycles),

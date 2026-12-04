@@ -281,7 +281,7 @@ def rtlsim_multi_io(
         # Remove the per-output watchdogs so they do not outlive this data pass.
         # sim.watchdogs is persistent; a leftover (already-exhausted) watchdog
         # would keep ticking and prematurely abort any later sim.run(), e.g. a
-        # post-hook AXI-Lite weight read-back (see test_fpgadataflow_mvau).
+        # post-hook AXI-Lite weight read-back (see test_fpgadataflow_dotprod_stitched).
         for watchdog in watchdogs:
             if watchdog in sim.watchdogs:
                 sim.remove_watchdog(watchdog)

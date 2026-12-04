@@ -43,8 +43,8 @@
  *  read pipeline must run freely, so reads are issued against credits into
  *  a small queue behind it.
  *
- *  Used by the tiled MVU (finn-rtllib/mvu/mvu_vvu_axi.sv with TH > 1: the
- *  activation replay and the output reordering), the RTL eltwise core
+ *  Used by the DotProd composition (finn-rtllib/dotp/hdl/dotprod.sv: the
+ *  read nest, the TH replay and the output reordering), the RTL eltwise core
  *  (constant replay) and Where (finn-rtllib/where), all with B = I = 1;
  *  the buffer sizing is mirrored in Python by
  *  finn.util.input_gen.input_gen_buffer_depth().

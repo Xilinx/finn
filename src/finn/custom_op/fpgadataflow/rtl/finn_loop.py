@@ -67,7 +67,7 @@ def collect_ip_dirs(model, ipstitch_path):
         ), """The directory that should
         contain the generated ip blocks doesn't exist."""
         ip_dirs += [ip_dir_value]
-        if node.op_type.startswith("MVAU"):
+        if node.op_type.startswith("DotProd"):
             if node_inst.get_nodeattr("mem_mode") == "internal_decoupled":
                 need_memstreamer = True
     ip_dirs += [ipstitch_path + "/ip"]
@@ -463,9 +463,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
                 inst.generate_params(loop_body, path)
                 param_file = "{}/memblock.dat".format(path)
                 new_param_file = "{}/{}_memblock_{}.dat".format(path, param_node.op_type, iter)
-                if param_node.op_type.startswith("MVAU") or param_node.op_type.startswith(
-                    "Elementwise"
-                ):
+                if param_node.op_type.startswith(("DotProd", "Elementwise")):
                     # rename so it doesn't get overwritten
                     shutil.move(param_file, new_param_file)
                 elif param_node.op_type.startswith("Thresholding"):
@@ -492,7 +490,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
                 else:
                     raise Exception
 
-            if param_node.op_type.startswith("MVAU"):
+            if param_node.op_type.startswith("DotProd"):
                 # Concatenate the per-iteration weights, padding each layer up to the
                 # AXI-bus offset (LAYER_OFFS in fetch_weights.sv) so that the DDR
                 # image built from this .dat reads layer i from i*LAYER_OFFS. The
@@ -513,7 +511,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
             elif param_node.op_type.startswith("Elementwise"):
                 # Concatenate the per-iteration .dat files back-to-back into the
                 # single memblock the memstream reads (no DDR padding here, unlike
-                # the MVAU path above).
+                # the DotProd path above).
                 param_file = "{}/memblock_{}_id_{}.dat".format(path, param_node.op_type, i + 1)
                 with open(param_file, "w") as outfile:
                     for iter in range(iteration):
@@ -696,7 +694,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
                     # folded_input_shape is [*numInputVectors, CF, PE].
                     tap_rep = int(np.prod(node_inst.get_folded_input_shape(0)[:-2]))
                 # Emit one stream tap per parameter graph-input of this node.
-                # Single-param ops (MVAU/Thresholding/Elementwise) yield one
+                # Single-param ops (DotProd/Thresholding/Elementwise) yield one
                 # tap. Requant packs scale+bias into a single unified memstream
                 # driven by the tap for input[1]; input[2] (bias) is internal
                 # to the struct and does not get its own tap.
@@ -919,7 +917,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
                 and any(attr.name == "mlo_max_iter" and attr.i > 0 for attr in node.attribute)
             )
             or (
-                node.op_type == "MVAU_rtl"
+                node.op_type in ("DotProd_rtl",)
                 and any(attr.name == "mlo_max_iter" and attr.i > 0 for attr in node.attribute)
             )
             or (

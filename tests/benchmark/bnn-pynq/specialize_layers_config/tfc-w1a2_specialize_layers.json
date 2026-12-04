@@ -3,19 +3,28 @@
   "Thresholding_0": {
     "preferred_impl_style": "rtl"
   },
-  "MVAU_0": {
+  "DotProd_0": {
     "preferred_impl_style": "hls",
     "mem_mode": "internal_embedded"
   },
-  "MVAU_1": {
+  "Thresholding_1": {
+    "preferred_impl_style": "rtl"
+  },
+  "DotProd_1": {
     "preferred_impl_style": "hls",
     "mem_mode": "internal_embedded"
   },
-  "MVAU_2": {
+  "Thresholding_2": {
+    "preferred_impl_style": "rtl"
+  },
+  "DotProd_2": {
     "preferred_impl_style": "hls",
     "mem_mode": "internal_embedded"
   },
-  "MVAU_3": {
+  "Thresholding_3": {
+    "preferred_impl_style": "rtl"
+  },
+  "DotProd_3": {
     "preferred_impl_style": "hls",
     "mem_mode": "internal_embedded"
   },

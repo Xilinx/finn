@@ -11,10 +11,10 @@
  *	accumulation lengths (tlast) and pumped compute. Tiled configurations
  *	(TH > 1) feed one weight tile in WSIMD-wide beats per step of TH
  *	activation vectors. Random gaps on all streams and random output
- *	backpressure. The FINN mvu_axi_tb (T0-T20) and vvu_axi_tb geometries
- *	are included with SF = MW/SIMD steps per dot product; their NF replay
- *	and output reordering belong to the producer and consumer of the
- *	streams, see dotp_mvu_tb for the equivalence with mvu_vvu_axi.
+ *	backpressure. The geometries of the former FINN MVU and VVU testbenches
+ *	(T0-T20 and the VVU cases) are included with SF = MW/SIMD steps per dot
+ *	product; their NF replay and output reordering belong to the producer
+ *	and consumer of the streams (the DotProd composition, dotprod.sv).
  *	Prints a final RESULT line.
  *
  *	The configurations are plain arrays: xsim mis-evaluates runtime member
@@ -30,8 +30,8 @@ module dotp_axi_tb;
 	//-----------------------------------------------------------------------
 	// Untiled Configurations
 	//  0- 8: FinnLib dense, random lengths
-	//  9-14: mvu_axi_tb T0, T1, T9, T10, T19, T20
-	// 15-16: vvu_axi_tb 5x5 window, a PE-parallel VVU
+	//  9-14: former MVU testbench T0, T1, T9, T10, T19, T20
+	// 15-16: former VVU testbench 5x5 window, a PE-parallel VVU
 	// 17-18: pumped dense
 	// 19-28: pixel lanes (LANES > 1 or per channel off DSP58), INT8 sidestep, pumped
 	localparam int unsigned  TEST_COUNT = 29;
@@ -51,7 +51,7 @@ module dotp_axi_tb;
 	//-----------------------------------------------------------------------
 	// Tiled Configurations (TH > 1)
 	//  0- 5: FinnLib, random lengths
-	//  6-20: mvu_axi_tb T2-T8, T11-T18
+	//  6-20: former MVU testbench T2-T8, T11-T18
 	localparam int unsigned  TILED_COUNT = 21;
 	localparam int unsigned  T_VERSION[TILED_COUNT] = '{ 2, 2, 1, 3, 3, 2,  2, 2, 2, 2, 2, 2, 1, 3, 3, 3, 3, 3, 2, 2, 2 };
 	localparam int unsigned  T_PE     [TILED_COUNT] = '{ 3, 4, 2, 3, 2, 5,  2, 1, 2, 2, 2, 2, 2, 2, 4, 2, 2, 2, 2, 2, 3 };

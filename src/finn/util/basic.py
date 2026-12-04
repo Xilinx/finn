@@ -533,7 +533,7 @@ def get_dsp_block(fpgapart: str) -> str:
         return "DSP48E2"
 
 
-#: VERSION parameter of the DSP-based RTL cores (mvu.sv, requant.sv) per DSP block
+#: VERSION parameter of the DSP-based RTL cores (dotp.sv, requant.sv) per DSP block
 DSP_VERSIONS = {"DSP48E1": 1, "DSP48E2": 2, "DSP58": 3}
 
 
@@ -570,7 +570,7 @@ def get_dsp_datapath_limits(dsp_block):
     """Return the maximum (activation, weight, accumulator) operand widths in bits
     that fit the datapath of the given DSP block. These correspond to the DSP B, A
     and P ports respectively. Widths exceeding these limits would be silently
-    truncated (or fail synthesis) if mapped onto the DSP-based RTL MVU."""
+    truncated (or fail synthesis) if mapped onto the DSP-based RTL dot-product core."""
     if dsp_block == "DSP58":
         max_act_width, max_weight_width, max_acc_width = 24, 27, 58
     elif dsp_block == "DSP48E2":

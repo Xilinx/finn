@@ -45,12 +45,12 @@ from qonnx.transformation.general import (
 from qonnx.transformation.infer_data_layouts import InferDataLayouts
 from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
-from qonnx.transformation.lower_convs_to_matmul import LowerConvsToMatMul
 from qonnx.util.cleanup import cleanup as qonnx_cleanup
 
 import finn.core.onnx_exec as oxe
 import finn.transformation.fpgadataflow.convert_to_hw_layers as to_hw
 import finn.transformation.streamline.absorb as absorb
+from finn.transformation.bipolar_to_xnor import ConvertBipolarToXnorPopcount
 from finn.transformation.fpgadataflow.compile_cppsim import CompileCppSim
 from finn.transformation.fpgadataflow.minimize_accumulator_width import (
     MinimizeAccumulatorWidth,
@@ -71,17 +71,15 @@ from finn.util.test import get_test_model_trained
 
 @pytest.mark.fpgadataflow
 @pytest.mark.vivado
-# Standalone or fused thresholding-based activation
-@pytest.mark.parametrize("fused_activation", [True, False])
-def test_convert_to_hw_layers_cnv_w1a1(fused_activation):
+def test_convert_to_hw_layers_cnv_w1a1():
     build_dir = make_build_dir(prefix="test_convert_to_hw_layers_cnv_")
     try:
-        _test_convert_to_hw_layers_cnv_w1a1(fused_activation, build_dir)
+        _test_convert_to_hw_layers_cnv_w1a1(build_dir)
     finally:
         robust_rmtree(build_dir)
 
 
-def _test_convert_to_hw_layers_cnv_w1a1(fused_activation, build_dir):
+def _test_convert_to_hw_layers_cnv_w1a1(build_dir):
     export_onnx_path_cnv = f"{build_dir}/test_convert_to_hw_layers_cnv.onnx"
     cnv = get_test_model_trained("CNV", 1, 1)
     export_qonnx(cnv, torch.randn(1, 3, 32, 32), export_onnx_path_cnv)
@@ -94,13 +92,6 @@ def _test_convert_to_hw_layers_cnv_w1a1(fused_activation, build_dir):
     model = model.transform(GiveUniqueParameterTensors())
     model = model.transform(GiveReadableTensorNames())
     model = model.transform(Streamline())
-    model = model.transform(LowerConvsToMatMul())
-    model = model.transform(MakeMaxPoolNHWC())
-    model = model.transform(absorb.AbsorbTransposeIntoMultiThreshold())
-    model = model.transform(absorb.AbsorbConsecutiveTransposes())
-    model = model.transform(ConvertBipolarMatMulToXnorPopcount())
-    model = model.transform(Streamline())
-    model = model.transform(InferDataLayouts())
     # load one of the test vectors
     ref = importlib.files("finn.qnn-data") / "cifar10/cifar10-test-data-class3.npz"
     with importlib.as_file(ref) as fn:
@@ -112,53 +103,47 @@ def _test_convert_to_hw_layers_cnv_w1a1(fused_activation, build_dir):
     expected_ctx = oxe.execute_onnx(model, input_dict, True)
     expected = expected_ctx[model.get_first_global_out()]
 
-    # if we infer thresholding first, all MultiThresholds get converted to HW
-    # subsequently, the FC inference will generate passthrough MVAUs
-    if not fused_activation:
-        model = model.transform(to_hw.InferThresholdingLayer())
-        model = model.transform(absorb.AbsorbConsecutiveTransposes())
-
-    model = model.transform(to_hw.InferBinaryMatrixVectorActivation())
-    model = model.transform(to_hw.InferQuantizedMatrixVectorActivation())
+    # as in step_streamline: bipolar convolutions and MatMuls as XNOR
+    # popcounts, then every convolution and MatMul as an NHWC DotProd layer
+    # between Transposes, which cancel
+    model = model.transform(ConvertBipolarToXnorPopcount())
+    model = model.transform(Streamline())
+    model = model.transform(to_hw.InferDotProd())
+    model = model.transform(MakeMaxPoolNHWC())
+    model = model.transform(absorb.AbsorbTransposeIntoMultiThreshold())
+    model = model.transform(MakeMaxPoolNHWC())
+    model = model.transform(absorb.AbsorbConsecutiveTransposes())
+    model = model.transform(ConvertBipolarMatMulToXnorPopcount())
+    model = model.transform(Streamline())
+    model = model.transform(InferDataLayouts())
+    # the activations become standalone Thresholding layers
+    model = model.transform(to_hw.InferThresholdingLayer())
+    model = model.transform(absorb.AbsorbConsecutiveTransposes())
     model = model.transform(to_hw.InferPool())
-    model = model.transform(to_hw.InferConvInpGen())
     model = model.transform(SpecializeLayers("xc7z020clg400-1"))
-    for node in model.graph.node:
-        if node.op_type == "MVAU_hls":
-            inst = getCustomOp(node)
-            inst.set_nodeattr("mem_mode", "internal_decoupled")
-            mw = inst.get_nodeattr("MW")
-            mh = inst.get_nodeattr("MH")
-            if mh % 4 == 0:
-                pe = mh // 4
-            else:
-                pe = mh
-            inst.set_nodeattr("PE", pe)
-            if mw % 16 == 0:
-                simd = mw // 16
-            else:
-                simd = mw
-            inst.set_nodeattr("SIMD", simd)
-    # check topology status
-    finn_nodes = model.get_finn_nodes()
-    # Consolidated Pool absorbs its SWG, so 2 fewer SWG nodes vs. the old
-    # decomposed flow (6 conv SWGs remain, 2 pool SWGs are internal to Pool_hls).
-    if fused_activation:
-        assert len(finn_nodes) == 18
-    else:
-        assert len(finn_nodes) == 26
-        thr_nodes = model.get_nodes_by_op_type("Thresholding_rtl")
-        assert len(thr_nodes) == 9
+    for node in model.get_nodes_by_op_type("DotProd_hls"):
+        inst = getCustomOp(node)
+        mh = inst.get_nodeattr("OFMChannels")
+        inst.set_nodeattr("PE", mh // 4 if mh % 4 == 0 else mh)
+        # the largest SIMD up to 16 within the input channels
+        c = inst.get_nodeattr("IFMChannels")
+        inst.set_nodeattr("SIMD", max(d for d in range(1, 17) if c % d == 0))
+        assert inst.get_config_errors() == []
+    # check topology status: the 6 convolutions and 3 FC layers are DotProd
+    # layers (the 8 binary ones XNOR popcounts), each activation a
+    # standalone Thresholding layer, the max pools Pool layers
+    dp_nodes = model.get_nodes_by_op_type("DotProd_hls")
+    assert len(dp_nodes) == 9
+    insts = [getCustomOp(n) for n in dp_nodes]
+    assert [i.get_nodeattr("Kind") for i in insts] == ["conv"] * 6 + ["fc"] * 3
+    assert [i.is_xnor() for i in insts] == [False] + [True] * 8
+    assert len(model.get_nodes_by_op_type("Pool_hls")) == 2
+    # the input quantizer and the 8 hidden activations
+    assert len(model.get_nodes_by_op_type("Thresholding_rtl")) == 9
+    assert len(model.get_finn_nodes()) == 20
     non_finn_nodes = model.get_non_finn_nodes()
-    assert len(non_finn_nodes) == 5
     exp_non_finn_nodes = ["Transpose", "Transpose", "Reshape", "Mul", "Add"]
     assert [x.op_type for x in non_finn_nodes] == exp_non_finn_nodes
-    fc_nodes = model.get_nodes_by_op_type("MVAU_hls")
-    assert len(fc_nodes) == 9
-    swg_nodes = model.get_nodes_by_op_type("ConvolutionInputGenerator_rtl")
-    assert len(swg_nodes) == 6
-    mp_nodes = model.get_nodes_by_op_type("Pool_hls")
-    assert len(mp_nodes) == 2
     model = model.transform(MinimizeWeightBitWidth())
     model = model.transform(MinimizeAccumulatorWidth())
     # make sure the changed datatypes are propagated through the network

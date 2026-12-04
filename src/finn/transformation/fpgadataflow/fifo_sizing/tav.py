@@ -203,8 +203,8 @@ def flat_characteristic_leaf(rd, wr, label):
     """One run-length encoded leaf from two per-cycle 0/1 schedules.
 
     A nested tree is the natural way to write a schedule down when its phases
-    nest. Some do not: the MVAU's reads are aligned to the feature map and its
-    writes are not, and its last write wraps to cycle 0 of the next period,
+    nest. Some do not: a layer's reads may be aligned to the feature map and its
+    writes not, with its last write wrapping to cycle 0 of the next period,
     which no nesting can express. For those, building the two arrays and
     run-length encoding them once is both clearer and cheaper to traverse than a
     tree contorted to carry the interleaving structurally.

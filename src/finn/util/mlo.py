@@ -12,8 +12,8 @@ templates, so the RTL modules never hard-code them.
 from qonnx.core.datatype import DataType
 from qonnx.util.basic import roundup_to_integer_multiple
 
-# AXI-MM data bus width in bits of the DMA engines: fetch_weights (MVAU and
-# Elementwise weights from external memory) and the FINNLoop intermediate frames.
+# AXI-MM data bus width in bits of the DMA engines: fetch_weights (DotProd
+# and Elementwise weights from external memory) and the FINNLoop intermediate frames.
 DMA_DATA_BITS = 256
 
 # Number of intermediate feature-map slots in external memory that the FINNLoop

@@ -450,8 +450,7 @@ compilation transformations?
         be filled by every node.
 
         var: makes it possible to reuse the function for different c++ code generation.
-        I.e. if set to "ipgen" in MatrixVectorActivation additional PRAGMA defines are
-        added."""
+        I.e. if set to "ipgen", a node may add synthesis-only defines."""
         pass
 
     def read_npy_data(self):

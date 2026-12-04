@@ -58,11 +58,10 @@ Use these consistently, in code and in comments:
 |---|---|
 | PE | processing elements, output-channel parallelism |
 | SIMD | input-channel (lane) parallelism |
-| NF, SF | neuron fold (`MH/PE`), synapse fold (`MW/SIMD`) |
+| NF, SF | neuron fold (`MH/PE`), synapse fold (`MW/SIMD`) of a dot product |
 | CF | channel fold (`C/PE` or `C/SIMD`) |
-| TH | tiling height of the tiled MVU |
+| TH | tiling height: output pixels sharing a weight tile in `DotProd_rtl` |
 | IFM, OFM | input, output feature map |
-| MVAU, VVAU | matrix-vector, vector-vector activation unit |
+| DotProd | dot-product layer: `[pad] + input_gen + dotp` (replaces MVAU, VVAU, SWG) |
 | DWC | data width converter |
-| SWG | sliding window generator |
 | TMEM | threshold memory depth (`NumChannels/PE`) |

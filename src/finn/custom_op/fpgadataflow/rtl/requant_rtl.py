@@ -71,8 +71,8 @@ class Requant_rtl(Requant, RTLBackend):
         per loop iteration. When LoopRolling flags this node for MLO (it sets
         ``mlo_max_iter`` on the consumer of each per-iteration PARAMETER input),
         switch to ``internal_decoupled`` so scale+bias are streamed from the
-        unified param memstream instead (mirrors MVAU_rtl's
-        embedded->external_mem switch, but with Requant's own decoupled target
+        unified param memstream instead (mirrors DotProd_rtl's
+        switch to external_mem, but with Requant's own decoupled target
         mode). Gate on the per-node
         ``mlo_max_iter`` signal rather than the positional ``input_types``.
         """
@@ -715,7 +715,7 @@ class Requant_rtl(Requant, RTLBackend):
         # from node_name: inside a FINNLoop body the node is renamed between
         # generate_hdl (files carry the loop-prefixed name) and ipi time, so
         # the module name lives in gen_top_module / the filename, not in
-        # self.onnx_node.name (mirrors MVAU matrixvectoractivation.py:1176).
+        # self.onnx_node.name.
         file_suffix = suffix + "_memstream_wrapper.v"
         wrapper_fname = None
         for fname in os.listdir(code_gen_dir):
