@@ -8,7 +8,7 @@
  *	The stages of a matrix-vector product or convolution, each present only
  *	if the layer needs it:
  *
- *	  [crop] -> [pad] -> input_gen | window -> dotp_axi -> [input_gen] -> [crop]
+ *	  [crop] -> [pad] -> input_gen | window | colbuf_window -> dotp_axi -> [input_gen] -> [crop]
  *
  *	 - Input crop and pad: frames of IH x IW positions with C channels in
  *	   elements of E channels; the crop removes the negative pads of a
@@ -23,7 +23,11 @@
  *	   pixels for DEPTHWISE), each window WIN_NF times in S = KW/WIN_G
  *	   beats. A width split cuts each beat into WIN_R dot-product beats,
  *	   lowest elements first; every (S*WIN_R)-th beat completes a dot
- *	   product.
+ *	   product. With WIN_FOLD, the C/E channel folds of a pixel are
+ *	   adjacent columns of E channels: the window sees a feature map C/E
+ *	   times as wide, and KW and SW count these columns. With WIN_COLBUF
+ *	   (dense, WIN_FOLD), the column buffers of colbuf_window serve the
+ *	   windows from memory instead of the window core's tap registers.
  *	 - Dot products: dotp_axi, dense or per channel (DEPTHWISE) with LANES
  *	   pixel lanes, TH tiling; weights from s_axis_weights.
  *	 - Output reorder: input_gen over elements of PE results (R_*), taking
@@ -95,6 +99,8 @@ module dotprod #(
 	int unsigned  WIN_G = KW,	// kernel columns per beat
 	int unsigned  WIN_NF = 1,	// replays of each window
 	int unsigned  WIN_R = 1,	// dot-product beats per window beat (width split)
+	bit  WIN_FOLD = 0,	// channel folds as columns: KW, SW in columns of E channels
+	bit  WIN_COLBUF = 0,	// column buffers instead of the window core
 
 	// output reorder
 	bit  REORDER = 0,
@@ -157,6 +163,14 @@ module dotprod #(
 	initial begin
 		if(WINDOW && (KW % WIN_G != 0)) begin
 			$error("%m: WIN_G=%0d does not divide KW=%0d.", WIN_G, KW);
+			$finish;
+		end
+		if(WINDOW && (WIN_FOLD || WIN_COLBUF) && ((LANES > 1) || (DW != 1) || DEPTHWISE)) begin
+			$error("%m: WIN_FOLD and WIN_COLBUF serve dense windows without dilation or lanes.");
+			$finish;
+		end
+		if(WINDOW && WIN_COLBUF && (!WIN_FOLD || (DH != 1))) begin
+			$error("%m: WIN_COLBUF needs WIN_FOLD and DH = 1.");
 			$finish;
 		end
 		if(WINDOW && (WIN_R > 1) && ((LANES > 1) || ((WIN_G*KH*E) % WIN_R != 0))) begin
@@ -245,19 +259,33 @@ module dotprod #(
 	end : blkReadNest
 	else begin : blkWindow
 		localparam int unsigned  S = KW / WIN_G * WIN_R;	// beats per dot product
+		localparam int unsigned  WIN_H = CH + PAD_N + PAD_S;	// padded frame
+		localparam int unsigned  WIN_W = (CW + PAD_W + PAD_E) * (WIN_FOLD? C/E : 1);
 		uwire [WIN_WIDTH-1:0]  w_dat;
 		uwire  w_vld;
 		uwire  w_rdy;
-		window #(
-			.SIMD(E), .ELEM_WIDTH(ACTIVATION_WIDTH),
-			.H(CH + PAD_N + PAD_S), .W(CW + PAD_W + PAD_E), .CF(C/E),
-			.KH(KH), .KW(KW), .SH(SH), .SW(SW), .DH(DH), .DW(DW),
-			.L(LANES), .G(WIN_G), .NF(WIN_NF)
-		) read_window (
-			.clk(ap_clk), .rst,
-			.idat(p_dat), .ivld(p_vld), .irdy(p_rdy),
-			.odat(w_dat), .ovld(w_vld), .ordy(w_rdy)
-		);
+		if(WIN_COLBUF) begin : genColbuf
+			colbuf_window #(
+				.SIMD(E), .ELEM_WIDTH(ACTIVATION_WIDTH), .H(WIN_H), .W(WIN_W),
+				.KH(KH), .KW(KW), .SH(SH), .SW(SW), .G(WIN_G), .NF(WIN_NF)
+			) read_window (
+				.clk(ap_clk), .rst,
+				.idat(p_dat), .ivld(p_vld), .irdy(p_rdy),
+				.odat(w_dat), .ovld(w_vld), .ordy(w_rdy)
+			);
+		end : genColbuf
+		else begin : genWindow
+			window #(
+				.SIMD(E), .ELEM_WIDTH(ACTIVATION_WIDTH),
+				.H(WIN_H), .W(WIN_W), .CF(WIN_FOLD? 1 : C/E),
+				.KH(KH), .KW(KW), .SH(SH), .SW(SW), .DH(DH), .DW(DW),
+				.L(LANES), .G(WIN_G), .NF(WIN_NF)
+			) read_window (
+				.clk(ap_clk), .rst,
+				.idat(p_dat), .ivld(p_vld), .irdy(p_rdy),
+				.odat(w_dat), .ovld(w_vld), .ordy(w_rdy)
+			);
+		end : genWindow
 
 		// Width split: the window holds a beat until it is taken, so its
 		// WIN_R slices are selected in turn without a buffer of their own.

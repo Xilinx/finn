@@ -39,6 +39,7 @@ from finn.util.input_gen import input_gen_buffer_depth
 from finn.util.resource_models import resolve_memory_style
 from finn.util.taps import Spec, generics
 from finn.util.weight_layout import byte_aligned
+from finn.util.window import Window
 
 RTL_FILES = [
     "dotp/hdl/dotp_pkg.sv",
@@ -51,12 +52,19 @@ RTL_FILES = [
     "input_gen/hdl/input_gen.sv",
     "delay/hdl/delay.sv",
     "window/hdl/window.sv",
+    "window/hdl/colbuf_window.sv",
     "pad/hdl/pad.sv",
     "crop/hdl/crop.sv",
     "dotp/hdl/dotprod.sv",
 ]
 
 _BANK_KEYS = ("NB", "K", "SKEW", "Q", "G", "PHASE", "ROW_OR", "ADDR_REG", "CAP")
+
+
+def _colbuf_eligible(win: Window) -> bool:
+    """Whether colbuf_window can serve ``win``: a dense window with the
+    channel folds as columns, without lanes and dilation."""
+    return (win.lanes, win.cf, win.dh, win.dw) == (1, 1, 1, 1)
 
 
 def dotprod_rtl_unsupported(inst: DotProd, fpgapart: str) -> str | None:
@@ -141,6 +149,10 @@ class DotProd_rtl(DotProd, RTLBackend):
             "dsp_block": ("s", False, "", {"", "DSP48E1", "DSP48E2", "DSP58"}),
             # the dot products run on ap_clk2x, half the SIMD elements per cycle
             "pumpedCompute": ("i", False, 0, {0, 1}),
+            # server of a dense window (use_column_buffers): "auto" by the
+            # sub-beats per window, the window core's tap registers, or the
+            # column buffers
+            "windowImpl": ("s", False, "auto", {"auto", "window", "colbuf"}),
         }
         my_attrs.update(DotProd.get_nodeattr_types(self))
         my_attrs.update(RTLBackend.get_nodeattr_types(self))
@@ -152,9 +164,33 @@ class DotProd_rtl(DotProd, RTLBackend):
     def get_pixel_lanes(self) -> int:
         return int(self.get_nodeattr("Lanes"))
 
+    def use_column_buffers(self, win: Window) -> bool:
+        """Column buffers (colbuf_window) serve a dense window without
+        dilation from memory, the window core from tap registers: "auto"
+        takes the column buffers from S = 4 sub-beats per window on, and for
+        S = 3 if no output rotation is needed (G = 1 or G dividing SW), as
+        the buffers' LUTRAM and rotation outweigh the registers of short
+        windows (out-of-context place and route on xczu7ev)."""
+        impl = self.get_nodeattr("windowImpl")
+        if impl == "window" or not _colbuf_eligible(win):
+            return False
+        if impl == "colbuf":
+            return True
+        s, g = win.subbeats, win.cols
+        return s >= 4 or (s == 3 and (g == 1 or win.sw % g == 0))
+
     def get_config_errors(self) -> list[str]:
         errs = super().get_config_errors()
         lw = self.get_lowering()
+        if self.get_nodeattr("windowImpl") == "colbuf":
+            win = None
+            if self.uses_window() and not lw.lanes:
+                try:
+                    win = self.get_window()
+                except ValueError:
+                    pass
+            if win is None or not win.colbuf:
+                errs.append("column buffers serve dense windows without dilation only")
         th, lanes = self.get_tile_height(), self.get_pixel_lanes()
         if self.get_nodeattr("mem_mode") not in STREAMED_MEM_MODES:
             errs.append("the RTL backend streams its weights (no internal_embedded)")
@@ -309,6 +345,8 @@ class DotProd_rtl(DotProd, RTLBackend):
                 WIN_G=win.cols,
                 WIN_NF=win.nf,
                 WIN_R=win.split,
+                WIN_FOLD=int(not lw.lanes and win.dw == 1),
+                WIN_COLBUF=int(win.colbuf),
             )
         if par:
             g["LANE_COEF"] = par[0][1]
@@ -438,9 +476,15 @@ class DotProd_rtl(DotProd, RTLBackend):
         if self.uses_window():
             win = self.get_window()
             bits = win.storage(self.get_elem_channels(), a)
-            # tap chain in SRLs, selection of the beat's columns among the
-            # S sub-beats (none for whole windows, S = 1)
-            luts += 50 + (bits["register_bits"] // 4 if win.subbeats > 1 else 0)
+            if win.colbuf:
+                # counters and credits; the rotation of the G buffers onto the
+                # slots of a beat unless every window starts in buffer 0
+                beat = win.cols * win.kh * self.get_elem_channels() * a
+                luts += 100 + (beat if win.cols > 1 and win.sw % win.cols else 0)
+            else:
+                # selection of the beat's columns among the S sub-beats (none
+                # for whole windows, S = 1)
+                luts += 50 + (bits["register_bits"] // 4 if win.subbeats > 1 else 0)
             luts += _split_mux_luts(win.split, simd * a * (pe if lw.lanes else 1))
         return int(luts)
 

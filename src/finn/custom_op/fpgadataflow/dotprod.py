@@ -200,10 +200,11 @@ class DotProd(HWCustomOp):
 
     def get_elem_channels(self) -> int:
         """Channels per beat of the input stream: SIMD, or PE for depthwise;
-        all C channels of a pixel for a dense layer served by the window."""
+        for a dense layer served by the window the channels of its columns
+        (``get_window_plan``)."""
         lw = self.get_lowering()
         if self.uses_window() and not lw.lanes:
-            return lw.ishape[-1]
+            return self.get_window_plan()[1]
         return lw.elem_channels(self.get_nodeattr("SIMD"), self.get_nodeattr("PE"))
 
     # -----------------------------------------------------------------------
@@ -223,53 +224,98 @@ class DotProd(HWCustomOp):
             return False
         return simd > lw.c // lw.groups or (lw.groups == 1 and lw.c % simd != 0)
 
+    def use_column_buffers(self, win: Window) -> bool:
+        """Whether the column buffers of the backend serve the dense window
+        ``win`` (finn-rtllib colbuf_window, RTL only)."""
+        return False
+
     def get_window(self) -> Window:
-        """The window core of the layer (see uses_window). A beat carries
-        KH x G kernel positions of E = C (dense) or PE (depthwise) channels,
-        G the smallest divisor of KW for which the beat is a multiple of the
-        SIMD products of a dot-product beat; a width split cuts it into
-        ``split`` = KH*G*C/SIMD (dense) or KH*G/SIMD (depthwise) beats. A
-        dense window is replayed for each of the NF row blocks. Raises
-        ValueError for a SIMD that does not divide the dot product."""
+        """The window core of the layer (see uses_window and
+        get_window_plan)."""
+        return self.get_window_plan()[0]
+
+    def get_window_plan(self) -> tuple[Window, int]:
+        """The window of the layer and the channels E of its columns. A beat
+        carries KH x G kernel positions of E channels (dense) or PE channels
+        (depthwise), for SIMD products per dot-product beat:
+
+        - Dense without dilation (DW = 1): the C/E channel folds of a pixel
+          are taken as adjacent columns of E channels, so that the window
+          sees a feature map C/E times as wide with KW and SW in columns and
+          keeps the im2col order of the elements. Of the E dividing C and the
+          G dividing KW*C/E whose beat KH*G*E is a multiple of SIMD, the
+          smallest beat is taken, the most channels E on a tie: KH*G*E = SIMD
+          without a width split whenever KH divides SIMD.
+        - Dense with dilation: E = C, G a divisor of KW.
+        - Depthwise: E = 1 channel of PE per tap, G a divisor of KW.
+
+        A width split cuts a larger beat into ``split`` = KH*G*E/SIMD (dense)
+        or KH*G/SIMD (depthwise) dot-product beats. A dense window is
+        replayed for each of the NF row blocks. Raises ValueError for a SIMD
+        that does not divide the dot product."""
         lw = self.get_lowering()
         simd, pe = int(self.get_nodeattr("SIMD")), int(self.get_nodeattr("PE"))
         if not isinstance(lw, (ConvLowering, DepthwiseLowering)):
             raise ValueError(f"the window serves convolutions, not {lw.kind}")
         kh, kw = lw.kernel
+        lanes = self.get_pixel_lanes()
         if isinstance(lw, DepthwiseLowering):
             if lw.c % pe != 0:
                 raise ValueError(f"PE ({pe}) must divide C ({lw.c})")
+            if (kh * kw) % simd != 0:
+                raise ValueError(f"SIMD ({simd}) must divide KH*KW ({kh * kw})")
             # SIMD counts kernel taps of PE channels each
-            cf, nf, e, what = lw.c // pe, 1, 1, "KH*KW"
-        else:
-            if lw.groups != 1:
-                raise ValueError(f"SIMD ({simd}) beyond C/G needs a dense convolution (G = 1)")
-            if lw.mh % pe != 0:
-                raise ValueError(f"PE ({pe}) must divide MH ({lw.mh})")
-            cf, nf, e, what = 1, lw.mh // pe, lw.c, "KH*KW*C"
-        if (kh * kw * e) % simd != 0:
-            raise ValueError(f"SIMD ({simd}) must divide {what} ({kh * kw * e})")
-        g = min(g for g in range(1, kw + 1) if kw % g == 0 and (kh * g * e) % simd == 0)
-        split = kh * g * e // simd
-        lanes = self.get_pixel_lanes()
-        if split > 1 and lanes > 1:
-            raise ValueError(
-                f"SIMD ({simd}) splits the window beats of KH x G = {kh} x {g} positions, "
-                f"which excludes pixel lanes (Lanes={lanes})"
-            )
-        return Window(**lw.window_kwargs(cf, nf), lanes=lanes, g=g, split=split)
+            g = min(g for g in range(1, kw + 1) if kw % g == 0 and (kh * g) % simd == 0)
+            split = kh * g // simd
+            if split > 1 and lanes > 1:
+                raise ValueError(
+                    f"SIMD ({simd}) splits the window beats of KH x G = {kh} x {g} positions, "
+                    f"which excludes pixel lanes (Lanes={lanes})"
+                )
+            kw_dw: dict[str, Any] = dict(lw.window_kwargs(lw.c // pe, 1))
+            return Window(**kw_dw, lanes=lanes, g=g, split=split), 1
+        if lw.groups != 1:
+            raise ValueError(f"SIMD ({simd}) beyond C/G needs a dense convolution (G = 1)")
+        if lw.mh % pe != 0:
+            raise ValueError(f"PE ({pe}) must divide MH ({lw.mh})")
+        c, nf = lw.c, lw.mh // pe
+        if (kh * kw * c) % simd != 0:
+            raise ValueError(f"SIMD ({simd}) must divide KH*KW*C ({kh * kw * c})")
+        kwargs: dict[str, Any] = dict(lw.window_kwargs(1, nf))
+        if kwargs["dw"] != 1:
+            g = min(g for g in range(1, kw + 1) if kw % g == 0 and (kh * g * c) % simd == 0)
+            return Window(**kwargs, g=g, split=kh * g * c // simd), c
+        # channel folds as columns: the smallest beat, the widest columns
+        best = None
+        for e in (e for e in range(c, 0, -1) if c % e == 0):
+            cols = kw * c // e
+            # the smallest G dividing the columns of a kernel row with a
+            # multiple of SIMD products: a multiple of g0
+            g0 = simd // math.gcd(simd, kh * e)
+            ge = next((g for g in range(g0, cols + 1, g0) if cols % g == 0), None)
+            if ge is not None and (best is None or kh * ge * e < best[0]):
+                best = (kh * ge * e, e, ge)
+        assert best is not None  # E = C, G = KW always qualifies
+        beat, e, g = best
+        cf = c // e
+        kwargs.update(w=kwargs["w"] * cf, kw=kw * cf, sw=kwargs["sw"] * cf)
+        win = Window(**kwargs, g=g, split=beat // simd)
+        if self.use_column_buffers(win):
+            win = Window(**{**win.__dict__, "colbuf": True})
+        return win, e
 
     def get_window_order(self) -> list[int]:
         """The window's order of the K elements of a dot product, as indices
         into the column order of the logical weight matrix. The width split
         takes SIMD consecutive elements of a window beat per dot-product beat,
-        lowest first, which keeps this order."""
+        lowest first, which keeps this order. Channel folds taken as columns
+        keep the im2col order of the elements (kh, kw, c)."""
         lw = self.get_lowering()
-        win = self.get_window()
-        # one channel fold covers the dot product: all C channels (dense) or
-        # a single channel's taps (depthwise)
-        c = 1 if lw.lanes else lw.ishape[-1]
-        return Window(**{**win.__dict__, "cf": 1}).weight_order(c)
+        win, e = self.get_window_plan()
+        # one channel fold covers the dot product: the channels of a column
+        # (dense) or a single channel's taps (depthwise)
+        c = 1 if lw.lanes else e
+        return Window(**{**win.__dict__, "cf": 1, "colbuf": False}).weight_order(c)
 
     def get_frames(self) -> int:
         """Frames per inference: the product of numInputVectors."""
@@ -977,13 +1023,19 @@ class DotProd(HWCustomOp):
         return []
 
     def get_window_memories(self) -> list[tuple[int, int, str]]:
-        """The KH-1 row buffers of the window core, DH*W*CF words of E
-        channels each, and its tap chain (shift registers), as delay lines."""
+        """The KH-1 row buffers of the window, DH*W*CF words of E channels
+        each, as delay lines; the window core's tap chain between its taps
+        (none if every position is a tap register: DW = CF = 1), or the G
+        column buffers of colbuf_window (LUTRAM)."""
         win = self.get_window()
         e = self.get_elem_channels()
         width = e * self.get_input_datatype(0).bitwidth()
         depth = win.storage(e, 1)["row_buffer_depth"]
         rows = [(depth, width, resolve_delay_style(depth, width))] * (win.kh - 1)
+        if win.colbuf:
+            return rows + [(win.colbuf_depth, win.kh * width, "distributed")] * win.cols
+        if win.dw == 1 and win.cf == 1:
+            return rows
         chain = win.span * win.cf
         return rows + [(chain, win.kh * width, resolve_delay_style(chain, win.kh * width))]
 

@@ -263,7 +263,8 @@ def test_set_folding_dotprod(group: int) -> None:
     channels of a group, PE within its outputs; beyond them several kernel
     positions per beat (dense with G = 1, depthwise) and pixel lanes. A
     dense layer takes the SIMD between the channels and the window beat
-    that the target needs (as the MVAU did), with a width split."""
+    that the target needs (as the MVAU did), the channel folds as window
+    columns."""
     model = _layer("Conv", group=group).transform(InferDotProd())
     # the RTL backend, for its pixel lanes
     getCustomOp(_dotprods(model)[0]).set_nodeattr("preferred_impl_style", "rtl")
@@ -283,9 +284,12 @@ def test_set_folding_dotprod(group: int) -> None:
         if target == 50 and group == 2:
             assert not inst.uses_window() and inst.get_nodeattr("SIMD") == 4
         if target == 1000 and group == 1:
-            # 16 pixels x 8 rows x 72 / SIMD cycles: SIMD 12 (KH x 1 x 8 = 24 split in two)
+            # 16 pixels x 8 rows x 72 / SIMD cycles: SIMD 12, the channel folds
+            # as columns of 4 channels (KH x 1 x 4, no split), S = 6 sub-beats
+            # from the column buffers
             assert inst.get_nodeattr("SIMD") == 12, inst.get_nodeattr("SIMD")
-            assert inst.uses_window() and inst.get_window().split == 2
+            win = inst.get_window()
+            assert inst.uses_window() and win.split == 1 and win.colbuf
 
 
 @pytest.mark.fpgadataflow

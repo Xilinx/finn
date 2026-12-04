@@ -18,7 +18,9 @@ The stages run with the input always valid and the output always ready:
 - window: an input beat completing a window holds the chain for the
   window's S*NF sub-beats ("mux"), as ``finn.util.window.Window.period``;
   behind a width split each sub-beat takes R cycles, one per slice, and the
-  chain waits for the consumer.
+  chain waits for the consumer. Column buffers (``Window.colbuf``) serve a
+  sub-beat two cycles after its last column and take a column into a free
+  entry only, as ``Window.colbuf_run``.
 - dotp: one activation beat per cycle; a dot product leaves ``dotp`` cycles
   after the beat marked last (TH > 1: on each of the TH beats of the final
   step).
@@ -63,7 +65,9 @@ class Latencies:
     the words it frees. ``out``: from a read issue to the beat at the input
     of the next stage. ``dotp``: from the beat completing a dot product to
     its result at the reorder or the output. ``window``: from the load of a
-    window beat to the beat at the dot products."""
+    window beat to the beat at the dot products. ``colbuf_write``: from
+    taking a column into the column buffers to the load of a sub-beat that
+    reads it."""
 
     inp: int
     read: int
@@ -72,6 +76,7 @@ class Latencies:
     dotp: int
     window: int
     queue: int = 1
+    colbuf_write: int = 2
 
 
 @dataclass(frozen=True)
@@ -130,7 +135,7 @@ def run_buffer(buf: Buffer, avail: np.ndarray) -> tuple[np.ndarray, np.ndarray, 
 
 
 def run_window(
-    win: Window, avail: np.ndarray, lat: int, queue: int = 1
+    win: Window, avail: np.ndarray, lat: int, queue: int = 1, colbuf_write: int = 2
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The window core over the padded words available at ``avail`` (whole
     frames). A word completing a window holds the chain until its last
@@ -139,6 +144,13 @@ def run_window(
     Behind a width split (``win.split`` = R > 1) see ``_run_window_split``.
     Returns the times of the beats, of the accepted words, and the last word
     each beat needs."""
+    if win.colbuf:
+        # column buffers: Window.colbuf_run, the sub-beats split as by the
+        # window core
+        load, accept, need = win.colbuf_run(avail, colbuf_write)
+        r = win.split
+        beats = (load[:, None] + np.arange(r)[None, :]).ravel() + lat
+        return beats, accept, np.repeat(need, r)
     fm = win.h * win.w * win.cf
     frames = avail.size // fm
     row, col = np.divmod(np.arange(win.h * win.w), win.w)
@@ -288,7 +300,7 @@ class DotProdModel(TreeModel):
         s = np.tile(src, reps)
         avail = np.where(s >= 0, f * n_in + s, 0) + lat.inp
         if op.uses_window():
-            beats, write, need = run_window(win, avail, lat.window, lat.queue)
+            beats, write, need = run_window(win, avail, lat.window, lat.queue, lat.colbuf_write)
             per_dotp = win.subbeats * win.split
             last = np.arange(per_dotp) == per_dotp - 1
         else:

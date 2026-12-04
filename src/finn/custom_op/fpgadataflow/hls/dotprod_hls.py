@@ -24,6 +24,7 @@ from finn.util.data_packing import hls_datatype_str
 from finn.util.dotp_lowering import Border, FcLowering, Nest
 from finn.util.resource_models import resolve_memory_style
 from finn.util.weight_layout import to_hex
+from finn.util.window import Window
 
 _RESOURCE = {"auto": "ap_resource_dflt", "lut": "ap_resource_lut", "dsp": "ap_resource_dsp"}
 
@@ -49,6 +50,226 @@ void frame_window(hls::stream<TI> &src, hls::stream<flit_t<TO>> &dst) {
 		if(R > 1)  beat >>= TO::width;
 		r = next? 0 : r+1;
 		if(next)  j = last? 0 : j+1;
+	}
+}
+"""
+
+
+_COLBUF_WINDOW = """
+// Dense window server by column buffers, the HLS counterpart of
+// finn-rtllib/window/hdl/colbuf_window.sv: columns of KH taps written once
+// into G LUTRAM buffers (column mod G), each window read NF times in S = KW/G
+// sub-beats of G columns, (g*KH + kh)*SIMD + s as by window(). A column is
+// written into a free entry only; the end of a window frees the entries
+// before the next window, the end of a band the rest of the band. An II = 1
+// pipeline that stalls as a whole with the consumer, as window().
+template<
+	unsigned  H, unsigned  W, unsigned  KH, unsigned  KW, unsigned  SH, unsigned  SW,
+	unsigned  G, unsigned  NF, typename  TO, typename  TI
+>
+void colbuf_window(hls::stream<TI> &src, hls::stream<flit_t<TO>> &dst) {
+#pragma HLS pipeline II=1 style=flp
+	// a column written in one cycle is read in the next: no pipeline registers
+#pragma HLS latency max=1
+	constexpr unsigned  S = KW / G;
+	constexpr unsigned  OW = (W - KW)/SW + 1;
+	constexpr unsigned  D = S + (SW+G-1)/G;
+	constexpr unsigned  PIX = TI::width;
+	constexpr unsigned  COL = KH * PIX;
+	static_assert(TO::width == G*COL, "A sub-beat must be a dot-product beat.");
+	static_assert((KW % G == 0) && (W >= KW) && (H >= KH), "Unsupported geometry.");
+	using  ptr_t = ap_uint<clog2(D+1)+1>;
+	using  wide_t = ap_uint<clog2(W+KW+G)+1>;
+	struct tag_t {};
+
+	// band columns of buffer r (W/G + (r < W%G)): as distances and ring steps
+	auto const  band_cols = [](unsigned  r) -> unsigned { return  W/G + (r < W%G); };
+
+	//=== Sampling: the incoming beat
+	constexpr unsigned  ROW_FIRST = KH-1;
+	constexpr unsigned  ROW_LAST = (H-1 - ROW_FIRST) % SH == 0? 0 : SH - (H-1 - ROW_FIRST) % SH;
+	constexpr unsigned  ROW_MAX = ROW_FIRST > SH-1? ROW_FIRST : SH-1;
+	static ap_int<1+clog2(W-1)>  X = W-2;
+	static ap_int<1+clog2(H-1)>  Y = H-2;
+	static ap_int<1+clog2(ROW_MAX)>  RowGrid = int(ROW_FIRST)-1;
+	static ap_uint<clog2(G)+1>  R = 0;
+#pragma HLS reset variable=X
+#pragma HLS reset variable=Y
+#pragma HLS reset variable=RowGrid
+#pragma HLS reset variable=R
+
+	//=== Column buffers
+	static ap_uint<COL>  Mem[G][D];
+#pragma HLS array_partition variable=Mem complete dim=1
+#pragma HLS bind_storage variable=Mem type=ram_s2p impl=lutram
+#pragma HLS dependence variable=Mem inter false
+#pragma HLS dependence variable=Mem intra false
+#pragma HLS reset variable=Mem off
+	static ptr_t  WrPtr[G];
+	static ptr_t  Free[G];
+	static ptr_t  RdBand[G];
+	static ptr_t  Ptr[G];
+	static ptr_t  Cur[G];
+	static bool  Init = true;
+#pragma HLS array_partition variable=WrPtr complete
+#pragma HLS array_partition variable=Free complete
+#pragma HLS array_partition variable=RdBand complete
+#pragma HLS array_partition variable=Ptr complete
+#pragma HLS array_partition variable=Cur complete
+#pragma HLS reset variable=Init
+	static wide_t  WCnt = 0;	// columns written of the write band
+	static bool  WPar = false;
+	// ... as of the iteration before: a column is read no earlier than two
+	// iterations after its write, which the pipeline may complete late
+	static wide_t  WCntD = 0;
+	static bool  WParD = false;
+#pragma HLS reset variable=WCnt
+#pragma HLS reset variable=WPar
+#pragma HLS reset variable=WCntD
+#pragma HLS reset variable=WParD
+
+	//=== Serving
+	static ap_uint<clog2(OW)+1>  Ow = 0;
+	static wide_t  W0 = 0;
+	static wide_t  Q = 0;
+	static ap_uint<clog2(G)+1>  M = 0;
+	static ap_uint<clog2(NF)+1>  N = 0;
+	static ap_uint<clog2(S)+1>  J = 0;
+	static bool  RPar = false;
+	static bool  OVld = false;
+	static bool  OLast = false;
+	static ap_uint<TO::width>  ODat;
+#pragma HLS reset variable=Ow
+#pragma HLS reset variable=W0
+#pragma HLS reset variable=Q
+#pragma HLS reset variable=M
+#pragma HLS reset variable=N
+#pragma HLS reset variable=J
+#pragma HLS reset variable=RPar
+#pragma HLS reset variable=OVld
+#pragma HLS reset variable=ODat off
+
+	if(Init) {
+		for(unsigned  r = 0; r < G; r++) {
+#pragma HLS unroll
+			WrPtr[r] = 0;  Free[r] = D;  RdBand[r] = 0;  Ptr[r] = 0;  Cur[r] = 0;
+		}
+		Init = false;
+	}
+
+	// Blocking: the pipeline stalls with the consumer.
+	if(OVld)  dst.write(flit_t<TO>(OLast, TO(ODat)));
+
+	// Load the next sub-beat once its G columns are written.
+	bool const  last_j = J == S-1;
+	bool const  last_n = N == NF-1;
+	bool const  last_w = Ow == OW-1;
+	bool const  load = (WParD != RPar) || (W0 + (J+1)*G <= WCntD);
+	WCntD = WCnt;
+	WParD = WPar;
+	ap_uint<clog2(G)+2> const  m_sum = M + SW%G;
+	bool const  m_carry = m_sum >= G;
+	using  res_t = ap_uint<clog2(G)+1>;	// a column mod G
+	res_t const  m_nxt = m_carry? res_t(m_sum - G) : res_t(m_sum);
+	wide_t const  q_nxt = Q + SW/G + m_carry;
+	ptr_t  freed[G];
+#pragma HLS array_partition variable=freed complete
+	ap_uint<COL>  rd[G];
+#pragma HLS array_partition variable=rd complete
+	for(unsigned  r = 0; r < G; r++) {
+#pragma HLS unroll
+		rd[r] = Mem[r][Cur[r]];
+		ptr_t const  base = ptr_t(Q + (r < M));
+		ptr_t const  delta = ptr_t(q_nxt + (r < m_nxt)) - base;
+		ptr_t const  rest = ptr_t(band_cols(r)) - base;
+		bool const  win_end = load && last_j && last_n;
+		freed[r] = !win_end? ptr_t(0) : last_w? rest : delta;
+		if(load) {
+			if(!last_j)  Cur[r] = Cur[r] == D-1? ptr_t(0) : ptr_t(Cur[r] + 1);
+			else if(!last_n)  Cur[r] = Ptr[r];
+			else {
+				ptr_t const  step = last_w? ptr_t(band_cols(r) % D) : delta;
+				ptr_t const  from = last_w? RdBand[r] : Ptr[r];
+				ptr_t const  p = from + step >= D? ptr_t(from + step - D) : ptr_t(from + step);
+				if(last_w)  RdBand[r] = p;
+				Ptr[r] = p;
+				Cur[r] = p;
+			}
+		}
+	}
+	if(load) {
+		for(unsigned  g = 0; g < G; g++) {
+#pragma HLS unroll
+			unsigned const  sum = unsigned(M) + g;
+			unsigned const  sel = sum >= G? sum - G : sum;
+			ODat(g*COL + COL-1, g*COL) = rd[sel];
+		}
+		OLast = last_j;
+		if(!last_j)  J++;
+		else {
+			J = 0;
+			if(!last_n)  N++;
+			else {
+				N = 0;
+				if(!last_w) {
+					Ow++;
+					W0 += SW;
+					Q = q_nxt;
+					M = m_nxt;
+				}
+				else {
+					Ow = 0;
+					W0 = 0;
+					Q = 0;
+					M = 0;
+					RPar = !RPar;
+				}
+			}
+		}
+	}
+	OVld = load;
+
+	// Take an input beat, a column of a band only into a free entry.
+	bool const  in_row = RowGrid < 0;
+	ap_uint<clog2(G)+1> const  r_in = R;
+	bool  take = false;
+	TI  x;
+	if((!in_row || (Free[R] != 0)) && src.read_nb(x)) {
+		bool const  last_x = X < 0;
+		bool const  last_y = Y < 0;
+		constexpr unsigned  LINES_PAD = KH > 1? KH-1 : 1;	// no arrays of size 0
+		ap_uint<PIX>  v[LINES_PAD+1];
+		v[0] = ap_uint<PIX>(x);
+		constexpr window_ram_e  ROWS = window_detail::ram_style(window_ram_e::AUTO, W, PIX);
+		using  rows_t = window_detail::row_buffers<ROWS>;
+		if(KH > 1)  rows_t::template step<tag_t, ap_uint<PIX>, LINES_PAD, W>(v);
+		ap_uint<COL>  c;
+		for(unsigned  kh = 0; kh < KH; kh++) {
+#pragma HLS unroll
+			c(kh*PIX + PIX-1, kh*PIX) = v[KH-1-kh];
+		}
+		if(in_row) {
+			for(unsigned  r = 0; r < G; r++) {
+#pragma HLS unroll
+				if(R == r) {
+					Mem[r][WrPtr[r]] = c;
+					WrPtr[r] = WrPtr[r] == D-1? ptr_t(0) : ptr_t(WrPtr[r] + 1);
+				}
+			}
+			take = true;
+			WCnt = last_x? wide_t(0) : wide_t(WCnt + 1);
+			if(last_x)  WPar = !WPar;
+		}
+		X += last_x? int(W)-1 : -1;
+		R = (last_x || (R == G-1))? ap_uint<clog2(G)+1>(0) : ap_uint<clog2(G)+1>(R + 1);
+		if(last_x) {
+			Y += last_y? int(H)-1 : -1;
+			RowGrid += last_y? int(ROW_FIRST) - int(ROW_LAST) : in_row? int(SH)-1 : -1;
+		}
+	}
+	for(unsigned  r = 0; r < G; r++) {
+#pragma HLS unroll
+		Free[r] = Free[r] - (take && (r_in == r)) + freed[r];
 	}
 }
 """
@@ -87,13 +308,42 @@ class DotProd_hls(DotProd, HLSBackend):
         my_attrs = {
             # MAC resource of dotp(): let HLS decide, LUTs or DSPs
             "resType": ("s", False, "auto", {"auto", "lut", "dsp"}),
+            # server of a dense window (use_column_buffers): "auto" by the
+            # sub-beats per window, window() of finn-hlslib, or the column
+            # buffers of the generated top
+            "windowImpl": ("s", False, "auto", {"auto", "window", "colbuf"}),
         }
         my_attrs.update(DotProd.get_nodeattr_types(self))
         my_attrs.update(HLSBackend.get_nodeattr_types(self))
         return my_attrs
 
+    def use_column_buffers(self, win: Window) -> bool:
+        """The column buffers of the generated top (colbuf_window) serve a
+        dense window without dilation and width split from memory, window()
+        from tap registers; "auto" decides by the sub-beats per window as
+        DotProd_rtl does."""
+        impl = self.get_nodeattr("windowImpl")
+        if impl == "window" or win.split > 1 or (win.lanes, win.cf, win.dh, win.dw) != (1, 1, 1, 1):
+            return False
+        if impl == "colbuf":
+            return True
+        s, g = win.subbeats, win.cols
+        return s >= 4 or (s == 3 and (g == 1 or win.sw % g == 0))
+
     def get_config_errors(self) -> list[str]:
         errs = super().get_config_errors()
+        if self.get_nodeattr("windowImpl") == "colbuf":
+            lw = self.get_lowering()
+            win = None
+            if self.uses_window() and not lw.lanes:
+                try:
+                    win = self.get_window()
+                except ValueError:
+                    pass
+            if win is None or not win.colbuf:
+                errs.append(
+                    "column buffers serve dense windows without dilation and width split only"
+                )
         if self.get_tile_height() > 1 or self.get_pixel_lanes() > 1:
             errs.append("the HLS backend has neither tiling nor pixel lanes")
         if self.get_nodeattr("mem_mode") == "external_mem":
@@ -161,7 +411,8 @@ class DotProd_hls(DotProd, HLSBackend):
         lw = self.get_lowering()
         includes = ['#include "dotp.hpp"', '#include "input_gen.hpp"']
         if self.uses_window():
-            includes += ['#include "window.hpp"', _FRAME_WINDOW]
+            includes += ['#include "window.hpp"']
+            includes.append(_COLBUF_WINDOW if self.get_window().colbuf else _FRAME_WINDOW)
         if lw.pad.any():
             includes += ['#include "pad.hpp"', '#include "crop.hpp"']
         if lw.crop.any():
@@ -237,7 +488,25 @@ class DotProd_hls(DotProd, HLSBackend):
 
         # read nest, or window and framing
         feed = stream("flit_t<%s>" % t["feed"], "feed")
-        if self.uses_window():
+        if self.uses_window() and self.get_window().colbuf:
+            win = self.get_window()
+            lines.append(
+                "colbuf_window<%d, %d, %d, %d, %d, %d, %d, %d, %s>(%s, %s);"
+                % (
+                    win.h,
+                    win.w,
+                    win.kh,
+                    win.kw,
+                    win.sh,
+                    win.sw,
+                    win.cols,
+                    win.nf,
+                    t["feed"],
+                    src,
+                    feed,
+                )
+            )
+        elif self.uses_window():
             win = self.get_window()
             beat = "tensor<%s, %d, %d, %d, %d>" % (
                 t["TI"],
@@ -459,6 +728,11 @@ class DotProd_hls(DotProd, HLSBackend):
             # the width split: the window beat loaded or shifted, two bits per LUT6
             beat = self.get_window().split * q * (pe if lw.lanes else 1) * a
             control += beat // 2
+        if self.uses_window() and self.get_window().colbuf:
+            # the rotation of the G column buffers onto the slots of a beat
+            win = self.get_window()
+            if win.cols > 1 and win.sw % win.cols:
+                control += q * a
         return int(control + 0.8 * pe * (mult + adder_tree + acc))
 
     # -----------------------------------------------------------------------
