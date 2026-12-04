@@ -91,6 +91,9 @@ LAYERS: dict[str, tuple[Any, tuple[int, int, int, int]]] = {
     "fc_th": (lambda: fc([4, 12], 6, "UINT4", "INT4"), (3, 3, 2, 1)),
     "fc_xnor": (lambda: fc([2, 16], 8, "BIPOLAR", "BIPOLAR"), (4, 4, 1, 1)),
     "fc_unsigned_w": (lambda: fc([1, 10], 6, "INT5", "UINT3"), (5, 3, 1, 1)),
+    # a weight tile of PE*SIMD*W = 9216 bits, beyond the 8191 bits of the
+    # other ap_ints (one stream beat; one ROM word per PE when embedded)
+    "fc_wide": (lambda: fc([2, 576], 32, "INT2", "INT2"), (288, 16, 1, 1)),
     "conv": (
         lambda: conv([1, 4, 7, 6], 6, 3, "INT3", "INT4", strides=[2, 1], pads=[1, 0, 1, 2]),
         (2, 3, 1, 1),
@@ -248,11 +251,13 @@ CASES = (
         ("conv_split", "hls", "rtlsim", "internal_decoupled", PART),
         ("depthwise_split", "hls", "rtlsim", "internal_embedded", PART),
         ("conv_split_xnor", "hls", "rtlsim", "internal_decoupled", PART),
+        ("fc_wide", "hls", "cppsim", "internal_decoupled", PART),
+        ("fc_wide", "hls", "rtlsim", "internal_decoupled", PART),
     ]
     + [
         (name, "rtl", "rtlsim", "internal_decoupled", PART)
         for name in LAYERS
-        if not name.endswith(("_xnor", "_unsigned_w"))
+        if not name.endswith(("_xnor", "_unsigned_w", "_wide"))
     ]
     + [
         ("conv", "rtl", "rtlsim", "external", PART_DSP58),

@@ -54,12 +54,30 @@ void frame_window(hls::stream<TI> &src, hls::stream<flit_t<TO>> &dst) {
 """
 
 
+# Vitis HLS aggregates at most 4096 bits into one port: a wider weight tile
+# enters as ap_uint and is cast into the tile tensor in the top.
+AGGREGATE_MAX_W = 4096
+
+_STREAM_CAST = """
+template<typename  TO, typename  TI>
+void stream_cast(hls::stream<TI> &src, hls::stream<TO> &dst) {
+#pragma HLS pipeline II=1 style=flp
+	TI  x;
+	if(src.read_nb(x))  dst.write(TO(ap_uint<TO::width>(x)));
+}
+"""
+
+
 def _split_border(b: Border) -> tuple[Border, Border]:
     """(crop, pad): the negative entries of a pad border as a crop, the
     positive ones as a pad."""
     crop = Border(*(max(0, -v) for v in b.onnx()))
     pad = Border(*(max(0, v) for v in b.onnx()))
     return crop, pad
+
+
+# the widest ap_int of Vitis HLS (ap_int.h), taken by a streamed weight tile
+AP_INT_MAX_W_STREAMED = 32768
 
 
 class DotProd_hls(DotProd, HLSBackend):
@@ -112,6 +130,14 @@ class DotProd_hls(DotProd, HLSBackend):
     def _streamed(self) -> bool:
         return self.get_nodeattr("mem_mode") in STREAMED_MEM_MODES
 
+    def _wide_weights(self) -> int:
+        """Bits of a streamed weight tile beyond what Vitis HLS aggregates
+        into a port (AGGREGATE_MAX_W), 0 otherwise."""
+        if not self._streamed():
+            return 0
+        bits = self.get_weight_layout().tile_bits
+        return bits if bits > AGGREGATE_MAX_W else 0
+
     def _pad_value(self, tin: str) -> str:
         """The pad element as a constructor argument, empty for zeros."""
         value = int(self.get_nodeattr("PadValue"))
@@ -142,6 +168,8 @@ class DotProd_hls(DotProd, HLSBackend):
             includes.append('#include "crop.hpp"')
         if self.get_nodeattr("mem_mode") == "internal_embedded":
             includes.append('#include "params.h"')
+        if self._wide_weights():
+            includes.append(_STREAM_CAST)
         self.code_gen_dict["$GLOBALS$"] = list(dict.fromkeys(includes))
 
     def defines(self, var: str) -> None:
@@ -253,7 +281,11 @@ class DotProd_hls(DotProd, HLSBackend):
         fxn = "dotp_dw" if lw.lanes else "dotp"
         res = _RESOURCE[self.get_nodeattr("resType")]
         if self._streamed():
-            lines.append("%s<PE, SIMD, %s, %s>(in1_V, %s, %s);" % (fxn, t["TA"], res, feed, dst))
+            wgt = "in1_V"
+            if self._wide_weights():
+                wgt = stream(t["wgt"], "wgt")
+                lines.append("stream_cast(in1_V, %s);" % wgt)
+            lines.append("%s<PE, SIMD, %s, %s>(%s, %s, %s);" % (fxn, t["TA"], res, wgt, feed, dst))
         else:
             lines.append(
                 "%s<PE, SIMD, WMEM, %s, %s>(weights, %s, %s);" % (fxn, t["TA"], res, feed, dst)
@@ -278,7 +310,8 @@ class DotProd_hls(DotProd, HLSBackend):
         t = self._types()
         args = ["hls::stream<%s> &in0_V" % t["in"]]
         if self._streamed():
-            args.append("hls::stream<%s> &in1_V" % t["wgt"])
+            wide = self._wide_weights()
+            args.append("hls::stream<%s> &in1_V" % ("ap_uint<%d>" % wide if wide else t["wgt"]))
         args.append("hls::stream<%s> &out0_V" % t["out"])
         self.code_gen_dict["$BLACKBOXFUNCTION$"] = [
             "void %s(%s)" % (self.onnx_node.name, ", ".join(args))
@@ -291,7 +324,8 @@ class DotProd_hls(DotProd, HLSBackend):
         pragmas.append("#pragma HLS aggregate variable=out0_V compact=bit")
         if self._streamed():
             pragmas.append("#pragma HLS INTERFACE axis port=in1_V")
-            pragmas.append("#pragma HLS aggregate variable=in1_V compact=bit")
+            if not self._wide_weights():
+                pragmas.append("#pragma HLS aggregate variable=in1_V compact=bit")
         else:
             # embedded: one ROM per PE, the 64-bit words of a PE word in one ROM word
             layout = self.get_weight_layout()
@@ -313,6 +347,11 @@ class DotProd_hls(DotProd, HLSBackend):
         return cell
 
     def get_ap_int_max_w(self) -> int:
+        """Widest ap_int of the generated code. Streamed weights carry a whole
+        PE*SIMD*W tile per beat, which may use the 32768 bits Vitis HLS
+        supports (the legacy HLS layer took 9216- and 12544-bit streams); embedded
+        weights are read per PE, a word of SIMD weights each, and everything
+        else keeps the 8191 bits of the HLS backends."""
         layout = self.get_weight_layout()
         lw = self.get_lowering()
         feed = self.get_nodeattr("SIMD") * self.get_input_datatype(0).bitwidth()
@@ -324,12 +363,19 @@ class DotProd_hls(DotProd, HLSBackend):
             feed,
             beat,
             self.get_outstream_width(),
-            layout.tile_bits,
-            64 * layout.hls_words,
             self.get_nodeattr("PE") * self.get_output_datatype().bitwidth(),
         )
-        assert ret <= 8191, f"{self.onnx_node.name}: AP_INT_MAX_W={ret} exceeds 8191"
-        return ret
+        name = self.onnx_node.name
+        assert ret <= 8191, f"{name}: AP_INT_MAX_W={ret} exceeds 8191"
+        if self._streamed():
+            wgt = layout.tile_bits
+            assert (
+                wgt <= AP_INT_MAX_W_STREAMED
+            ), f"{name}: weight tile of {wgt} bits exceeds {AP_INT_MAX_W_STREAMED}"
+        else:
+            wgt = 64 * layout.hls_words
+            assert wgt <= 8191, f"{name}: embedded PE word of {wgt} bits exceeds 8191"
+        return max(ret, wgt)
 
     def timeout_value(self) -> None:
         """Calls without output before cppsim stops: the input the first dot
