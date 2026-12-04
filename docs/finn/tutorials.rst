@@ -31,7 +31,7 @@ There are two groups of notebooks currently available under `the end2end_example
 
   * tfc_end2end_example
 
-    * Goes through the intermediate models of a builder run and explains what each builder step does, including how convolutions are lowered and converted to HW layers.
+    * Goes through the intermediate models of a builder run and explains what each builder step does, including how matrix multiplications and convolutions become ``DotProd`` layers and are converted to HW layers.
 
   * tfc_end2end_verification
 

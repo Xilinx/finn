@@ -32,6 +32,7 @@ import qonnx.custom_op.registry as registry
 import warnings
 from qonnx.transformation.base import Transformation
 
+from finn.transformation.fpgadataflow.compressor_cache import WriteCompressorCache
 from finn.util.basic import make_build_dir
 from finn.util.fpgadataflow import is_hls_node, is_rtl_node
 
@@ -89,6 +90,8 @@ class PrepareIP(Transformation):
         self.clk = clk
 
     def apply(self, model):
+        # the generated HDL names the cache of the compressor trees, if any
+        model = model.transform(WriteCompressorCache(self.fpgapart))
         for node in model.graph.node:
             if is_hls_node(node) or is_rtl_node(node):
                 _codegen_single_node(node, model, self.fpgapart, self.clk)

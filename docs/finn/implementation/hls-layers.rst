@@ -58,7 +58,7 @@ Required Methods
 Optional Methods
 ================
 
-- ``generate_params(model, path)`` - Generate weight/threshold parameter files (needed for MVAU, VVAU, Thresholding)
+- ``generate_params(model, path)`` - Generate weight/threshold parameter files (needed for DotProd, Thresholding)
 
 **Reference implementation**: See ``src/finn/custom_op/fpgadataflow/hls/layernorm_hls.py`` for a complete example.
 

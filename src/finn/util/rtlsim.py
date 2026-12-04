@@ -54,8 +54,9 @@ from finn.util.mlo import mlo_set_select_bits
 
 log = logging.getLogger(__name__)
 
-SimEngine = xsi.SimEngine if xsi.is_available() else None
-finnxsi = xsi if xsi.is_available() else None
+SimEngine = xsi.SimEngine
+# loads finn_xsi on first use; raises with xsi.unavailable_reason() if it cannot
+finnxsi = xsi
 
 
 def parse_fifo_log(path: str) -> Dict[str, Any]:
@@ -328,19 +329,19 @@ def mlo_prehook_func_factory(node) -> Callable[[xsi.SimEngine], None]:
 
 def gather_mlo_weight_images(node):
     """Collect the (extern_name, offset, flat_uint8_image) tuples for the body
-    MVAU weight AXI-MM interfaces of a FINNLoop node"""
+    DotProd weight AXI-MM interfaces of a FINNLoop node"""
     finnloop_op = getCustomOp(node)
     finnloop_body = finnloop_op.get_nodeattr("body")
     code_gen_dir = finnloop_op.get_nodeattr("code_gen_dir_ipgen")
     images = []
     for idx, lb_inp in enumerate(finnloop_body.graph.input):
         downstream = finnloop_body.find_consumer(lb_inp.name)
-        if downstream.op_type.startswith("MVAU"):
-            datfile = f"{code_gen_dir}/memblock_MVAU_rtl_id_{idx}.dat"
+        if downstream.op_type.startswith("DotProd"):
+            datfile = f"{code_gen_dir}/memblock_{downstream.op_type}_id_{idx}.dat"
             # memblock.dat already holds the per-layer weights padded to LAYER_OFFS
             weight_bytes = dat_file_to_numpy_array(datfile)
             offset = getCustomOp(downstream).get_nodeattr("address_offset")
-            images.append((f"m_axi_MVAU_id_{idx}", offset, weight_bytes.flatten()))
+            images.append((f"m_axi_weights_id_{idx}", offset, weight_bytes.flatten()))
     return images
 
 

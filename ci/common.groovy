@@ -31,6 +31,21 @@ void runDockerCommand(String command) {
   }
 }
 
+// Removes what the CI leaves in this agent's Docker store: stopped containers,
+// dangling images and build cache older than a week. Images in use are kept, so
+// it is safe next to running builds. Non-blocking per host (flock -n): when a
+// concurrent stage on the same host is at it, that suffices. Never fails the
+// stage.
+void dockerHousekeeping() {
+  sh(label: 'Docker housekeeping', returnStatus: true, script: '''
+    flock -n /tmp/finn-docker-housekeeping.lock bash -c '
+      docker container prune -f
+      docker image prune -f
+      docker builder prune -f --filter until=168h
+    ' || echo "Docker housekeeping skipped or incomplete"
+  ''')
+}
+
 void unstashIfPresent(String stashName) {
   try {
     unstash stashName

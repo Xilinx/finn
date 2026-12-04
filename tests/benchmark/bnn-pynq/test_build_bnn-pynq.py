@@ -111,7 +111,6 @@ def configure_build(board, model, output_dir, **overrides):
         verify_steps=get_verify_steps(verif_steps, board_enabled=(board == BASELINE_BOARD)),
         verify_input_npy=get_verify_input_npy(model),
         verify_expected_output_npy=get_verify_output_npy(model),
-        default_swg_exception=True,
     )
     cfg.update(overrides)
     return make_benchmark_cfg(board, output_dir, **cfg)

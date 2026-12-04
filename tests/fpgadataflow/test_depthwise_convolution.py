@@ -47,8 +47,8 @@ from qonnx.util.basic import (
 import finn.core.onnx_exec as oxe
 from finn.transformation.fpgadataflow.compile_cppsim import CompileCppSim
 from finn.transformation.fpgadataflow.convert_to_hw_layers import (
-    InferConvInpGen,
-    InferVectorVectorActivation,
+    InferDotProd,
+    InferThresholdingLayer,
 )
 from finn.transformation.fpgadataflow.hlssynth_ip import HLSSynthIP
 from finn.transformation.fpgadataflow.prepare_cppsim import PrepareCppSim
@@ -56,6 +56,8 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
+
+PART = "xc7z020clg400-1"
 
 
 def set_up_reference_model(act, idt, wdt, k, ifm_dim, ifm_ch, stride, padding):
@@ -155,6 +157,26 @@ def set_up_reference_model(act, idt, wdt, k, ifm_dim, ifm_ch, stride, padding):
     return model
 
 
+def to_hw(model, act, pe, impl):
+    """The depthwise DotProd layer (and the Thresholding layer of act) of the
+    reference model in the backend impl, with PE channels in parallel."""
+    model = model.transform(InferDotProd())
+    model = model.transform(InferThresholdingLayer())
+    dp_nodes = model.get_nodes_by_op_type("DotProd")
+    assert len(dp_nodes) == 1
+    assert getCustomOp(dp_nodes[0]).get_lowering().lanes, "a depthwise DotProd layer"
+    assert len(model.get_nodes_by_op_type("Thresholding")) == (act is not None)
+    for n in model.graph.node:
+        if n.op_type in ("DotProd", "Thresholding"):
+            inst = getCustomOp(n)
+            inst.set_nodeattr("PE", pe)
+            if n.op_type == "DotProd":
+                inst.set_nodeattr("preferred_impl_style", impl)
+    model = model.transform(SpecializeLayers(PART))
+    assert len(model.get_nodes_by_op_type("DotProd_" + impl)) == 1
+    return model
+
+
 # PE
 @pytest.mark.parametrize("pe", [1, 2, 4])
 # Output activation
@@ -179,19 +201,7 @@ def test_depthwise_conv_hw_cppsim(act, pe, k, stride, padding):
     input_tensor = gen_finn_dt_tensor(idt, [1, ifm_dim, ifm_dim, ifm_ch])
     input_dict = {"inp": input_tensor}
 
-    new_model = model.transform(InferConvInpGen())
-    new_model = new_model.transform(InferVectorVectorActivation())
-
-    new_model = new_model.transform(SpecializeLayers("xc7z020clg400-1"))
-
-    # set SIMD in ConvInputGen node and PE in VVAU node
-    for n in new_model.graph.node:
-        if n.op_type.startswith("ConvolutionInputGenerator"):
-            convinputgen_node = getCustomOp(n)
-            convinputgen_node.set_nodeattr("SIMD", pe)
-        elif n.op_type.startswith("VVAU"):
-            vvau_node = getCustomOp(n)
-            vvau_node.set_nodeattr("PE", pe)
+    new_model = to_hw(model, act, pe, "hls")
     new_model = new_model.transform(SetExecMode("cppsim"))
     new_model = new_model.transform(PrepareCppSim())
     new_model = new_model.transform(CompileCppSim())
@@ -223,23 +233,10 @@ def test_depthwise_conv_hw_rtlsim(act, pe, k, stride, padding):
     input_tensor = gen_finn_dt_tensor(idt, [1, ifm_dim, ifm_dim, ifm_ch])
     input_dict = {"inp": input_tensor}
 
-    new_model = model.transform(InferConvInpGen())
-    new_model = new_model.transform(InferVectorVectorActivation())
-
-    new_model = new_model.transform(SpecializeLayers("xc7z020clg400-1"))
-
-    # set SIMD in ConvInputGen node and PE in VVAU node
-    for n in new_model.graph.node:
-        if n.op_type.startswith("ConvolutionInputGenerator"):
-            convinputgen_node = getCustomOp(n)
-            convinputgen_node.set_nodeattr("SIMD", pe)
-        elif n.op_type.startswith("VVAU"):
-            vvau_node = getCustomOp(n)
-            vvau_node.set_nodeattr("PE", pe)
-
+    new_model = to_hw(model, act, pe, "rtl")
     new_model = new_model.transform(SetExecMode("rtlsim"))
     new_model = new_model.transform(GiveUniqueNodeNames())
-    new_model = new_model.transform(PrepareIP("xc7z020clg400-1", 5))
+    new_model = new_model.transform(PrepareIP(PART, 5))
     new_model = new_model.transform(HLSSynthIP())
     new_model = new_model.transform(PrepareRTLSim())
 
