@@ -25,6 +25,16 @@ The stages run with the input always valid and the output always ready:
   after the beat marked last (TH > 1: on each of the TH beats of the final
   step).
 
+Weights from outside the activation stream are always ready, as in node
+rtlsim, which drives the kernel's weight input directly: memstream
+(internal_decoupled), the graph input (external) and fetch_weights
+(external_mem, the weights of an MLO loop body). For external_mem this is
+the congestion-free fetch that FIFO sizing by rtlsim assumes as well; the
+memory latency only delays the first inference, and the bus words a fetch
+moves per inference bound the layer's cycles in ``get_exp_cycles``, not its
+token schedule (based on PR #1793 by Michail Rontionov). Dynamic weights are
+declined: their loader is not modelled.
+
 The model simulates a few inferences in closed form (running maxima over the
 stage times, no loop per cycle) and returns the steady-state inference
 between the last outputs of two consecutive ones as a flat leaf.
@@ -264,13 +274,12 @@ class Schedule:
 
 class DotProdModel(TreeModel):
     """Shared by the DotProd backends, which provide the stages and their
-    latencies. Declined (rtlsim): weights fetched over AXI-MM and dynamic
-    weights, whose loader is not modelled."""
+    latencies. Declined (rtlsim): dynamic weights, whose loader is not
+    modelled. Weights fetched over AXI-MM (external_mem) are modelled as an
+    always-ready stream (see the module docstring)."""
 
     def declines(self, op: Any) -> bool:
-        return op.get_nodeattr("mem_mode") in ("external_mem", "dynamic") or bool(
-            op.get_config_errors()
-        )
+        return op.get_nodeattr("mem_mode") == "dynamic" or bool(op.get_config_errors())
 
     def latencies(self, op: Any) -> Latencies:
         raise NotImplementedError

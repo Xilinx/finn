@@ -63,6 +63,11 @@ TREE_CASES = [
     ("conv_split", "hls", "internal_embedded"),
     ("conv_split", "rtl", "internal_decoupled"),
     ("depthwise_split", "rtl", "internal_decoupled"),
+    # weights fetched over AXI-MM (MLO loop bodies), ready as from memstream;
+    # TH > 1 replays a matrix once per group of TH vectors (PR #1793)
+    ("fc", "rtl", "external_mem"),
+    ("fc_th", "rtl", "external_mem"),
+    ("conv_th", "rtl", "external_mem"),
 ]
 
 
