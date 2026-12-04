@@ -61,6 +61,30 @@ from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.test import get_test_model_trained
 
 
+def _convert_and_fold(model):
+    """The four FC layers as DotProd layers and the activations as standalone
+    Thresholding layers, specialized and folded."""
+    model = model.transform(to_hw.InferThresholdingLayer())
+    model = model.transform(to_hw.InferDotProd())
+    model = model.transform(SpecializeLayers("xc7z020clg400-1"))
+    # the input quantizer and the three hidden activations
+    assert len(model.get_nodes_by_op_type("Thresholding_rtl")) == 4
+    fcs = model.get_nodes_by_op_type("DotProd_hls")
+    assert len(fcs) == 4
+    shapes = [(784, 64), (64, 64), (64, 64), (64, 10)]
+    # (PE, SIMD): the weight stream of the first layer within AP_INT_MAX_W
+    folds = [(16, 49), (16, 16), (16, 16), (10, 16)]
+    for fc, (mw, mh), (pe, simd) in zip(fcs, shapes, folds):
+        assert model.get_tensor_shape(fc.input[0]) == [1, mw]
+        assert model.get_tensor_shape(fc.input[1]) == [mw, mh]
+        inst = getCustomOp(fc)
+        assert inst.get_nodeattr("Kind") == "fc"
+        inst.set_nodeattr("PE", pe)
+        inst.set_nodeattr("SIMD", simd)
+        assert inst.get_config_errors() == []
+    return model
+
+
 @pytest.mark.fpgadataflow
 @pytest.mark.vivado
 def test_convert_to_hw_layers_tfc_w1a1():
@@ -88,43 +112,7 @@ def _test_convert_to_hw_layers_tfc_w1a1(build_dir):
     model = model.transform(absorb.AbsorbAddIntoMultiThreshold())
     model = model.transform(absorb.AbsorbMulIntoMultiThreshold())
     model = model.transform(RoundAndClipThresholds())
-    model = model.transform(to_hw.InferBinaryMatrixVectorActivation())
-    model = model.transform(SpecializeLayers("xc7z020clg400-1"))
-    fc0 = model.graph.node[2]
-    assert fc0.op_type.startswith("MVAU")
-    assert model.get_tensor_shape(fc0.input[0]) == [1, 784]
-    assert model.get_tensor_shape(fc0.input[1]) == [784, 64]
-    assert model.get_tensor_shape(fc0.input[2]) == [64, 1]
-    fc1 = model.graph.node[3]
-    assert fc1.op_type.startswith("MVAU")
-    assert model.get_tensor_shape(fc1.input[0]) == [1, 64]
-    assert model.get_tensor_shape(fc1.input[1]) == [64, 64]
-    assert model.get_tensor_shape(fc1.input[2]) == [64, 1]
-    fc2 = model.graph.node[4]
-    assert fc2.op_type.startswith("MVAU")
-    assert model.get_tensor_shape(fc2.input[0]) == [1, 64]
-    assert model.get_tensor_shape(fc2.input[1]) == [64, 64]
-    assert model.get_tensor_shape(fc2.input[2]) == [64, 1]
-    fc3 = model.graph.node[5]
-    assert fc3.op_type.startswith("MVAU")
-    assert model.get_tensor_shape(fc3.input[0]) == [1, 64]
-    assert model.get_tensor_shape(fc3.input[1]) == [64, 10]
-
-    fc0w = getCustomOp(fc0)
-    fc0w.set_nodeattr("SIMD", 784)
-    fc0w.set_nodeattr("PE", 16)
-
-    fc1w = getCustomOp(fc1)
-    fc1w.set_nodeattr("SIMD", 16)
-    fc1w.set_nodeattr("PE", 16)
-
-    fc2w = getCustomOp(fc2)
-    fc2w.set_nodeattr("SIMD", 16)
-    fc2w.set_nodeattr("PE", 16)
-
-    fc3w = getCustomOp(fc3)
-    fc3w.set_nodeattr("SIMD", 16)
-    fc3w.set_nodeattr("PE", 10)
+    model = _convert_and_fold(model)
 
     model = model.transform(PrepareCppSim())
     model = model.transform(CompileCppSim())
@@ -168,40 +156,7 @@ def _test_convert_to_hw_layers_tfc_w1a2(build_dir):
     model = model.transform(GiveUniqueParameterTensors())
     model = model.transform(GiveReadableTensorNames())
     model = model.transform(Streamline())
-    model = model.transform(to_hw.InferQuantizedMatrixVectorActivation())
-    model = model.transform(SpecializeLayers("xc7z020clg400-1"))
-
-    fc0 = model.graph.node[2]
-    assert fc0.op_type.startswith("MVAU")
-    assert model.get_tensor_shape(fc0.input[0]) == [1, 784]
-    assert model.get_tensor_shape(fc0.input[1]) == [784, 64]
-    assert model.get_tensor_shape(fc0.input[2]) == [64, 2]
-    fc1 = model.graph.node[3]
-    assert fc1.op_type.startswith("MVAU")
-    assert model.get_tensor_shape(fc1.input[0]) == [1, 64]
-    assert model.get_tensor_shape(fc1.input[1]) == [64, 64]
-    assert model.get_tensor_shape(fc1.input[2]) == [64, 2]
-    fc2 = model.graph.node[4]
-    assert fc2.op_type.startswith("MVAU")
-    assert model.get_tensor_shape(fc2.input[0]) == [1, 64]
-    assert model.get_tensor_shape(fc2.input[1]) == [64, 64]
-    assert model.get_tensor_shape(fc2.input[2]) == [64, 2]
-    fc3 = model.graph.node[5]
-    assert fc3.op_type.startswith("MVAU")
-    assert model.get_tensor_shape(fc3.input[0]) == [1, 64]
-    assert model.get_tensor_shape(fc3.input[1]) == [64, 10]
-    fc0w = getCustomOp(fc0)
-    fc0w.set_nodeattr("SIMD", 784)
-    fc0w.set_nodeattr("PE", 16)
-    fc1w = getCustomOp(fc1)
-    fc1w.set_nodeattr("SIMD", 16)
-    fc1w.set_nodeattr("PE", 16)
-    fc2w = getCustomOp(fc2)
-    fc2w.set_nodeattr("SIMD", 16)
-    fc2w.set_nodeattr("PE", 16)
-    fc3w = getCustomOp(fc3)
-    fc3w.set_nodeattr("SIMD", 16)
-    fc3w.set_nodeattr("PE", 10)
+    model = _convert_and_fold(model)
     model = model.transform(PrepareCppSim())
     model = model.transform(CompileCppSim())
     model = model.transform(SetExecMode("cppsim"))

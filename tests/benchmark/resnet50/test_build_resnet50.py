@@ -67,8 +67,9 @@ resnet50_build_steps = [
 
 def configure_build(board, output_dir, **overrides):
     # No specialize layers config: the folding config's node names assume the
-    # default implementation styles (HLS MVAUs with fused thresholds, RTL final
-    # FC, RTL standalone thresholds, HLS elementwise ops).
+    # default implementation styles (HLS DotProds except the RTL first convolution
+    # and final FC, RTL thresholds after every DotProd and residual join, HLS
+    # elementwise ops).
     folding = os.path.join(
         build_flow_folder, "resnet50", "folding_config", f"resnet50_folding_config_{board}.json"
     )

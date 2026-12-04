@@ -118,10 +118,10 @@ finn.transformation.fpgadataflow.hlssynth\_ip
    :undoc-members:
    :show-inheritance:
 
-finn.transformation.fpgadataflow.infer\_pixel\_padding\_deconv
-----------------------------------------------------------------
+finn.transformation.fpgadataflow.infer\_dotprod
+-----------------------------------------------
 
-.. automodule:: finn.transformation.fpgadataflow.infer_pixel_padding_deconv
+.. automodule:: finn.transformation.fpgadataflow.infer_dotprod
    :members:
    :undoc-members:
    :show-inheritance:

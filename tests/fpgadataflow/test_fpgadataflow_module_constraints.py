@@ -359,7 +359,8 @@ def test_module_constraints_downstream(run_synth):
     with open(work_dir + "/consumer/consumer.runs/impl_1/runme.log") as f:
         impl_log = f.read()
     print("MODULE_CONSTRAINTS_REPLICAS", len(re.findall(r"_replica due to", impl_log)))
-    assert len(parsed_xdc_cells(impl_log, "thresholding")) == 1
+    # once for each of the two Thresholding_rtl nodes of the chain
+    assert len(parsed_xdc_cells(impl_log, "thresholding")) == 2
     assert len(parsed_xdc_cells(impl_log, "clk2x_domain")) == 1
     assert xdc_misses(impl_log) == []
     res = check_design(log)

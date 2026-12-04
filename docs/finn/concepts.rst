@@ -54,7 +54,7 @@ FINN uses many custom operations (``op_type`` in ONNX NodeProto) that are not de
 Custom operations can represent:
 
 - Specific operations needed for low-bit networks (e.g., MultiThreshold, Bipolar quantization)
-- Operations specific to a particular hardware backend (e.g., MatrixVectorActivation, ConvolutionInputGenerator)
+- Operations specific to a particular hardware backend (e.g., DotProd, Thresholding)
 - Graph organization nodes (e.g., StreamingDataflowPartition)
 
 See the CustomOps tutorial in :ref:`tutorials` or the :py:mod:`finn.custom_op` module for details. For implementing new CustomOps, see the :doc:`/implementation/index`.

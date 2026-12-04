@@ -44,3 +44,7 @@ custom_op["PWPolyFunction"] = PWPolyFunction
 
 # Register with QONNX's registry (see module docstring for details)
 add_op_to_domain("qonnx.custom_op.general", PWPolyFunction)
+
+from finn.custom_op.general.xnorpopcount_conv import XnorPopcountConv
+
+custom_op["XnorPopcountConv"] = XnorPopcountConv

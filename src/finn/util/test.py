@@ -30,6 +30,7 @@
 import pytest
 
 import copy
+import glob
 import importlib_resources as importlib
 import json
 import numpy as np
@@ -133,16 +134,45 @@ def load_test_checkpoint_or_skip(filename: str) -> ModelWrapper:
         pytest.skip(filename + " not found from previous test step, skipping")
 
 
-def get_hls_synth_interval(op_inst):
-    """Return the initiation interval of an HLS node's synthesized top function as
-    reported by Vitis HLS. PrepareIP and HLSSynthIP must have been run."""
+def get_hls_synth_intervals(op_inst) -> dict[str, int]:
+    """The initiation intervals of an HLS node after synthesis by Vitis HLS, by
+    function: every pipelined function's PipelineInitiationInterval, and the
+    Interval-max of the top, which for a dataflow top is the interval of its
+    slowest process (as finn-hlslib's tb/ii_check.tcl reads it). Interval-min
+    of a dataflow top is no bound: it reported 1 while processes ran at II = 2.
+    PrepareIP and HLSSynthIP must have been run."""
     node_name = op_inst.onnx_node.name
     code_gen_dir = op_inst.get_nodeattr("code_gen_dir_ipgen")
-    report = f"{code_gen_dir}/project_{node_name}/sol1/syn/report/{node_name}_csynth.xml"
-    latency = ET.parse(report).getroot().find("PerformanceEstimates/SummaryOfOverallLatency")
-    # pipelined tops report PipelineInitiationInterval, dataflow tops only Interval-min
-    pii = latency.find("PipelineInitiationInterval")
-    return int(pii.text if pii is not None else latency.find("Interval-min").text)
+    report_dir = f"{code_gen_dir}/project_{node_name}/sol1/syn/report"
+    intervals = {}
+    for path in sorted(glob.glob(f"{report_dir}/*_csynth.xml")):
+        name = os.path.basename(path)[: -len("_csynth.xml")]
+        latency = ET.parse(path).getroot().find("PerformanceEstimates/SummaryOfOverallLatency")
+        if latency is None:
+            continue
+        pii = latency.find("PipelineInitiationInterval")
+        if pii is not None and pii.text is not None and pii.text.strip().isdigit():
+            intervals[name] = int(pii.text)
+        elif name == node_name:
+            imax = latency.find("Interval-max")
+            if imax is not None and imax.text is not None and imax.text.strip().isdigit():
+                intervals[name] = int(imax.text)
+    assert node_name in intervals, f"{node_name}: no interval in {report_dir}"
+    return intervals
+
+
+def get_hls_synth_interval(op_inst) -> int:
+    """The initiation interval of an HLS node after synthesis: the largest of
+    get_hls_synth_intervals()."""
+    return max(get_hls_synth_intervals(op_inst).values())
+
+
+def assert_hls_ii(op_inst, ii: int = 1) -> None:
+    """Asserts that every pipelined function of an HLS node and its top run at
+    initiation interval ``ii`` after synthesis (free-running kernels: 1)."""
+    intervals = get_hls_synth_intervals(op_inst)
+    slow = {k: v for k, v in intervals.items() if v != ii}
+    assert not slow, f"{op_inst.onnx_node.name}: II != {ii}: {slow}"
 
 
 def make_runtime_weight_stream(op_inst, weights):
@@ -571,17 +601,19 @@ def tree_model_test_up_to_rotation(
     return ok
 
 
-def make_mvau_node(name, inputs, output, impl, mw, mh, idt, wdt, odt, **attrs):
-    """MVAU_hls/MVAU_rtl node (`impl`) on a 1x3x3 input with the given shapes and types."""
+def make_dotprod_node(name, inputs, output, impl, mw, mh, idt, wdt, odt, **attrs):
+    """DotProd_hls/DotProd_rtl node (`impl`) of an (mw x mh) matrix on a 1x3x3
+    input of mw channels, with the given types."""
     return helper.make_node(
-        "MVAU_" + impl,
+        "DotProd_" + impl,
         inputs,
         [output],
         name=name,
         domain="finn.custom_op.fpgadataflow." + impl,
         backend="fpgadataflow",
-        MW=mw,
-        MH=mh,
+        Kind="fc",
+        IFMChannels=mw,
+        OFMChannels=mh,
         inputDataType=idt.name,
         weightDataType=wdt.name,
         outputDataType=odt.name,
@@ -590,11 +622,30 @@ def make_mvau_node(name, inputs, output, impl, mw, mh, idt, wdt, odt, **attrs):
     )
 
 
+def _make_thresholding_node(name, inp, outp, channels, pe, idt, odt):
+    return helper.make_node(
+        "Thresholding_rtl",
+        [inp, name],
+        [outp],
+        name=name,
+        domain="finn.custom_op.fpgadataflow.rtl",
+        backend="fpgadataflow",
+        NumChannels=channels,
+        PE=pe,
+        inputDataType=idt.name,
+        weightDataType="INT33",
+        outputDataType=odt.name,
+        ActVal=int(odt.min()),
+        numSteps=odt.get_num_possible_values() - 1,
+        numInputVectors=[1, 3, 3],
+    )
+
+
 def make_pumped_chain_model(mw=16, mh=16, pe=4, simd=4):
-    """MVAU chain with all pumping variants next to non-pumped nodes:
-    MVAU_rtl (pumpedCompute) -> Thresholding_rtl (not pumped) -> MVAU_hls
-    (pumpedMemory, fused activation) -> MVAU_rtl (pumpedCompute and pumpedMemory).
-    All weights are internal_decoupled (on-chip memstream)."""
+    """DotProd chain with all pumping variants next to non-pumped nodes:
+    DotProd_rtl (pumpedCompute) -> Thresholding_rtl -> DotProd_hls
+    (pumpedMemory) -> Thresholding_rtl -> DotProd_rtl (pumpedCompute and
+    pumpedMemory). All weights are internal_decoupled (on-chip memstream)."""
     idt = wdt = adt = DataType["INT4"]
     acc = DataType["INT32"]
     n_steps = adt.get_num_possible_values() - 1
@@ -602,53 +653,16 @@ def make_pumped_chain_model(mw=16, mh=16, pe=4, simd=4):
     shape_out = [1, 3, 3, mh]
     common = {"PE": pe, "SIMD": simd, "mem_mode": "internal_decoupled"}
     nodes = [
-        make_mvau_node(
-            "mvau0",
-            ["inp", "w0"],
-            "mm0",
-            "rtl",
-            mw,
-            mh,
-            idt,
-            wdt,
-            acc,
-            noActivation=1,
-            pumpedCompute=1,
-            **common,
+        make_dotprod_node(
+            "dotp0", ["inp", "w0"], "mm0", "rtl", mw, mh, idt, wdt, acc, pumpedCompute=1, **common
         ),
-        helper.make_node(
-            "Thresholding_rtl",
-            ["mm0", "thr0"],
-            ["act0"],
-            name="thr0",
-            domain="finn.custom_op.fpgadataflow.rtl",
-            backend="fpgadataflow",
-            NumChannels=mh,
-            PE=pe,
-            inputDataType=acc.name,
-            weightDataType="INT33",
-            outputDataType=adt.name,
-            ActVal=int(adt.min()),
-            numSteps=n_steps,
-            numInputVectors=[1, 3, 3],
+        _make_thresholding_node("thr0", "mm0", "act0", mh, pe, acc, adt),
+        make_dotprod_node(
+            "dotp1", ["act0", "w1"], "mm1", "hls", mh, mh, adt, wdt, acc, pumpedMemory=1, **common
         ),
-        make_mvau_node(
-            "mvau1",
-            ["act0", "w1", "thr1"],
-            "act1",
-            "hls",
-            mh,
-            mh,
-            adt,
-            wdt,
-            adt,
-            noActivation=0,
-            ActVal=int(adt.min()),
-            pumpedMemory=1,
-            **common,
-        ),
-        make_mvau_node(
-            "mvau2",
+        _make_thresholding_node("thr1", "mm1", "act1", mh, pe, acc, adt),
+        make_dotprod_node(
+            "dotp2",
             ["act1", "w2"],
             "outp",
             "rtl",
@@ -657,7 +671,6 @@ def make_pumped_chain_model(mw=16, mh=16, pe=4, simd=4):
             adt,
             wdt,
             acc,
-            noActivation=1,
             pumpedCompute=1,
             pumpedMemory=1,
             **common,
@@ -670,7 +683,7 @@ def make_pumped_chain_model(mw=16, mh=16, pe=4, simd=4):
         outputs=[helper.make_tensor_value_info("outp", TensorProto.FLOAT, shape_out)],
         value_info=[
             helper.make_tensor_value_info(t, TensorProto.FLOAT, shape_out)
-            for t in ["mm0", "act0", "act1"]
+            for t in ["mm0", "act0", "mm1", "act1"]
         ],
     )
     model = ModelWrapper(qonnx_make_model(graph, producer_name="pumped-chain"))
@@ -679,10 +692,9 @@ def make_pumped_chain_model(mw=16, mh=16, pe=4, simd=4):
     model.set_initializer("w2", gen_finn_dt_tensor(wdt, (mh, mh)))
     # thresholds within the accumulator range, so that the activations vary
     acc_max = mw * 64
-    thr0 = np.sort(np.random.randint(-acc_max // 4, acc_max // 4, (1, n_steps)), axis=1)
-    thr1 = np.sort(np.random.randint(-acc_max // 4, acc_max // 4, (mh, n_steps)), axis=1)
-    model.set_initializer("thr0", thr0.astype(np.float32))
-    model.set_initializer("thr1", thr1.astype(np.float32))
+    for thr in ["thr0", "thr1"]:
+        t = np.sort(np.random.randint(-acc_max // 4, acc_max // 4, (mh, n_steps)), axis=1)
+        model.set_initializer(thr, t.astype(np.float32))
     for t, dt in [
         ("inp", idt),
         ("w0", wdt),
@@ -691,6 +703,7 @@ def make_pumped_chain_model(mw=16, mh=16, pe=4, simd=4):
         ("mm0", acc),
         ("thr0", acc),
         ("act0", adt),
+        ("mm1", acc),
         ("thr1", acc),
         ("act1", adt),
         ("outp", acc),
@@ -717,8 +730,9 @@ def bd_nets(bd_file):
 def assert_memory_inferred(util: dict, ram_style: str, bits: int) -> None:
     """Asserts that synthesis mapped a memory of ``bits`` bits to memory
     primitives: the requested kind is present ("block": BRAM, "ultra": URAM,
-    "distributed": LUTRAM, "auto": any of them), and fewer than ``bits // 2``
-    flip-flops are used, so the memory was not built from registers.
+    "distributed": LUTRAM, "srl": shift registers, "auto": any but the shift
+    registers), and fewer than ``bits // 2`` flip-flops are used, so the memory
+    was not built from registers.
 
     ``util`` is a resource count as returned by
     ``finn.util.vivado.synth_ooc_utilization``.
@@ -728,6 +742,8 @@ def assert_memory_inferred(util: dict, ram_style: str, bits: int) -> None:
         "ultra": util.get("URAM", 0),
         "distributed": util.get("LUTRAM", 0),
     }
+    if ram_style == "srl":
+        counts["srl"] = util.get("SRL", 0)
     present = sum(counts.values()) if ram_style == "auto" else counts[ram_style]
     assert present > 0, f"no {ram_style} memory inferred: {util}"
     assert util.get("FF", 0) < bits // 2, f"memory of {bits} bits built from registers: {util}"

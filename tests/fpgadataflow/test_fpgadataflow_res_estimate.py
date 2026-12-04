@@ -33,7 +33,7 @@ from onnx import TensorProto, helper
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.general import GiveUniqueNodeNames
-from qonnx.util.basic import qonnx_make_model
+from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
 
 from finn.analysis.fpgadataflow.res_estimation import (
     res_estimation,
@@ -64,32 +64,28 @@ def test_res_estimate():
     pe = 1
     idt = DataType["INT2"]
     wdt = DataType["INT2"]
-    odt = DataType["INT2"]
-    actval = odt.min()
+    odt = DataType["INT6"]
 
     inp = helper.make_tensor_value_info("inp", TensorProto.FLOAT, [1, mw])
     outp = helper.make_tensor_value_info("outp", TensorProto.FLOAT, [1, mh])
-    node_inp_list = ["inp", "weights", "thresh"]
 
-    FCLayer_node = helper.make_node(
-        "MVAU",
-        node_inp_list,
+    fc_node = helper.make_node(
+        "DotProd",
+        ["inp", "weights"],
         ["outp"],
         domain="finn.custom_op.fpgadataflow",
         backend="fpgadataflow",
-        MW=mw,
-        MH=mh,
+        Kind="fc",
+        IFMChannels=mw,
+        OFMChannels=mh,
         SIMD=simd,
         PE=pe,
         inputDataType=idt.name,
         weightDataType=wdt.name,
         outputDataType=odt.name,
-        ActVal=actval,
-        noActivation=0,
+        preferred_impl_style="hls",
     )
-    graph = helper.make_graph(
-        nodes=[FCLayer_node], name="fclayer_graph", inputs=[inp], outputs=[outp]
-    )
+    graph = helper.make_graph(nodes=[fc_node], name="fclayer_graph", inputs=[inp], outputs=[outp])
 
     model = qonnx_make_model(graph, producer_name="fclayer-model")
     model = ModelWrapper(model)
@@ -97,15 +93,16 @@ def test_res_estimate():
     model.set_tensor_datatype("inp", idt)
     model.set_tensor_datatype("outp", odt)
     model.set_tensor_datatype("weights", wdt)
+    model.set_initializer("weights", gen_finn_dt_tensor(wdt, (mw, mh)))
 
-    model.transform(SpecializeLayers(test_fpga_part))
+    model = model.transform(SpecializeLayers(test_fpga_part))
     model = model.transform(GiveUniqueNodeNames())
     prod_resource_estimation = model.analysis(partial(res_estimation, fpgapart=test_fpga_part))
     expect_resource_estimation = {
-        "MVAU_hls_0": {
+        "DotProd_hls_0": {
             "BRAM_18K": 0,
             "BRAM_efficiency": 1,
-            "LUT": 317,
+            "LUT": 143,
             "DSP": 0,
             "URAM_efficiency": 1,
             "URAM": 0,
@@ -120,12 +117,14 @@ def test_res_estimate():
     prod_resource_estimation = model.analysis(
         partial(res_estimation_complete, fpgapart=test_fpga_part)
     )
+    # resType dsp, then lut, each with ram_style block, distributed and ultra
+    # (the 32 weight bits in one BRAM_18K or URAM)
     expect_resource_estimation = {
-        "MVAU_hls_0": [
+        "DotProd_hls_0": [
             {
-                "BRAM_18K": 0,
-                "BRAM_efficiency": 1,
-                "LUT": 313,
+                "BRAM_18K": 1,
+                "BRAM_efficiency": 32 / 18432,
+                "LUT": 139,
                 "DSP": 1,
                 "URAM": 0,
                 "URAM_efficiency": 1,
@@ -133,10 +132,42 @@ def test_res_estimate():
             {
                 "BRAM_18K": 0,
                 "BRAM_efficiency": 1,
-                "LUT": 317,
+                "LUT": 140,
+                "DSP": 1,
+                "URAM": 0,
+                "URAM_efficiency": 1,
+            },
+            {
+                "BRAM_18K": 0,
+                "BRAM_efficiency": 1,
+                "LUT": 139,
+                "DSP": 1,
+                "URAM": 1,
+                "URAM_efficiency": 32 / 294912,
+            },
+            {
+                "BRAM_18K": 1,
+                "BRAM_efficiency": 32 / 18432,
+                "LUT": 142,
                 "DSP": 0,
                 "URAM": 0,
                 "URAM_efficiency": 1,
+            },
+            {
+                "BRAM_18K": 0,
+                "BRAM_efficiency": 1,
+                "LUT": 143,
+                "DSP": 0,
+                "URAM": 0,
+                "URAM_efficiency": 1,
+            },
+            {
+                "BRAM_18K": 0,
+                "BRAM_efficiency": 1,
+                "LUT": 142,
+                "DSP": 0,
+                "URAM": 1,
+                "URAM_efficiency": 32 / 294912,
             },
         ]
     }

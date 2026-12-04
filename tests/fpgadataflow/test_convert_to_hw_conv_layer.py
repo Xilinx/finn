@@ -29,7 +29,6 @@
 
 import pytest
 
-import numpy as np
 from onnx import TensorProto, helper
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
@@ -38,12 +37,10 @@ from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.general import GiveUniqueNodeNames
 from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
-from qonnx.transformation.lower_convs_to_matmul import LowerConvsToMatMul
 from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
 
 import finn.core.onnx_exec as oxe
 import finn.transformation.fpgadataflow.convert_to_hw_layers as to_hw
-from finn.analysis.fpgadataflow.exp_cycles_per_layer import exp_cycles_per_layer
 from finn.transformation.fpgadataflow.compile_cppsim import CompileCppSim
 from finn.transformation.fpgadataflow.hlssynth_ip import HLSSynthIP
 from finn.transformation.fpgadataflow.prepare_cppsim import PrepareCppSim
@@ -51,6 +48,18 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
+
+
+def set_smallest_parallel_folding(inst):
+    """Set the smallest PE and SIMD above 1 the DotProd layer accepts, each
+    left at 1 if there is none."""
+    for attr, dim in (("PE", "OFMChannels"), ("SIMD", "IFMChannels")):
+        for val in range(2, inst.get_nodeattr(dim) + 1):
+            inst.set_nodeattr(attr, val)
+            if not inst.get_config_errors():
+                break
+            inst.set_nodeattr(attr, 1)
+    assert inst.get_config_errors() == []
 
 
 # conv_config  kernel_size,stride, pad
@@ -115,26 +124,14 @@ def test_convert_to_hw_conv_layer(conv_config, depthwise, exec_mode):
     model = model.transform(InferShapes())
     model = model.transform(InferDataTypes())
 
-    new_model = model.transform(LowerConvsToMatMul())
-    new_model = new_model.transform(to_hw.InferConvInpGen())
-    if depthwise is True:
-        new_model = new_model.transform(to_hw.InferVectorVectorActivation())
-        new_model = new_model.transform(SpecializeLayers("xc7z020clg400-1"))
-    else:
-        new_model = new_model.transform(to_hw.InferQuantizedMatrixVectorActivation())
-        new_model = new_model.transform(SpecializeLayers("xc7z020clg400-1"))
-        # set folding parameters for MVAU
-        if new_model.get_nodes_by_op_type("MVAU_hls"):
-            fc_node = new_model.get_nodes_by_op_type("MVAU_hls")[0]
-        else:
-            fc_node = new_model.get_nodes_by_op_type("MVAU_rtl")[0]
-        fc_inst = getCustomOp(fc_node)
-        mw = fc_inst.get_nodeattr("MW")
-        mh = fc_inst.get_nodeattr("MH")
-        pe_cands = list(filter(lambda x: mh % x == 0, range(2, mh + 1)))
-        simd_cands = list(filter(lambda x: mw % x == 0, range(2, mw + 1)))
-        fc_inst.set_nodeattr("PE", pe_cands[0])
-        fc_inst.set_nodeattr("SIMD", simd_cands[0])
+    new_model = model.transform(to_hw.InferDotProd())
+    new_model = new_model.transform(SpecializeLayers("xc7z020clg400-1"))
+    # unsigned weights: the HLS backend
+    dp_node = new_model.get_nodes_by_op_type("DotProd_hls")[0]
+    dp_inst = getCustomOp(dp_node)
+    # the padding is part of the layer
+    assert dp_inst.get_nodeattr("Padding") == [pad] * 4
+    set_smallest_parallel_folding(dp_inst)
 
     new_model = new_model.transform(GiveUniqueNodeNames())
     new_model = new_model.transform(InferShapes())
@@ -157,16 +154,14 @@ def test_convert_to_hw_conv_layer(conv_config, depthwise, exec_mode):
     inp_dict = {model.get_first_global_in(): x}
     assert oxe.compare_execution(model, new_model, inp_dict)
 
-    if pad:
-        padding_node = new_model.get_nodes_by_op_type("FMPadding_rtl")[0]
-        padding_inst = getCustomOp(padding_node)
-        assert padding_inst.get_nodeattr("SIMD") == in_chn
-
-    if depthwise is True and exec_mode == "rtlsim":
-        node = new_model.get_nodes_by_op_type("VVAU_hls")[0]
+    if exec_mode == "rtlsim":
+        node = new_model.get_nodes_by_op_type("DotProd_hls")[0]
         inst = getCustomOp(node)
         cycles_rtlsim = inst.get_nodeattr("cycles_rtlsim")
-        exp_cycles_dict = new_model.analysis(exp_cycles_per_layer)
-        exp_cycles = exp_cycles_dict[node.name]
-        assert np.isclose(exp_cycles, cycles_rtlsim, atol=11)
-        assert exp_cycles != 0
+        exp_latency = inst.get_exp_latency()
+        assert exp_latency != 0
+        # one inference against the latency model, as in test_fpgadataflow_dotprod
+        assert abs(cycles_rtlsim - exp_latency) <= 0.02 * exp_latency + 8, (
+            cycles_rtlsim,
+            exp_latency,
+        )

@@ -60,6 +60,7 @@ from finn.transformation.fpgadataflow.set_fifo_depths import InsertAndSetFIFODep
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.transformation.streamline.round_thresholds import RoundAndClipThresholds
 from finn.util.basic import make_build_dir
+from finn.util.create import hw_mlp_maker
 from finn.util.test import make_runtime_weight_stream, tree_model_test
 
 test_fpga_part = "xczu3eg-sbva484-1-e"
@@ -1153,3 +1154,60 @@ def test_fpgadataflow_thresholding_threshold_at_type_minimum(impl_style):
 
     y_produced = oxe.execute_onnx(model, {"inp": x})["outp"]
     assert (y_produced == y_expected).all()
+
+
+def _minimize_round_and_execute(model, x):
+    """MinimizeWeightBitWidth before RoundAndClipThresholds, as in
+    step_minimize_bit_width, then the Python execution of the result."""
+    model = model.transform(MinimizeWeightBitWidth())
+    model = model.transform(InferDataTypes())
+    model = model.transform(RoundAndClipThresholds())
+    model = model.transform(InferDataTypes())
+    model = model.transform(MinimizeWeightBitWidth())
+    return (
+        model,
+        oxe.execute_onnx(model, {model.graph.input[0].name: x})[model.graph.output[0].name],
+    )
+
+
+@pytest.mark.fpgadataflow
+def test_thresholding_minimize_negative_thresholds_unsigned_input():
+    """Thresholds below the range of an unsigned input (always met) must not
+    stop MinimizeWeightBitWidth, which runs before RoundAndClipThresholds
+    clips them: the datatype covers the thresholds clipped to the input
+    range, and the result is unchanged."""
+    idt, odt = DataType["UINT8"], DataType["UINT2"]
+    thresholds = np.array([[-30, -5, 7], [2, 100, 300]], dtype=np.float32)
+    model = make_single_multithresholding_modelwrapper(
+        thresholds, idt, DataType["INT32"], odt, 0, [16], 2
+    )
+    x = gen_finn_dt_tensor(idt, (16, 2))
+    y_expected = oxe.execute_onnx(model, {"inp": x})["outp"]
+    model = model.transform(InferThresholdingLayer())
+    model, y = _minimize_round_and_execute(model, x)
+    assert (y == y_expected).all()
+    assert not model.get_tensor_datatype(model.graph.node[0].input[1]).signed()
+
+
+@pytest.mark.fpgadataflow
+def test_thresholding_minimize_after_xnor_dotprod():
+    """A stand-alone Thresholding after an XNOR-popcount DotProd: the popcount
+    is unsigned, and always-on channels carry negative thresholds (the
+    streamlined bipolar corrections), formerly fused into the dot-product layer."""
+    mw, mh = 16, 4
+    bipolar = DataType["BIPOLAR"]
+    w = gen_finn_dt_tensor(bipolar, (mw, mh))
+    t = np.array([[-40], [-3], [5], [9]], dtype=np.float32)
+    spec = {
+        "W": w, "T": t, "pe": 2, "simd": 4, "idt": bipolar, "wdt": bipolar,
+        "tdt": DataType["INT32"], "odt": bipolar,
+    }  # fmt: skip
+    model = hw_mlp_maker([spec]).transform(InferShapes())
+    x = gen_finn_dt_tensor(bipolar, (1, mw))
+    y_expected = oxe.execute_onnx(model, {"act_0": x})["act_1"]
+    for node in model.get_nodes_by_op_type("DotProd"):
+        getCustomOp(node).minimize_accumulator_width(model)
+    model = model.transform(InferDataTypes())
+    assert not model.get_tensor_datatype("acc_0").signed()
+    model, y = _minimize_round_and_execute(model, x)
+    assert (y == y_expected).all()
