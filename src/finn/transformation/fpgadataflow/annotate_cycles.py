@@ -37,7 +37,8 @@ from finn.util.fpgadataflow import is_hls_node, is_rtl_node
 
 class AnnotateCycles(Transformation):
     """Annotate the estimate of clock cycles per sample taken by each fpgadataflow
-    node as an attribute on the node.
+    node (cycles_estimate, the initiation interval) and the cycles of a single
+    sample through it (latency_estimate) as attributes on the node.
     """
 
     def __init__(self):
@@ -51,6 +52,7 @@ class AnnotateCycles(Transformation):
                 op_inst = registry.getCustomOp(node)
                 cycles = op_inst.get_exp_cycles()
                 op_inst.set_nodeattr("cycles_estimate", int(cycles))
+                op_inst.set_nodeattr("latency_estimate", int(op_inst.get_exp_latency()))
             elif node.op_type == "StreamingDataflowPartition":
                 # recurse into model to manually annotate per-layer cycles
                 sdp_model_filename = getCustomOp(node).get_nodeattr("model")

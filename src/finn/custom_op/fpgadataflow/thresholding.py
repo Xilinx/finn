@@ -140,8 +140,9 @@ class Thresholding(HWCustomOp):
 
     def minimize_weight_bit_width(self, model, datatype_only=False):
         """Minimize threshold datatype bitwidth based on actual threshold values.
-        This function should not round or clip the threshold values,
-        that is done in RoundAndClipThresholds.
+        This function does not round or clip the threshold values, that is
+        done in RoundAndClipThresholds; for an integer input, the datatype
+        covers the thresholds as clipped to the input range there.
 
         Parameters
         ----------
@@ -154,9 +155,17 @@ class Thresholding(HWCustomOp):
         thresholds = model.get_initializer(self.onnx_node.input[1])
         if self.get_nodeattr("runtime_writeable_weights") or self.get_nodeattr("mlo_max_iter"):
             return DataType[self.get_nodeattr("weightDataType")]
-        threshold_tensor = self.get_hw_compatible_threshold_tensor(thresholds)
+        idt = self.get_input_datatype(0)
+        if idt.is_integer():
+            # A threshold below the input range is always met, one above
+            # max + 1 never: they act as the range bounds RoundAndClipThresholds
+            # clips them to later. Unclipped, a stand-alone Thresholding after
+            # an XNOR popcount (unsigned input) may hold negative thresholds of
+            # always-on channels, which an unsigned type cannot express.
+            thresholds = np.clip(thresholds, idt.min(), idt.max() + 1)
+        threshold_tensor = thresholds
         # TODO: extend this for fixed point
-        if self.get_input_datatype(0).is_integer() and self.get_input_datatype(1).is_integer():
+        if idt.is_integer() and self.get_input_datatype(1).is_integer():
             # minimize threshold width only if input and thresholds are integer
             # Use double precision for intermediate calculations to prevent overflow
             min_threshold = np.float64(thresholds.min())

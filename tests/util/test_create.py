@@ -63,5 +63,6 @@ def test_hw_random_mlp_maker(bitwidth):
     ]
 
     ret = create.hw_random_mlp_maker(layer_spec)
-    assert len(ret.graph.node) == 5
+    # a DotProd and a Thresholding layer per layer
+    assert len(ret.graph.node) == 10
     # ret.save("mlp-%s.onnx" % str(bitwidth))

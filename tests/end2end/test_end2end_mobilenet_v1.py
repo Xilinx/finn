@@ -51,7 +51,6 @@ from qonnx.transformation.infer_data_layouts import InferDataLayouts
 from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
 from qonnx.transformation.insert_topk import InsertTopK
-from qonnx.transformation.lower_convs_to_matmul import LowerConvsToMatMul
 from qonnx.transformation.merge_onnx_models import MergeONNXModels
 from qonnx.transformation.remove import RemoveIdentityOps
 from qonnx.util.cleanup import cleanup as qonnx_cleanup
@@ -108,7 +107,7 @@ is_vivado_2025_1 = get_vivado_version() == (2025, 1)
 if is_vivado_2025_1:
     fpga_part = "xcv80-lsva4737-2MHP-e-s"
 else:
-    # Versal device such that RTL VVU (i.e. DSP58) can be enabled
+    # Versal device such that the RTL DotProd runs on DSP58 slices
     fpga_part = "xcvm1802-vsvd1760-2MP-e-S"
 
 target_clk_ns = 3
@@ -229,33 +228,35 @@ def test_end2end_mobilenet_streamline():
 
 @pytest.mark.xdist_group(name="end2end_mobilenet")
 @pytest.mark.end2end
-def test_end2end_mobilenet_lowering():
+def test_end2end_mobilenet_infer_dotprod():
     model = load_test_checkpoint_or_skip(build_dir + "/end2end_mobilenet_streamlined.onnx")
-    model = model.transform(LowerConvsToMatMul())
+    # as in the builder's streamline step: the convolutions (dense, depthwise
+    # and pointwise) and the final MatMul become channels-last DotProd layers,
+    # the transposes around them are cancelled
+    model = model.transform(to_hw.InferDotProd())
     model = model.transform(absorb.AbsorbTransposeIntoMultiThreshold())
     model = model.transform(absorb.AbsorbConsecutiveTransposes())
     model = model.transform(GiveUniqueNodeNames())
     model = model.transform(GiveReadableTensorNames())
     model = model.transform(InferDataTypes())
     model = model.transform(RoundAndClipThresholds())
-    model.save(build_dir + "/end2end_mobilenet_lowered.onnx")
+    model.save(build_dir + "/end2end_mobilenet_dotprod.onnx")
 
 
 @pytest.mark.xdist_group(name="end2end_mobilenet")
 @pytest.mark.end2end
 def test_end2end_mobilenet_convert_to_hw_layers():
-    model = load_test_checkpoint_or_skip(build_dir + "/end2end_mobilenet_lowered.onnx")
+    model = load_test_checkpoint_or_skip(build_dir + "/end2end_mobilenet_dotprod.onnx")
     model = model.transform(to_hw.InferPool())
-    model = model.transform(to_hw.InferConvInpGen())
     model = model.transform(to_hw.InferThresholdingLayer())
-    model = model.transform(to_hw.InferVectorVectorActivation())
-    model = model.transform(to_hw.InferQuantizedMatrixVectorActivation())
     model = model.transform(to_hw.InferElementwiseBinaryOperation())
     model = model.transform(to_hw.InferTopKLayer())
     model = model.transform(InferShapes())
     model = model.transform(GiveUniqueNodeNames())
     model = model.transform(GiveReadableTensorNames())
     model.save(build_dir + "/end2end_mobilenet_hw_layers.onnx")
+    # 1 dense + 13 depthwise + 13 pointwise convolutions and the classifier
+    assert len(model.get_nodes_by_op_type("DotProd")) == 28
 
 
 @pytest.mark.xdist_group(name="end2end_mobilenet")
@@ -294,10 +295,12 @@ def test_end2end_mobilenet_folding():
     # optional extra folding to use fewer resources
     # applied while setting the attributes on each node
     assert extra_fold in [1, 2, 4]
-    # set up folding for the conv layers impl'd by MVAUs
-    # each value is PE for a layer
-    fc_layers = model.get_nodes_by_op_type("MVAU_rtl")
-    # each tuple is (PE, SIMD, ram_style) for a layer
+    dotprods = [n for n in model.graph.node if n.op_type.startswith("DotProd")]
+    dense = [n for n in dotprods if getCustomOp(n).get_nodeattr("Group") == 1]
+    depthwise = [n for n in dotprods if getCustomOp(n).get_nodeattr("Group") > 1]
+    assert len(dense) == 15 and len(depthwise) == 13
+    # set up folding for the first convolution, the pointwise convolutions and
+    # the classifier: each tuple is (PE, SIMD, ram_style) for a layer
     folding = [
         (16, 3, "block"),
         (8, 16, "distributed"),
@@ -315,45 +318,21 @@ def test_end2end_mobilenet_folding():
         (16, 16, "block"),
         (4, 4, "block"),
     ]
-    for fcl, (pe, simd, ramstyle) in zip(fc_layers, folding):
-        fcl_inst = getCustomOp(fcl)
-        fcl_inst.set_nodeattr("PE", pe // extra_fold)
-        fcl_inst.set_nodeattr("SIMD", simd)
-        fcl_inst.set_nodeattr("ram_style", ramstyle)
-    # set up folding for the depthwise conv layers impl'd by VVAUs
-    # each value is PE for a layer
-    vvau_layers = model.get_nodes_by_op_type("VVAU_rtl")
-    pe_simd_fold = [
-        [16, 3],
-        [8, 3],
-        [16, 3],
-        [4, 3],
-        [8, 3],
-        [2, 3],
-        [4, 3],
-        [4, 3],
-        [4, 3],
-        [4, 3],
-        [4, 3],
-        [1, 3],
-        [2, 3],
-    ]
-    for vvau, pe_simd in zip(vvau_layers, pe_simd_fold):
-        pe, simd = pe_simd
-        vvau_inst = getCustomOp(vvau)
-        vvau_inst.set_nodeattr("PE", pe // extra_fold)
-        vvau_inst.set_nodeattr("SIMD", simd)
-        # set SIMD in preceeding ConvInputGen to same value
-        convinputgen = model.find_direct_predecessors(vvau)[0]
-        convinputgen_inst = getCustomOp(convinputgen)
-        convinputgen_inst.set_nodeattr("SIMD", pe // extra_fold)
-        # Enable parallel_window mode for SIMD parallelism VVU
-        convinputgen_inst.set_nodeattr("parallel_window", 1)
-        # set SIMD in preceeding FMPadding to same value
-        padding = model.find_direct_predecessors(convinputgen)[0]
-        if padding.op_type == "FMPadding_rtl":
-            padding_inst = getCustomOp(padding)
-            padding_inst.set_nodeattr("SIMD", pe // extra_fold)
+    for node, (pe, simd, ramstyle) in zip(dense, folding):
+        inst = getCustomOp(node)
+        inst.set_nodeattr("PE", pe // extra_fold)
+        inst.set_nodeattr("SIMD", simd)
+        inst.set_nodeattr("ram_style", ramstyle)
+    # set up folding for the 3x3 depthwise convolutions: PE channels and one
+    # kernel column (SIMD = KH = 3 taps) per beat, served by the window core
+    dw_pe = [16, 8, 16, 4, 8, 2, 4, 4, 4, 4, 4, 1, 2]
+    for node, pe in zip(depthwise, dw_pe):
+        inst = getCustomOp(node)
+        inst.set_nodeattr("PE", pe // extra_fold)
+        inst.set_nodeattr("SIMD", 3)
+    for node in dotprods:
+        errs = getCustomOp(node).get_config_errors()
+        assert not errs, f"{node.name}: {errs}"
     # Set folding Thresholding layers
     thresholding_layers = model.get_nodes_by_op_type("Thresholding_rtl")
     folding = [2, 2, 4, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
@@ -362,7 +341,7 @@ def test_end2end_mobilenet_folding():
         thresholding_inst.set_nodeattr("PE", pe)
     # final pooling layer (fused: input generation lives inside Pool): match the
     # producer's PE, so stream widths agree without a DWC. Even at PE=1 the Pool
-    # (~50k cycles/frame) stays well below the slowest MVAU (~200k).
+    # (~50k cycles/frame) stays well below the slowest DotProd (~200k).
     pool_node = model.get_nodes_by_op_type("Pool_hls")[0]
     pool_inst = getCustomOp(pool_node)
     producer = model.find_producer(pool_node.input[0])
@@ -442,7 +421,6 @@ def test_end2end_mobilenet_set_fifo_depths():
         InsertAndSetFIFODepths(
             fpga_part,
             target_clk_ns,
-            swg_exception=False,
         )
     )
     # perform shallow FIFO removal only after the final config json file has been

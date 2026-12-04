@@ -276,18 +276,17 @@ class DataflowBuildConfig(DataClassJsonMixin):
     #: to the design: e.g. Customer signature, application signature, version
     signature: Optional[List[int]] = None
 
-    #: (Optional) Control the maximum width of the per-PE MVAU stream while
-    #: exploring the parallelization attributes to reach target_fps
-    #: Only relevant if target_fps is specified.
+    #: (Optional) Control the maximum width of the weight stream of a DotProd
+    #: layer (PE * SIMD * weight bits) while exploring the parallelization
+    #: attributes to reach target_fps. Only relevant if target_fps is specified.
     #: Set this to a large value (e.g. 10000) if targeting full unfolding or
     #: very high performance.
     mvau_wwidth_max: Optional[int] = 36
 
-    #: (Optional) Whether thresholding layers (which implement quantized
-    #: activations in FINN) will be implemented as stand-alone HW layers,
-    #: instead of being part of MatrixVectorActivation layer. This gives larger
-    #: flexibility, and makes it possible to have runtime-writable thresholds.
-    standalone_thresholds: Optional[bool] = False
+    #: Deprecated, without effect: activations (thresholds) are always
+    #: stand-alone HW layers (Thresholding or Requant) after a DotProd layer.
+    #: Kept so that existing configurations still load.
+    standalone_thresholds: Optional[bool] = True
 
     #: (Optional) Bitwidth threshold for choosing between Requant and Thresholding
     #: for MultiThreshold nodes. When output bitwidth >= this threshold, Requant is
@@ -297,7 +296,7 @@ class DataflowBuildConfig(DataClassJsonMixin):
     requant_bitwidth_threshold: Optional[int] = 9
 
     #: (Optional) Implementation of the on-chip memstreams feeding decoupled
-    #: weights and parameters (MVAU, VVAU, Thresholding, Elementwise, Requant).
+    #: weights and parameters (DotProd, Thresholding, Elementwise, Requant).
     #: True selects the high-performance variant (credit-buffered output, best
     #: Fmax, but about one LUT per stream bit), False the lean variant (data
     #: stalls within the memory, negligible LUTs, slightly lower Fmax).
@@ -377,8 +376,9 @@ class DataflowBuildConfig(DataClassJsonMixin):
     #: If not specified it will default to synth_clk_period_ns
     hls_clk_period_ns: Optional[float] = None
 
-    #: Call CapConvolutionFIFODepths in InsertAndSetFIFODepths transform
-    #: to make convolution FIFOs smaller where appropriate
+    #: Deprecated, without effect: it capped the FIFOs between a sliding
+    #: window generator and its MVAU, both replaced by the DotProd layer.
+    #: Kept so that existing configurations still load.
     default_swg_exception: Optional[bool] = False
 
     #: Which Vitis platform will be used.

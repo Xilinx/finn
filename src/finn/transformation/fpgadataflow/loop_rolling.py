@@ -35,7 +35,7 @@ def make_upstream_lazy(model_wrapper, loop_node):
     """Set Eager=0 on every op that has the Eager attribute and is upstream of
     the given loop node, i.e. every op from which a dataflow path leads into
     the loop. Ops declare the attribute if they can emit output before their
-    input arrives (today FMPadding, Pad1D and Pool, with their backends).
+    input arrives (today Pad1D and Pool, with their backends).
 
     Why: an eager padding op emits its leading padding without waiting for any
     input. The FINNLoop selects between its external input (first iteration)

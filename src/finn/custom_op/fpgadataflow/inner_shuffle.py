@@ -11,6 +11,8 @@ import warnings
 from qonnx.core.datatype import DataType
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
+from finn.util import taps
+from finn.util.input_gen import input_gen_buffer_depth
 
 
 class InnerShuffle(HWCustomOp):
@@ -99,18 +101,53 @@ class InnerShuffle(HWCustomOp):
         folded_ishape = [fold, simd]
         return tuple(folded_ishape)
 
-    def get_exp_cycles(self):
-        """Estimate cycles for the double-buffered InnerShuffle RTL.
-
-        The RTL uses two BRAM banks with page_size = I*J/SIMD. The first page
-        must be fully written before reads can begin, adding one extra page of
-        latency beyond the streaming throughput. Empirically verified to match
-        cycles_rtlsim within atol=10.
-        """
+    def get_input_gen_spec(self):
+        """The transpose of the trailing (I, J) dimensions as an input_gen
+        specification: SIMD elements in and out per beat."""
         in_shape = self.get_nodeattr("transpose_in_shape")
-        simd = self.get_nodeattr("SIMD")
-        I_dim = in_shape[-2]
-        J_dim = in_shape[-1]
-        page_size = I_dim * J_dim // simd
-        total_elems = int(np.prod(in_shape)) // simd
-        return 2 * total_elems + page_size
+        return taps.inner_shuffle_spec(
+            int(in_shape[-2]), int(in_shape[-1]), self.get_nodeattr("SIMD")
+        )
+
+    def get_input_gen_generics(self):
+        """Generics of the finn-rtllib input_gen implementing the transpose:
+        its nest and taps, and for SIMD > 1 the bank mapping, phase and
+        capacity of finn.util.taps (SIMD = 1 uses a single, self-sized memory)."""
+        spec = self.get_input_gen_spec()
+        g = {
+            "FM_SIZE": spec.fm,
+            "DIMS": [n for n, _ in spec.seq],
+            "COEFS": [c for _, c in spec.seq],
+            "I": spec.i,
+            "PDIMS": [m for m, _ in spec.par],
+            "PCOEFS": [k for _, k in spec.par],
+            "B": spec.b,
+        }
+        if spec.b == 1:
+            g.update(NB=1, K=1, SKEW=0, Q=1, G=1, PHASE=2, ROW_OR=0, ADDR_REG=0, CAP=0)
+        else:
+            g.update(taps.generics(spec))
+        return g
+
+    def get_exp_cycles(self):
+        """Cycles from the first input word to the last output word over the
+        frames of the input, by the cycle model of input_gen (finn.util.taps):
+        a word leaves once the input word with its last element is in."""
+        spec = self.get_input_gen_spec()
+        cap, fp_delay, out_latency = self.get_input_gen_timing()
+        frames = int(np.prod(self.get_nodeattr("transpose_in_shape"))) // spec.fm
+        tau = taps.schedule(spec, cap, max(1, frames), 1, fp_delay)
+        return int(tau[-1]) + out_latency
+
+    def get_input_gen_timing(self):
+        """(capacity in atoms, free-pointer delay, output latency) of the
+        input_gen for its cycle model (finn.util.taps.schedule)."""
+        spec = self.get_input_gen_spec()
+        g = self.get_input_gen_generics()
+        if spec.b == 1:
+            # single memory: capacity of the elaborated buffer, free pointer
+            # released a cycle after the read, read latch and output register
+            return input_gen_buffer_depth(spec.fm, g["DIMS"], g["COEFS"]), 2, 2
+        # banks: bank addresses (ADDR_REG), read latch, memory output register
+        # and output register
+        return g["CAP"], 1 + g["ADDR_REG"], 3 + g["ADDR_REG"]

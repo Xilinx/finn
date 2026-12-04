@@ -140,58 +140,6 @@ class RemoveShallowFIFOs(Transformation):
         return (model, False)
 
 
-class CapConvolutionFIFODepths(Transformation):
-    """Make the size of FIFOs for convolution layers smaller where possible.
-    Will be automatically called from InsertAndSetFIFODepths if the appropriate
-    constructor flag is set.
-
-    Assumed input graph properties:
-
-    - all nodes are fpgadataflow nodes
-    - FIFOs inserted with InsertAndSetFIFODepths
-
-    Output:
-
-    - graph with smaller-depth FIFOs for convolutions
-
-    Background:
-    The simulation-based rtlsim_exec tends to overestimate the required depth
-    of FIFOs between the ConvolutionInputGenerator (here called SWG) and the
-    MatrixVectorActivation (here called MVAU). As the SWG has an internal buffer of 1
-    image row, we use this as a rule of thumb to set FIFO depth to be no larger
-    than 1 row.
-    """
-
-    # TODO add unit test
-
-    def apply(self, model):
-        # TODO move this to own transformation
-        for node in model.graph.node:
-            # look for following pattern:
-            # ConvolutionInputGenerator -> StreamingFIFO -> MatrixVectorActivation
-            if node.op_type.startswith("StreamingFIFO"):
-                fifo_prod = model.find_producer(node.input[0])
-                fifo_cons = model.find_consumer(node.output[0])
-                if fifo_prod is None:
-                    continue
-                if not fifo_prod.op_type.startswith("ConvolutionInputGenerator"):
-                    continue
-                if fifo_cons is None:
-                    continue
-                if not fifo_cons.op_type.startswith("MVAU"):
-                    continue
-                op_inst = getCustomOp(node)
-                depth = op_inst.get_nodeattr("depth")
-                # SWG has an internal buffer of 1 row, so we use this as a
-                # rule of thumb to set FIFO depth to be no larger than 1 row
-                (bs, h, w, ifold, simd) = op_inst.get_folded_input_shape()
-                new_depth = optimize_depth(w * ifold)
-                new_depth = min(new_depth, depth)
-                op_inst.set_nodeattr("depth", new_depth)
-
-        return (model, False)
-
-
 def xsi_fifosim(model, n_inferences, max_iters=None, throttle_cycles=0, behav=True):
     """Create a XSI model of stitched IP and use a simple C++
     driver to drive the input stream. Useful for FIFO sizing, latency
@@ -231,8 +179,6 @@ class InsertAndSetFIFODepths(Transformation):
     :parameter clk_ns: clock period (used for IP preparation)
     :parameter max_depth: how deep the "max"-sized FIFOs initially inserted
         will be. If set to None, use the tensor size as the depth
-    :parameter swg_exception: call CapConvolutionFIFODepths to make convolution FIFOs
-        smaller where appropriate
     :parameter fifosim_input_throttle: use input throttling based on dataflow analysis
         while doing simulation-based FIFO sizing
     :parameter fpgapart: The FPGA to specialize & synthesize the FIFO sizing objects for.
@@ -276,7 +222,6 @@ class InsertAndSetFIFODepths(Transformation):
         fpgapart,
         clk_ns=10.0,
         max_depth=None,
-        swg_exception=False,
         fifosim_input_throttle=True,
         cfg_n_inferences=2,
         debug_log_dir=None,
@@ -288,7 +233,6 @@ class InsertAndSetFIFODepths(Transformation):
         self.fpgapart = fpgapart
         self.clk_ns = clk_ns
         self.max_depth = max_depth
-        self.swg_exception = swg_exception
         self.fifosim_input_throttle = fifosim_input_throttle
         self.cfg_n_inferences = cfg_n_inferences
         self.mlo_max_iter = 0
@@ -309,14 +253,16 @@ class InsertAndSetFIFODepths(Transformation):
         # these optypes may potentially use external weights
         # but don't have the param input exposed as a graph input
         # we'll temporarily change them to use decoupled mode for FIFO sizing
-        extw_optypes = ["MVAU_hls", "MVAU_rtl", "VVAU_hls", "VVAU_rtl"]
+        extw_optypes = [
+            "DotProd_hls",
+            "DotProd_rtl",
+        ]
         modified_extw_nodes = []
 
         # these optypes may potentially be param nodes in an mlo
         # we'll temporarily change them to use external mode for FIFO sizing
         mlo_optypes = [
-            "MVAU_hls",
-            "MVAU_rtl",
+            "DotProd_rtl",
             "Thresholding_rtl",
             "ElementwiseAdd_hls",
             "ElementwiseMul_hls",
@@ -376,7 +322,7 @@ class InsertAndSetFIFODepths(Transformation):
                         "saved_initializer": None,
                     }
                     node.set_nodeattr("mlo_max_iter", 0)
-                    if node.onnx_node.op_type.startswith("MVAU"):
+                    if node.onnx_node.op_type.startswith("DotProd"):
                         node.set_nodeattr("mem_mode", "external")
                         # If the weight tensor has an initializer and is not
                         # already a graph input, we must promote it so that
@@ -531,7 +477,7 @@ class InsertAndSetFIFODepths(Transformation):
                         modified_extw_nodes.remove(node.name)
                 # do the same resetting for mlo / external_mem nodes
                 if node.op_type in mlo_optypes:
-                    if node.name in modified_mlo_nodes and node.op_type.startswith("MVAU"):
+                    if node.name in modified_mlo_nodes and node.op_type.startswith("DotProd"):
                         node_inst = getCustomOp(node)
                         node_mlo_info = modified_mlo_nodes[node.name]
                         node_inst.set_nodeattr("mlo_max_iter", node_mlo_info["orig_mlo_max_iter"])
@@ -549,7 +495,7 @@ class InsertAndSetFIFODepths(Transformation):
                             ):
                                 # The original weight tensor is the FIFO's input
                                 orig_weight_name = weight_fifo.input[0]
-                                # Reconnect MVAU directly to original weight tensor
+                                # Reconnect the layer directly to its original weight tensor
                                 node.input[1] = orig_weight_name
                                 # Defer removal of the FIFO node until after iteration
                                 weight_fifos_to_remove.append((weight_fifo, weight_fifo_out))
@@ -601,10 +547,6 @@ class InsertAndSetFIFODepths(Transformation):
         assert (
             len(modified_mlo_nodes) == 0 and len(fifos.keys()) == 0
         ), "FIFO/FC nodes left untouched after model reconfiguration"
-
-        # handle custom sizing for SWG FIFOs if desired
-        if self.swg_exception:
-            model = model.transform(CapConvolutionFIFODepths())
 
         # remove FIFOs from mlo parameter inputs
         for op_type in mlo_optypes:
