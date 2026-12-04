@@ -1051,6 +1051,35 @@ def test_fpgadataflow_rtl_dynamic_mvau(shape_fold, lead_dims, idt_wdt, part, imp
     ).all(), "Output of ONNX model not matching output of stitched-IP RTL model!"
 
 
+@pytest.mark.fpgadataflow
+def test_mvau_weight_tensor_is_two_dimensional():
+    """An MVAU's weight input is a single (MW, MH) matrix: leading dims belong to
+    the activation, never to the weights.
+    """
+    mw, mh, n_vectors = 16, 32, 8
+    idt = wdt = DataType["INT8"]
+    part = "xcvc1902-vsva2197-2MP-e-S"
+
+    ifm = helper.make_tensor_value_info("ifm", TensorProto.FLOAT, [1, n_vectors, mw])
+    wfm = helper.make_tensor_value_info("wfm", TensorProto.FLOAT, [1, mw, mh])
+    ofm = helper.make_tensor_value_info("ofm", TensorProto.FLOAT, [1, n_vectors, mh])
+    model = make_dynamic_matmul_modelwrapper(ifm, wfm, ofm, idt, wdt)
+    model = model.transform(to_hw.InferQuantizedMatrixVectorActivation())
+    model = model.transform(GiveUniqueNodeNames())
+    model = model.transform(SpecializeLayers(part))
+    model = model.transform(GiveUniqueNodeNames())
+    inst = getCustomOp(model.graph.node[0])
+
+    # the premise: with 2-D weights the two replay counts are the same number
+    num_inp_vecs = inst.get_nodeattr("numInputVectors")
+    assert int(np.prod(num_inp_vecs)) == num_inp_vecs[-1]
+
+    # and a stack of per-head matrices is rejected, which is what keeps it so
+    stacked = gen_finn_dt_tensor(wdt, (2, mw, mh))
+    with pytest.raises(AssertionError, match="expected shape"):
+        inst.get_hw_compatible_weight_tensor(stacked)
+
+
 # The two backends are different pipelines and get their own schedules, so both
 # are covered across the folding rather than crossed with everything else; the
 # memory mode changes when weights arrive, so it is covered on each backend.
