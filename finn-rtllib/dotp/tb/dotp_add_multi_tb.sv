@@ -7,10 +7,17 @@
  * @details
  *	Unsigned and range-bounded signed addends, trees shallower and deeper
  *	than the requested pipeline depth, with random enable gaps. Prints a
- *	final RESULT line.
+ *	final RESULT line. The compressor trees are selected through the
+ *	generics of the testbench (xelab -generic_top), which needs the VHDL
+ *	sources of finn-rtllib/arith and unisims_ver.
  ***************************************************************************/
 
-module dotp_add_multi_tb;
+module dotp_add_multi_tb #(
+	bit  COMPRESSOR = 0,
+	int unsigned  FAMILY = 1,	// COMPRESSOR: 0 = 7-series, 1 = Versal, 2 = UltraScale(+)
+	string  CACHE = "",	// COMPRESSOR: schedule cache index, "" = compute
+	bit  FORCE_BEHAVIORAL = 0	// COMPRESSOR: the plain sum instead of the trees
+);
 `default_nettype none
 
 	localparam int unsigned  ROUNDS = 137;
@@ -65,7 +72,9 @@ module dotp_add_multi_tb;
 		dotp_add_multi #(
 			.N(NN), .DEPTH(D),
 			.ARG_WIDTH(AW), .ARG_LO(LO), .ARG_HI(HI),
-			.RESET_ZERO(RESET_ZERO[t])
+			.RESET_ZERO(RESET_ZERO[t]),
+			.COMPRESSOR(COMPRESSOR), .FAMILY(FAMILY), .CACHE(CACHE),
+			.FORCE_BEHAVIORAL(FORCE_BEHAVIORAL)
 		) dut (
 			.clk, .rst, .en,
 			.arg, .sum

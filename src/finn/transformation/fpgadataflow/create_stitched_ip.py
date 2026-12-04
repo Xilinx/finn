@@ -921,7 +921,15 @@ close $ofile
             "set all_v_files [get_files -filter {USED_IN_SYNTHESIS == 1 "
             + "&& (FILE_TYPE == Verilog || FILE_TYPE == SystemVerilog "
             + '|| FILE_TYPE == "Verilog Header" || FILE_TYPE == VHDL '
+            + '|| FILE_TYPE == "VHDL 2008" || FILE_TYPE == "VHDL 2019" '
             + "|| FILE_TYPE == XCI)}]"
+        )
+        # read during elaboration: the compressor schedule cache, the only
+        # memory initialization files rtlsim takes (finn_xsi DATA_SUFFIXES)
+        tcl.append(
+            "set all_v_files [concat $all_v_files [get_files -quiet -filter "
+            + '{FILE_TYPE == "Memory Initialization Files" '
+            + '&& (NAME =~ "*.idx" || NAME =~ "*.hex")}]]'
         )
         v_file_list = "%s/all_verilog_srcs.txt" % vivado_stitch_proj_dir
         tcl.append("set fp [open %s w]" % v_file_list)

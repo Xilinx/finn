@@ -49,6 +49,13 @@ module dotp import dotp_pkg::*; #(
 	bit  X_SIGNED = 1,
 	bit  X_NARROW = 0,	// signed x in (-X:X) rather than [-X:X) with X = 2**(X_WIDTH-1)
 	bit  Y_SIGNED = 0,
+
+	// Fabric additions of the lane parts over SIMD by compressor trees rather
+	// than binary adder trees, see dotp_add_multi.
+	bit  COMPRESSOR = 0,
+	string  CACHE = "",	// COMPRESSOR: schedule cache index
+	bit  COMPRESSOR_BEHAVIORAL = 0,	// COMPRESSOR: a plain sum in place of the trees (simulation only)
+
 	bit  FORCE_BEHAVIORAL = 0
 )(
 	// Global Control
@@ -942,7 +949,11 @@ module dotp import dotp_pkg::*; #(
 
 					uwire [1:0]  arg[SIMD];
 					uwire [SUM_WIDTH-1:0]  sum;
-					dotp_add_multi #(.N(SIMD), .DEPTH(PIPELINE_DEPTH-6), .ARG_WIDTH(2), .ARG_LO(-1), .ARG_HI(1)) reduce (
+					dotp_add_multi #(
+						.N(SIMD), .DEPTH(PIPELINE_DEPTH-6), .ARG_WIDTH(2), .ARG_LO(-1), .ARG_HI(1),
+						.COMPRESSOR(COMPRESSOR), .FAMILY(fabric_family(VERSION)), .CACHE(CACHE),
+						.FORCE_BEHAVIORAL(COMPRESSOR_BEHAVIORAL)
+					) reduce (
 						.clk, .rst, .en,
 						.arg, .sum
 					);
@@ -998,7 +1009,9 @@ module dotp import dotp_pkg::*; #(
 				dotp_add_multi #(
 					.N(SIMD), .DEPTH(PIPELINE_DEPTH-5),
 					.ARG_WIDTH(LO_WIDTH),
-					.RESET_ZERO(0)
+					.RESET_ZERO(0),
+					.COMPRESSOR(COMPRESSOR), .FAMILY(fabric_family(VERSION)), .CACHE(CACHE),
+						.FORCE_BEHAVIORAL(COMPRESSOR_BEHAVIORAL)
 				) reduce (
 					.clk, .rst, .en,
 					.arg, .sum

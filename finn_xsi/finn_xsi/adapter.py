@@ -11,6 +11,7 @@
 import errno
 import os
 import os.path
+import shutil
 import xsi
 from finn_xsi.sim_engine import SimEngine
 from finn_xsi.srcutil import order_pkg_first
@@ -34,7 +35,16 @@ def locate_glbl() -> Optional[str]:
     return None
 
 
+#: Files that HDL elaboration reads (e.g. the compressor schedule cache read
+#: by VHDL textio): copied into the simulation directory, xelab's working
+#: directory, so that the HDL finds them by plain name.
+DATA_SUFFIXES = (".idx", ".hex")
+
+
 def compile_sim_obj(top_module_name, source_list, sim_out_dir, debug=False, behav=False):
+    for src in source_list:
+        if src.endswith(DATA_SUFFIXES):
+            shutil.copy(src, sim_out_dir)
     # create a .prj file with the source files
     with open(sim_out_dir + "/rtlsim.prj", "w") as f:
         glbl = locate_glbl()
@@ -55,8 +65,13 @@ def compile_sim_obj(top_module_name, source_list, sim_out_dir, debug=False, beha
             elif src_line.endswith(".vhd"):
                 # note that Verilog header incls are not added for VHDL
                 f.write(f"vhdl2008 work {src_line}\n")
+            elif src_line.endswith(".vhdl"):
+                # finn-rtllib's VHDL sources are VHDL-2019
+                f.write(f"vhdl2019 work {src_line}\n")
             elif src_line.endswith(".sv"):
                 f.write(f"sv work {verilog_header_incl_str} {src_line}\n")
+            elif src_line.endswith(DATA_SUFFIXES):
+                continue
             elif src_line.endswith(".vh") or src_line.endswith(".svh"):
                 # skip adding Verilog headers directly (see verilog_header_incl_str)
                 continue

@@ -28,6 +28,11 @@ module $TOP_MODULE_NAME$_core (
 `ifdef FINN_SIMULATION
 		.FORCE_BEHAVIORAL(1),
 `endif
+`ifdef XILINX_SIMULATOR
+		// compressor trees in xsim by the layer's compressorSim, the netlist
+		// in synthesis
+		.COMPRESSOR_BEHAVIORAL($COMPRESSOR_BEHAVIORAL$),
+`endif
 $GENERICS$
 	) impl (
 		.ap_clk, .ap_clk2x, .ap_rst_n,
