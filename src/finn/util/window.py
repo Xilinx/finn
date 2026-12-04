@@ -1,6 +1,6 @@
 # Copyright (C) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Geometry, timing, storage and weight order of the finn-rtllib window core.
+"""Geometry, timing, storage and weight order of the finn-rtllib window cores.
 
 Mirrors ``finn-rtllib/window/hdl/window.sv``: the input is a padded feature map
 streamed as (H, W, CF) beats of SIMD elements, frames back to back; each window
@@ -9,8 +9,18 @@ W. The timing model is exact for a producer and consumer that never stall and
 is checked against the rate runs of ``window_tb``; a consumer splitting each
 sub-beat into R beats of its own (``split``, one a cycle) holds every sub-beat
 for R cycles.
+
+A channel fold CF of a dense convolution may also be taken as CF adjacent
+columns of C/CF channels (DW = 1): a feature map CF times as wide with KW and
+SW counted in these columns, and CF = 1. The window elements keep their
+im2col order (kh, kw, c), so that ``weight_order`` serves both views.
+``colbuf`` selects ``finn-rtllib/window/hdl/colbuf_window.sv`` for such a
+geometry (L = 1, DH = DW = 1, CF = 1): column buffers in memory instead of
+tap registers, modelled by ``colbuf_run`` and checked against the rate runs of
+``colbuf_window_tb``.
 """
 
+import numpy as np
 from dataclasses import dataclass
 
 
@@ -36,8 +46,11 @@ class Window:
     g: int | None = None
     nf: int = 1
     split: int = 1
+    colbuf: bool = False
 
     def __post_init__(self) -> None:
+        if self.colbuf and (self.lanes, self.cf, self.dh, self.dw) != (1, 1, 1, 1):
+            raise ValueError(f"column buffers take L = CF = DH = DW = 1: {self}")
         positive = (self.h, self.w, self.cf, self.kh, self.kw, self.sh, self.sw, self.dh, self.dw)
         if min(positive + (self.lanes, self.nf, self.cols, self.split)) < 1:
             raise ValueError(f"window parameters must be positive: {self}")
@@ -146,14 +159,96 @@ class Window:
             return max(busy, busy - self.split + 1 + gap)
         return max(busy, (self.nf - 1) * self.subbeats * self.split + gap + 1)
 
+    # --- Column buffers ---------------------------------------------------
+
+    @property
+    def colbuf_depth(self) -> int:
+        """Entries per column buffer: the window and the columns of the next."""
+        return self.subbeats + -(-self.sw // self.cols)
+
+    def colbuf_run(
+        self, avail: np.ndarray, write: int = 2
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The column buffers over the input words available at ``avail``
+        (whole frames of H*W words) with a consumer that takes a sub-beat
+        every ``split`` cycles. A word is accepted at most one a cycle; a word
+        of a band (a row on the stride grid) needs a free entry in its buffer,
+        freed by the end of the window after which no window reads the column
+        it replaces. A sub-beat is loaded into the output register no earlier
+        than ``write`` cycles after the last word it reads (RTL: the column
+        register, then the write; HLS: the write and a cycle for it to land)
+        and ``split`` cycles after the one before. Returns the load
+        times of the sub-beats, the accept times of the words and the last
+        word each sub-beat needs."""
+        h, w, kh, sh, sw, g = self.h, self.w, self.kh, self.sh, self.sw, self.cols
+        s, nf, oh, ow, hold = self.subbeats, self.nf, self.oh, self.ow, self.split
+        depth = self.colbuf_depth
+        words = int(avail.size)
+        frames = words // (h * w)
+        nr = [w // g + (r < w % g) for r in range(g)]
+        low = -(1 << 60)
+        end = np.full((frames * oh, ow), low, dtype=np.int64)
+        acc = np.zeros(words, dtype=np.int64)
+        av = avail.astype(np.int64).tolist()
+        state = {"k": -1, "t": low}
+
+        def accept_upto(kmax: int) -> None:
+            t, k0 = state["t"], state["k"]
+            if kmax <= k0:
+                return
+            for k in range(k0 + 1, kmax + 1):
+                t = max(t + 1, av[k])
+                f, rem = divmod(k, h * w)
+                row, col = divmod(rem, w)
+                band = row - (kh - 1)
+                if band >= 0 and band % sh == 0 and band // sh < oh:
+                    r, q = col % g, col // g
+                    p = (f * oh + band // sh) * nr[r] + q - depth
+                    if p >= 0:
+                        b2, q2 = divmod(p, nr[r])
+                        t = max(t, int(end[b2, min((q2 * g + r) // sw, ow - 1)]) + 1)
+                acc[k] = t
+            state["k"], state["t"] = kmax, t
+
+        n_beats = frames * oh * ow * nf * s
+        load = np.zeros(n_beats, dtype=np.int64)
+        need = np.zeros(n_beats, dtype=np.int64)
+        e, i = low, 0
+        for band in range(frames * oh):
+            f, b = divmod(band, oh)
+            base = (f * h + (kh - 1) + b * sh) * w
+            for o in range(ow):
+                last_k = 0
+                for j in range(s):
+                    k = base + o * sw + (j + 1) * g - 1
+                    accept_upto(k)
+                    e = max(e + hold, int(acc[k]) + write)
+                    load[i], need[i] = e, k
+                    last_k, i = k, i + 1
+                rest = (nf - 1) * s
+                load[i : i + rest] = e + hold * (1 + np.arange(rest))
+                need[i : i + rest] = last_k
+                i += rest
+                e = int(load[i - 1])
+                end[band, o] = e
+        accept_upto(words - 1)
+        return load, acc, need
+
     def cycles(self, select: str = "auto") -> int:
         """Cycles per frame in steady state, frames back to back."""
+        if self.colbuf:
+            load, _, _ = self.colbuf_run(np.zeros(3 * self.h * self.w, dtype=np.int64))
+            per = load.size // 3
+            return int(load[2 * per] - load[per])
         inner = sum(n * self.period(gap, select) for n, gap in self.gaps())
         return inner + self.period(self.wrap_gap(), select)
 
     def stream_cycles(self, frames: int = 1, select: str = "auto") -> int:
         """Cycles from accepting the first input beat to accepting the last
         output beat of ``frames`` frames, as measured by ``window_tb``."""
+        if self.colbuf:
+            load, _, _ = self.colbuf_run(np.zeros(frames * self.h * self.w, dtype=np.int64))
+            return int(load[-1]) + 2
         inner = sum(n * self.period(gap, select) for n, gap in self.gaps())
         wraps = (frames - 1) * self.period(self.wrap_gap(), select)
         busy = self.subbeats * self.nf * self.split
@@ -164,9 +259,20 @@ class Window:
     def storage(self, simd: int, elem_width: int, select: str = "auto") -> dict[str, int]:
         """Storage of the core in bits: the KH-1 row buffers (memory), the tap
         chain (SRL or LUTRAM) and the registers of the column, the taps and the
-        output selection."""
+        output selection. Column buffers have no tap chain but G buffers of
+        ``colbuf_depth`` column words, and registers for the newest input
+        beat and the output beat."""
         pix = simd * elem_width
         col = self.kh * pix
+        if self.colbuf:
+            return {
+                "row_buffer_depth": self.w,
+                "row_buffer_bits": (self.kh - 1) * self.w * pix,
+                "tap_chain_bits": 0,
+                "colbuf_depth": self.colbuf_depth,
+                "colbuf_bits": self.cols * self.colbuf_depth * col,
+                "register_bits": pix + self.cols * col,
+            }
         out_cols = self.lanes * self.cols if self.select(select) == "mux" else len(self.taps)
         return {
             "row_buffer_depth": self.dh * self.w * self.cf,

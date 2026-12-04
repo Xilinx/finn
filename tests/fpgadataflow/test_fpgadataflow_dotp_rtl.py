@@ -12,7 +12,11 @@ these testbenches are its regression net:
   tiled and pumped, on DSP48E1, DSP48E2 and DSP58,
 - ``dotp_mvu_tb``: the equivalence with ``mvu_vvu_axi`` on the configurations
   of ``finn-rtllib/mvu/tb/mvu_axi_tb.sv`` and ``vvu_axi_tb.sv``, outputs and
-  output beat cycles at full rate.
+  output beat cycles at full rate,
+- ``colbuf_window_tb`` (finn-rtllib/window): the column buffers serving the
+  dense windows of DotProd, against im2col under random gaps and
+  backpressure, and their cycles at full rate against
+  ``finn.util.window.Window.colbuf_run``.
 """
 
 import pytest
@@ -22,6 +26,7 @@ import re
 
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
+from finn.util.window import Window
 
 RTLLIB = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib")
 
@@ -60,14 +65,17 @@ TESTBENCHES = {
     + _hdl("input_gen", "input_gen.sv")
     + DOTP_AXI
     + [os.path.join(RTLLIB, "dotp", "tb", "dotp_mvu_axi.sv")],
+    "colbuf_window_tb": _hdl("delay", "delay.sv") + _hdl("window", "colbuf_window.sv"),
 }
+# library of a testbench outside dotp
+TB_LIB = {"colbuf_window_tb": "window"}
 
 
 @pytest.mark.parametrize("tb", list(TESTBENCHES))
 @pytest.mark.fpgadataflow
 @pytest.mark.vivado
 def test_fpgadataflow_dotp_rtl(tb: str):
-    sources = TESTBENCHES[tb] + [os.path.join(RTLLIB, "dotp", "tb", tb + ".sv")]
+    sources = TESTBENCHES[tb] + [os.path.join(RTLLIB, TB_LIB.get(tb, "dotp"), "tb", tb + ".sv")]
     glbl = os.path.join(os.environ["XILINX_VIVADO"], "data/verilog/src/glbl.v")
 
     sim_dir = make_build_dir(tb + "_")
@@ -109,5 +117,18 @@ def test_fpgadataflow_dotp_rtl(tb: str):
             assert first == first_ref and int(last) <= int(last_ref)
             if th == "1":
                 assert equal == beats
+    if tb == "colbuf_window_tb":
+        # every configuration's full-rate cycles per frame as the model's
+        cycles = re.findall(
+            r"^CYCLES H=(\d+) W=(\d+) KH=(\d+) KW=(\d+) SH=(\d+) SW=(\d+) G=(\d+) NF=(\d+) "
+            r"per_frame=(\d+) beats=\d+$",
+            log,
+            re.MULTILINE,
+        )
+        assert len(cycles) == 12, log[-3000:]
+        for *geo, per_frame in cycles:
+            h, w, kh, kw, sh, sw, g, nf = map(int, geo)
+            win = Window(h, w, 1, kh, kw, sh, sw, 1, 1, 1, g, nf, colbuf=True)
+            assert win.cycles() == int(per_frame), (geo, win.cycles(), per_frame)
     robust_rmtree(sim_dir)
     robust_rmtree(log_dir)
