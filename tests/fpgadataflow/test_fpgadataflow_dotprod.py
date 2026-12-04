@@ -36,6 +36,7 @@ from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.util.dotp_lowering import ConvLowering
+from finn.util.test import assert_hls_ii
 from finn.util.weight_layout import WeightLayout
 
 PART = "xczu7ev-ffvc1156-2-e"  # DSP48E2
@@ -238,6 +239,8 @@ def _check(model: ModelWrapper, inp: dict[str, np.ndarray], y: np.ndarray, exec_
         print("CYCLES %s %s %d %d" % (node.name, node.op_type, cycles, exp))
         # the latency model of the composite (the tree model over one inference)
         assert abs(cycles - exp) <= 0.02 * exp + 8, f"cycles {cycles}, expected {exp}"
+        if node.op_type == "DotProd_hls":
+            assert_hls_ii(inst)
 
 
 # (layer, backend, exec_mode, mem_mode, part)

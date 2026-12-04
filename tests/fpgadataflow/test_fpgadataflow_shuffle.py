@@ -51,7 +51,7 @@ from finn.transformation.general import ApplyConfig
 from finn.util.basic import get_watchdog_timeout_cycles, make_build_dir, robust_rmtree
 from finn.util.config import extract_model_config_consolidate_shuffles
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
-from finn.util.test import tree_model_test_up_to_rotation
+from finn.util.test import assert_hls_ii, tree_model_test_up_to_rotation
 
 test_fpga_part: str = "xcvc1902-vsva2197-2MP-e-S"
 test_synth_clk_period_ns: int = 10
@@ -587,6 +587,8 @@ def test_rtlsim_shuffle_layer(shuffle_param, datatype, simd, monkeypatch):
         exp_cycles = exp_cycles_dict[node.name]
         assert np.isclose(exp_cycles, cycles_rtlsim, atol=10)
         assert exp_cycles != 0
+        if node.op_type == "OuterShuffle_hls":
+            assert_hls_ii(inst)
 
 
 @pytest.mark.parametrize("ram_style", ["ultra", "block"])
@@ -661,6 +663,8 @@ def test_rtlsim_outer_shuffle_ram_style(ram_style, monkeypatch):
     for node in model.graph.node:
         cycles_rtlsim = getCustomOp(node).get_nodeattr("cycles_rtlsim")
         assert np.isclose(exp_cycles_dict[node.name], cycles_rtlsim, atol=10)
+        if node.op_type == "OuterShuffle_hls":
+            assert_hls_ii(getCustomOp(node))
 
 
 @pytest.mark.fpgadataflow
@@ -730,6 +734,8 @@ def test_rtlsim_outer_shuffle_deep_buffer(monkeypatch):
         assert np.isclose(
             exp_cycles_dict[node.name], cycles_rtlsim, atol=10
         ), f"{node.name}: expected {exp_cycles_dict[node.name]}, rtlsim {cycles_rtlsim}"
+        if node.op_type == "OuterShuffle_hls":
+            assert_hls_ii(getCustomOp(node))
 
 
 @pytest.mark.parametrize(

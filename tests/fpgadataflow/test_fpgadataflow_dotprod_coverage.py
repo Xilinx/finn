@@ -46,7 +46,7 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
-from finn.util.test import get_hls_synth_interval
+from finn.util.test import assert_hls_ii
 
 PART_DSP48E1 = "xc7z020clg400-1"
 CLK_NS = 5
@@ -224,6 +224,8 @@ def test_fpgadataflow_dotprod_node(case: tuple) -> None:
         inst = getCustomOp(model.get_nodes_by_op_type("DotProd_" + impl)[0])
         cycles, exp = inst.get_nodeattr("cycles_rtlsim"), inst.get_exp_latency()
         assert abs(cycles - exp) <= 0.02 * exp + 8, f"cycles {cycles}, expected {exp}"
+        if impl == "hls":
+            assert_hls_ii(inst)
 
 
 # -----------------------------------------------------------------------------
@@ -247,13 +249,13 @@ II_CASES = [
     "case", II_CASES, ids=["%s-simd%d-pe%d-%s" % (c[0], *c[1], c[2][9:]) for c in II_CASES]
 )
 def test_fpgadataflow_dotprod_hls_ii(case: tuple[str, tuple[int, int], str]) -> None:
-    """The free-running top of DotProd_hls reaches II=1 for any folding and
-    memory mode."""
+    """The free-running top of DotProd_hls and each of its processes reach
+    II = 1 for any folding and memory mode."""
     name, folding, mem_mode = case
     model = _specialize(prepare(name), "hls", PART, folding, mem_mode=mem_mode)
     model = model.transform(PrepareIP(PART, 10))
     model = model.transform(HLSSynthIP())
-    assert get_hls_synth_interval(getCustomOp(model.graph.node[0])) == 1
+    assert_hls_ii(getCustomOp(model.graph.node[0]))
 
 
 # -----------------------------------------------------------------------------

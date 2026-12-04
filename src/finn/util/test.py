@@ -30,6 +30,7 @@
 import pytest
 
 import copy
+import glob
 import importlib_resources as importlib
 import json
 import numpy as np
@@ -133,16 +134,45 @@ def load_test_checkpoint_or_skip(filename: str) -> ModelWrapper:
         pytest.skip(filename + " not found from previous test step, skipping")
 
 
-def get_hls_synth_interval(op_inst):
-    """Return the initiation interval of an HLS node's synthesized top function as
-    reported by Vitis HLS. PrepareIP and HLSSynthIP must have been run."""
+def get_hls_synth_intervals(op_inst) -> dict[str, int]:
+    """The initiation intervals of an HLS node after synthesis by Vitis HLS, by
+    function: every pipelined function's PipelineInitiationInterval, and the
+    Interval-max of the top, which for a dataflow top is the interval of its
+    slowest process (as finn-hlslib's tb/ii_check.tcl reads it). Interval-min
+    of a dataflow top is no bound: it reported 1 while processes ran at II = 2.
+    PrepareIP and HLSSynthIP must have been run."""
     node_name = op_inst.onnx_node.name
     code_gen_dir = op_inst.get_nodeattr("code_gen_dir_ipgen")
-    report = f"{code_gen_dir}/project_{node_name}/sol1/syn/report/{node_name}_csynth.xml"
-    latency = ET.parse(report).getroot().find("PerformanceEstimates/SummaryOfOverallLatency")
-    # pipelined tops report PipelineInitiationInterval, dataflow tops only Interval-min
-    pii = latency.find("PipelineInitiationInterval")
-    return int(pii.text if pii is not None else latency.find("Interval-min").text)
+    report_dir = f"{code_gen_dir}/project_{node_name}/sol1/syn/report"
+    intervals = {}
+    for path in sorted(glob.glob(f"{report_dir}/*_csynth.xml")):
+        name = os.path.basename(path)[: -len("_csynth.xml")]
+        latency = ET.parse(path).getroot().find("PerformanceEstimates/SummaryOfOverallLatency")
+        if latency is None:
+            continue
+        pii = latency.find("PipelineInitiationInterval")
+        if pii is not None and pii.text is not None and pii.text.strip().isdigit():
+            intervals[name] = int(pii.text)
+        elif name == node_name:
+            imax = latency.find("Interval-max")
+            if imax is not None and imax.text is not None and imax.text.strip().isdigit():
+                intervals[name] = int(imax.text)
+    assert node_name in intervals, f"{node_name}: no interval in {report_dir}"
+    return intervals
+
+
+def get_hls_synth_interval(op_inst) -> int:
+    """The initiation interval of an HLS node after synthesis: the largest of
+    get_hls_synth_intervals()."""
+    return max(get_hls_synth_intervals(op_inst).values())
+
+
+def assert_hls_ii(op_inst, ii: int = 1) -> None:
+    """Asserts that every pipelined function of an HLS node and its top run at
+    initiation interval ``ii`` after synthesis (free-running kernels: 1)."""
+    intervals = get_hls_synth_intervals(op_inst)
+    slow = {k: v for k, v in intervals.items() if v != ii}
+    assert not slow, f"{op_inst.onnx_node.name}: II != {ii}: {slow}"
 
 
 def make_runtime_weight_stream(op_inst, weights):

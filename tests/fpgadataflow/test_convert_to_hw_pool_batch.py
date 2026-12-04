@@ -51,7 +51,7 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
-from finn.util.test import tree_model_test
+from finn.util.test import assert_hls_ii, tree_model_test
 
 
 def make_single_maxpool_modelwrapper(
@@ -230,6 +230,7 @@ def test_convert_to_hw_pool(idt, odt, pool_config, ifm_ch, pe, op_type, exec_mod
         exp_cycles_dict = new_model.analysis(exp_cycles_per_layer)
         exp_cycles = exp_cycles_dict[node.name]
         assert np.isclose(exp_cycles, cycles_rtlsim, atol=10)
+        assert_hls_ii(inst)
 
 
 # ceil_mode=1 MaxPool geometries.  InferPool absorbs any ceil extension
@@ -290,6 +291,8 @@ def test_convert_to_hw_maxpool_ceil_mode(ceil_config, exec_mode):
 
     y_produced = oxe.execute_onnx(new_model, input_dict)["outp"]
     assert (y_produced == y_expected).all()
+    if exec_mode == "rtlsim":
+        assert_hls_ii(getCustomOp(new_model.get_nodes_by_op_type("Pool_hls")[0]))
 
 
 # Non-square MaxPool geometries: the fused Pool node carries independent H/W
@@ -375,6 +378,7 @@ def test_convert_to_hw_maxpool_nonsquare(nonsquare_config, idt_pe, exec_mode, ea
         cycles_rtlsim = getCustomOp(node).get_nodeattr("cycles_rtlsim")
         exp_cycles = new_model.analysis(exp_cycles_per_layer)[node.name]
         assert np.isclose(exp_cycles, cycles_rtlsim, atol=10), (exp_cycles, cycles_rtlsim)
+        assert_hls_ii(getCustomOp(node))
 
 
 # Multi-frame streaming through the Pool IP.  Geometries leave input pixels
@@ -675,3 +679,42 @@ def test_pool_maxpool_infer_datatype_follows_input():
     pe = inst.get_nodeattr("PE")
     assert inst.get_instream_width() == narrower_idt.bitwidth() * pe
     assert inst.get_outstream_width() == narrower_idt.bitwidth() * pe
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.slow
+@pytest.mark.vivado
+def test_convert_to_hw_maxpool_resnet_stem():
+    """A realistic deep Pool: the ResNet stem MaxPool (k 3, stride 2, pad 1)
+    of 112 x 112 x 64 INT8 at PE 4, a long rtlsim. Its row buffer lives
+    in block RAM, where finn-hlslib's input_gen<> once ran at II = 2: the
+    synthesized processes at II = 1 and rtlsim at get_exp_cycles."""
+    k, stride, pad, ifm_dim, ifm_ch, pe = 3, 2, 1, 112, 64, 4
+    idt = DataType["INT8"]
+    ofm_dim = compute_pool_output_dim(ifm_dim, k, stride, pad)
+    model = make_single_maxpool_modelwrapper(k, stride, pad, ifm_ch, ifm_dim, ofm_dim, idt)
+    x = gen_finn_dt_tensor(idt, (1, ifm_ch, ifm_dim, ifm_dim))
+    input_dict = prepare_inputs(x)
+    y_expected = oxe.execute_onnx(model, input_dict)["outp"]
+
+    model = model.transform(to_hw.InferPool())
+    model = model.transform(GiveUniqueNodeNames())
+    model = model.transform(SpecializeLayers("xc7z020clg400-1"))
+    for n in model.graph.node:
+        if n.op_type.startswith("Pool"):
+            getCustomOp(n).set_nodeattr("PE", pe)
+    model = model.transform(SetExecMode("rtlsim"))
+    model = model.transform(GiveUniqueNodeNames())
+    model = model.transform(PrepareIP("xc7z020clg400-1", 5))
+    model = model.transform(HLSSynthIP())
+    model = model.transform(PrepareRTLSim())
+
+    y_produced = oxe.execute_onnx(model, input_dict)["outp"]
+    assert (y_produced == y_expected).all()
+    node = model.get_nodes_by_op_type("Pool_hls")[0]
+    inst = getCustomOp(node)
+    assert_hls_ii(inst)
+    cycles_rtlsim = inst.get_nodeattr("cycles_rtlsim")
+    exp_cycles = model.analysis(exp_cycles_per_layer)[node.name]
+    assert exp_cycles > 0
+    assert np.isclose(exp_cycles, cycles_rtlsim, atol=10), (exp_cycles, cycles_rtlsim)

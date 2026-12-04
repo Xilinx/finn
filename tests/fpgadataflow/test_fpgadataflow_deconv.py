@@ -49,6 +49,7 @@ from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.util.basic import pynq_part_map
+from finn.util.test import assert_hls_ii
 
 test_pynq_board = "AUP-ZU3_8GB"
 test_fpga_part = pynq_part_map[test_pynq_board]
@@ -202,3 +203,6 @@ def test_fpgadataflow_deconv(idim, stride, ifm_ch, ofm_ch, simd, pe, k, padding,
             cycles_rtlsim,
             exp_latency,
         )
+        if impl == "hls":
+            # dotp() and the output scatter input_gen<-1> at II = 1
+            assert_hls_ii(inst)
