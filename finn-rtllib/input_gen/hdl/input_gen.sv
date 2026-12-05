@@ -623,11 +623,13 @@ module input_gen #(
 		uwire bank_t  rbase;
 		uwire flags_t  rlst, rdone;
 		if(1) begin : genAddr
+			// continuous assignments: xsim 2024.2 misses the index of the
+			// constant ROW_OFS in the sensitivity of an always_comb, which
+			// then holds the addresses of the first phase
 			row_t  addr[NB];
-			always_comb begin
-				for(int unsigned  b = 0; b < NB; b++)
-					addr[b] = ROW_OR? Rd.alpha | ROW_OFS[b][phase] : Rd.alpha + ROW_OFS[b][phase];
-			end
+			for(genvar  b = 0; b < NB; b++) begin : genRowAddr
+				assign	addr[b] = ROW_OR? Rd.alpha | ROW_OFS[b][phase] : Rd.alpha + ROW_OFS[b][phase];
+			end : genRowAddr
 			if(!ADDR_REG) begin : genDirect
 				assign	raddr = addr;
 				assign	rv    = advance;
