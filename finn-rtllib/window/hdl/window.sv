@@ -83,7 +83,7 @@ module window #(
 	int unsigned  NF = 1,	// replays of each window
 
 	parameter  SELECT = "auto",	// "auto", "mux", "shift"
-	parameter  RAM_STYLE = "auto",	// row buffers, see delay
+	parameter  RAM_STYLE = "auto",	// row buffers, see delay_line
 
 	localparam int unsigned  IN_WIDTH  = SIMD * ELEM_WIDTH,
 	localparam int unsigned  OUT_WIDTH = L * G * KH * IN_WIDTH
@@ -226,9 +226,9 @@ module window #(
 	uwire col_t  col;
 	if(1) begin : blkColumn
 		uwire pix_t  row[KH];	// row[r]: r*DH rows above the newest
-		delay #(.DEPTH(1), .DATA_WIDTH(IN_WIDTH)) row0 (.clk, .rst, .step, .idat, .odat(row[0]));
+		delay_line #(.DEPTH(1), .DATA_WIDTH(IN_WIDTH)) row0 (.clk, .rst, .step, .idat, .odat(row[0]));
 		for(genvar  r = 1; r < KH; r++) begin : genRows
-			delay #(
+			delay_line #(
 				.DEPTH(DH*W*CF), .DATA_WIDTH(IN_WIDTH), .RAM_STYLE(RAM_STYLE)
 			) buffer (.clk, .rst, .step, .idat(row[r-1]), .odat(row[r]));
 		end : genRows
@@ -244,7 +244,7 @@ module window #(
 	assign	tap[P] = col;
 	for(genvar  x = 0; x < P; x++) begin : genTaps
 		if(USED[x]) begin : genTap
-			delay #(
+			delay_line #(
 				.DEPTH((FEED[x]-x) * CF), .DATA_WIDTH($bits(col_t))
 			) seg (.clk, .rst, .step, .idat(tap[FEED[x]]), .odat(tap[x]));
 		end : genTap

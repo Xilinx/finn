@@ -44,7 +44,7 @@ TESTBENCHES = {
     "dotp_tb": DOTP_CORE,
     "dotp_8sx9_dsp58_tb": _hdl("dotp", "dotp_8sx9_dsp58.sv"),
     "dotp_axi_tb": DOTP_AXI,
-    "colbuf_window_tb": _hdl("delay", "delay.sv") + _hdl("window", "colbuf_window.sv"),
+    "colbuf_window_tb": _hdl("delay", "delay_line.sv") + _hdl("window", "colbuf_window.sv"),
 }
 # library of a testbench outside dotp
 TB_LIB = {"colbuf_window_tb": "window"}

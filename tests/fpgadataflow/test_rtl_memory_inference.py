@@ -59,8 +59,8 @@ CASES = [
     ),
     (
         "delay",
-        "delay",
-        [rtllib("delay", "hdl", "delay.sv")],
+        "delay_line",
+        [rtllib("delay", "hdl", "delay_line.sv")],
         {"DEPTH": 1024, "DATA_WIDTH": 32},
         ["auto", "block", "distributed"],
         1024 * 32,
@@ -143,7 +143,7 @@ CASES = [
     (
         "window",
         "window",
-        [rtllib("delay", "hdl", "delay.sv"), rtllib("window", "hdl", "window.sv")],
+        [rtllib("delay", "hdl", "delay_line.sv"), rtllib("window", "hdl", "window.sv")],
         # two row buffers of W*CF = 1024 words of SIMD*ELEM_WIDTH = 64 bits
         {"SIMD": 8, "ELEM_WIDTH": 8, "H": 8, "W": 256, "CF": 4, "KH": 3, "KW": 3},
         ["auto", "block", "distributed"],

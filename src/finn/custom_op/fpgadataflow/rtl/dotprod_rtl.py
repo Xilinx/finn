@@ -56,7 +56,7 @@ RTL_FILES = [
     "dotp/hdl/dotp_weights_tile.sv",
     "dotp/hdl/dotp_axi.sv",
     "input_gen/hdl/input_gen.sv",
-    "delay/hdl/delay.sv",
+    "delay/hdl/delay_line.sv",
     "window/hdl/window.sv",
     "window/hdl/colbuf_window.sv",
     "pad/hdl/pad.sv",

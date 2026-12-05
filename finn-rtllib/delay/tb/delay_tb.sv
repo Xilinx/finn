@@ -43,20 +43,20 @@ module delay_tb;
 	uwire [W-1:0]  odat[N_CFG];
 
 	for(genvar  i = 0; i < N_CFG; i++) begin : genDut
-		delay #(.DEPTH(DEPTHS[i]), .DATA_WIDTH(W), .RAM_STYLE(STYLES[i])) dut (
+		delay_line #(.DEPTH(DEPTHS[i]), .DATA_WIDTH(W), .RAM_STYLE(STYLES[i])) dut (
 			.clk, .rst, .step, .idat, .odat(odat[i])
 		);
 	end : genDut
 
 	// passthrough
 	uwire [W-1:0]  odat0;
-	delay #(.DEPTH(0), .DATA_WIDTH(W)) dut0 (.clk, .rst, .step, .idat, .odat(odat0));
+	delay_line #(.DEPTH(0), .DATA_WIDTH(W)) dut0 (.clk, .rst, .step, .idat, .odat(odat0));
 
 	// a chain of 3 + 37 (block) against one of depth 40 (shift, DEPTHS[16])
 	uwire [W-1:0]  chain_mid;
 	uwire [W-1:0]  chain_out;
-	delay #(.DEPTH(3), .DATA_WIDTH(W)) chain0 (.clk, .rst, .step, .idat, .odat(chain_mid));
-	delay #(.DEPTH(37), .DATA_WIDTH(W), .RAM_STYLE("block")) chain1 (.clk, .rst, .step, .idat(chain_mid), .odat(chain_out));
+	delay_line #(.DEPTH(3), .DATA_WIDTH(W)) chain0 (.clk, .rst, .step, .idat, .odat(chain_mid));
+	delay_line #(.DEPTH(37), .DATA_WIDTH(W), .RAM_STYLE("block")) chain1 (.clk, .rst, .step, .idat(chain_mid), .odat(chain_out));
 
 	initial begin
 		automatic logic [W-1:0]  hist[$];	// inputs of all steps, oldest first

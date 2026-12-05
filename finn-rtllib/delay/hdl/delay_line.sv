@@ -18,6 +18,10 @@
  *  After reset, odat is undefined until DEPTH steps have passed; the owner
  *  knows when the delay is primed.
  *
+ *  Not named "delay": the floating_point_v7_1_19 simulation library of
+ *  Vivado 2024.2, which finn_xsi links, contains a unit of that name, which
+ *  xelab binds in its place.
+ *
  *  Storage implementation, selected by depth as in fifo:
  *   - "shift":       SRL chain (SRLC32E with clock enable) plus the output
  *                    register, ceil((DEPTH-1)/32) LUTs per bit (a constant
@@ -37,7 +41,7 @@
  *  and row 0, and the MSB marks the wrap without a comparator.
  *****************************************************************************/
 
-module delay #(
+module delay_line #(
 	int unsigned  DEPTH,	// storage slots on the path, 0 for a passthrough
 	int unsigned  DATA_WIDTH,
 	parameter  RAM_STYLE = "auto"	// "auto", "shift", "distributed", "block"
@@ -153,4 +157,4 @@ module delay #(
 	endcase
 
 `default_nettype wire
-endmodule : delay
+endmodule : delay_line

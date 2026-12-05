@@ -277,7 +277,7 @@ def resolve_memory_style(depth, W, requested):
 
 
 def resolve_delay_style(depth, W, requested="auto"):
-    """The storage of a finn-rtllib delay line (delay.sv RAM_STYLE_EFF): shift
+    """The storage of a finn-rtllib delay line (delay_line.sv RAM_STYLE_EFF): shift
     registers ("srl") up to 33 slots, LUTRAM up to 257 slots or below 5 bits,
     BRAM beyond."""
     if depth <= 2:

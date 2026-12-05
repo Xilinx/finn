@@ -55,7 +55,7 @@ module colbuf_window #(
 	int unsigned  D = KW/G + (SW+G-1)/G,	// column buffer depth
 
 	parameter  RAM_STYLE = "distributed",	// column buffers
-	parameter  ROW_STYLE = "auto",	// row buffers, see delay
+	parameter  ROW_STYLE = "auto",	// row buffers, see delay_line
 
 	localparam int unsigned  IN_WIDTH  = SIMD * ELEM_WIDTH,
 	localparam int unsigned  OUT_WIDTH = G * KH * IN_WIDTH
@@ -187,9 +187,9 @@ module colbuf_window #(
 	if(1) begin : blkColumn
 		typedef logic [IN_WIDTH-1:0]  pix_t;
 		uwire pix_t  row[KH];	// row[r]: r rows above the newest
-		delay #(.DEPTH(1), .DATA_WIDTH(IN_WIDTH)) row0 (.clk, .rst, .step(in_fire), .idat, .odat(row[0]));
+		delay_line #(.DEPTH(1), .DATA_WIDTH(IN_WIDTH)) row0 (.clk, .rst, .step(in_fire), .idat, .odat(row[0]));
 		for(genvar  r = 1; r < KH; r++) begin : genRows
-			delay #(
+			delay_line #(
 				.DEPTH(W), .DATA_WIDTH(IN_WIDTH), .RAM_STYLE(ROW_STYLE)
 			) buffer (.clk, .rst, .step(in_fire), .idat(row[r-1]), .odat(row[r]));
 		end : genRows
