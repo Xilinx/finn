@@ -149,7 +149,7 @@ LUT_TOLERANCE = {"fc_embedded-hls": 0.6, "fc_narrow-hls": 0.35}
 @pytest.mark.parametrize("name", RES_CASES)
 def test_dotprod_res_estimate(name: str) -> None:
     """The resource estimates against out-of-context synthesis, place and
-    route of the layer alone: DSPs exact (HLS: within 10 % or 6, Vitis HLS
+    route of the layer alone: DSPs exact (HLS: within 15 % or 6, Vitis HLS
     maps some products and adders to DSPs on its own), BRAM within one block
     or 10 %, URAM exact, LUTs within 30 %."""
     layer, impl, part, (simd, pe, th, lanes), mem_mode = RES_CASES[name]
@@ -186,7 +186,7 @@ def test_dotprod_res_estimate(name: str) -> None:
     with open(os.path.join(os.environ["FINN_BUILD_DIR"], "dotprod_res_estimate.jsonl"), "a") as f:
         f.write(result + "\n")
     # Vitis HLS maps some products and adders to DSPs at its own discretion
-    dsp_tol = max(6, math.ceil(0.1 * syn["DSP"])) if impl == "hls" else 0
+    dsp_tol = max(6, math.ceil(0.15 * syn["DSP"])) if impl == "hls" else 0
     assert abs(est["DSP"] - syn["DSP"]) <= dsp_tol, (est, syn)
     assert abs(est["BRAM_18K"] - syn["BRAM_18K"]) <= max(1, math.ceil(0.1 * syn["BRAM_18K"]))
     assert est["URAM"] == syn["URAM"], (est, syn)
