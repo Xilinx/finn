@@ -108,7 +108,10 @@ module dotp_tb;
 			@(posedge clk iff !rst);
 
 			repeat(ROUNDS) begin
-				automatic longint  pp[L] = '{ default: 0 };
+				// zeroed by a loop: xsim 2024.2 leaves an automatic longint array
+				// sized by a generate-scope parameter uninitialized by '{ default: 0 }
+				automatic longint  pp[L];
+				for(int unsigned  l = 0; l < L; l++)  pp[l] = 0;
 				do begin
 					en <= 0;
 					last <= 'x;

@@ -150,9 +150,12 @@ module dotp_axi_tb;
 			@(posedge clk iff !rst);
 
 			repeat(ROUNDS) begin
-				automatic longint  pp[OUT_ROWS] = '{ default: 0 };
+				// zeroed by a loop: xsim 2024.2 leaves an automatic longint array
+				// sized by a generate-scope parameter uninitialized by '{ default: 0 }
+				automatic longint  pp[OUT_ROWS];
 				automatic bit  last = 0;
 				automatic int unsigned  step = 0;
+				for(int unsigned  r = 0; r < OUT_ROWS; r++)  pp[r] = 0;
 				while(!last) begin
 					automatic logic [PE-1:0][SIMD-1:0][WW-1:0]  ww;
 					automatic logic [ACT_ELEMENTS-1:0][AW-1:0]  aa;
