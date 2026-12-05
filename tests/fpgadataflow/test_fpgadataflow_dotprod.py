@@ -26,6 +26,7 @@ from typing import Any
 
 import finn.core.onnx_exec as oxe
 from finn.custom_op.fpgadataflow.dotprod import DotProd
+from finn.custom_op.fpgadataflow.hls.dotprod_hls import ap_int_max_w_streamed
 from finn.transformation.bipolar_to_xnor import ConvertBipolarToXnorPopcount
 from finn.transformation.fpgadataflow.compile_cppsim import CompileCppSim
 from finn.transformation.fpgadataflow.hlssynth_ip import HLSSynthIP
@@ -283,6 +284,8 @@ CASES = (
 @pytest.mark.parametrize("case", CASES, ids=["-".join(c[:4]) for c in CASES])
 def test_fpgadataflow_dotprod(case: tuple[str, str, str, str, str]) -> None:
     name, impl, exec_mode, mem_mode, part = case
+    if name == "fc_wide" and ap_int_max_w_streamed() < 9216:
+        pytest.skip("Vitis HLS before 2026.1 limits ap_int to 8191 bits")
     model, inp, y = _prepare(name)
     model = _build(model, name, impl, exec_mode, mem_mode, part)
     _check(model, inp, y, exec_mode)

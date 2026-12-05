@@ -20,6 +20,7 @@ from typing import Any
 
 from finn.custom_op.fpgadataflow.dotprod import STREAMED_MEM_MODES, DotProd
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
+from finn.util.basic import get_vivado_version
 from finn.util.data_packing import hls_datatype_str
 from finn.util.dotp_lowering import Border, FcLowering, Nest
 from finn.util.resource_models import resolve_memory_style
@@ -297,8 +298,16 @@ def _split_border(b: Border) -> tuple[Border, Border]:
     return crop, pad
 
 
-# the widest ap_int of Vitis HLS (ap_int.h), taken by a streamed weight tile
+# the widest ap_int of Vitis HLS (ap_int.h) from 2026.1, taken by a streamed
+# weight tile; older releases reject bitwidths above 8191
 AP_INT_MAX_W_STREAMED = 32768
+
+
+def ap_int_max_w_streamed() -> int:
+    """The widest streamed weight tile the installed Vitis HLS supports:
+    AP_INT_MAX_W_STREAMED from 2026.1, 8191 before (and if unknown)."""
+    version = get_vivado_version()
+    return AP_INT_MAX_W_STREAMED if version is not None and version >= (2026, 1) else 8191
 
 
 class DotProd_hls(DotProd, HLSBackend):
@@ -618,9 +627,9 @@ class DotProd_hls(DotProd, HLSBackend):
     def get_ap_int_max_w(self) -> int:
         """Widest ap_int of the generated code. Streamed weights carry a whole
         PE*SIMD*W tile per beat, which may use the 32768 bits Vitis HLS
-        supports (the legacy HLS layer took 9216- and 12544-bit streams); embedded
-        weights are read per PE, a word of SIMD weights each, and everything
-        else keeps the 8191 bits of the HLS backends."""
+        supports from 2026.1 (ap_int_max_w_streamed()); embedded weights are
+        read per PE, a word of SIMD weights each, and everything else keeps
+        the 8191 bits of the HLS backends."""
         layout = self.get_weight_layout()
         lw = self.get_lowering()
         feed = self.get_nodeattr("SIMD") * self.get_input_datatype(0).bitwidth()
@@ -638,9 +647,8 @@ class DotProd_hls(DotProd, HLSBackend):
         assert ret <= 8191, f"{name}: AP_INT_MAX_W={ret} exceeds 8191"
         if self._streamed():
             wgt = layout.tile_bits
-            assert (
-                wgt <= AP_INT_MAX_W_STREAMED
-            ), f"{name}: weight tile of {wgt} bits exceeds {AP_INT_MAX_W_STREAMED}"
+            limit = ap_int_max_w_streamed()
+            assert wgt <= limit, f"{name}: weight tile of {wgt} bits exceeds {limit}"
         else:
             wgt = 64 * layout.hls_words
             assert wgt <= 8191, f"{name}: embedded PE word of {wgt} bits exceeds 8191"
