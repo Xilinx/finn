@@ -162,7 +162,14 @@ class Thresholding(HWCustomOp):
             # clips them to later. Unclipped, a stand-alone Thresholding after
             # an XNOR popcount (unsigned input) may hold negative thresholds of
             # always-on channels, which an unsigned type cannot express.
-            thresholds = np.clip(thresholds, idt.min(), idt.max() + 1)
+            # The clipped thresholds are stored as well: the datatype sized
+            # from them below cannot express the unclipped ones when
+            # RoundAndClipThresholds does not run. For an integer input x,
+            # x >= t is unchanged by clipping t to [min, max + 1].
+            clipped = np.clip(thresholds, idt.min(), idt.max() + 1)
+            if not np.array_equal(clipped, thresholds):
+                model.set_initializer(self.onnx_node.input[1], clipped.astype(thresholds.dtype))
+            thresholds = clipped
         threshold_tensor = thresholds
         # TODO: extend this for fixed point
         if idt.is_integer() and self.get_input_datatype(1).is_integer():
