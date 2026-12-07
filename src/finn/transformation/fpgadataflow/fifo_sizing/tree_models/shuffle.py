@@ -3,7 +3,12 @@
 
 """Tree models of the transposing operators, InnerShuffle and OuterShuffle."""
 
+from __future__ import annotations
+
 import numpy as np
+import numpy.typing as npt
+from collections.abc import Sequence
+from typing import Any
 
 from finn.transformation.fpgadataflow.fifo_sizing.tav import (
     CharacteristicNode,
@@ -19,7 +24,7 @@ from finn.util.input_gen import input_gen_r_flags
 
 @register("InnerShuffle")
 class InnerShuffleModel(TreeModel):
-    def input_need(self, op, ind=0):
+    def input_need(self, op: Any, ind: int = 0) -> np.ndarray | None:
         """Output word *j* of the transpose carries one element of each of
         SIMD input rows, so it needs the input up to the word holding the
         last of them."""
@@ -29,7 +34,7 @@ class InnerShuffleModel(TreeModel):
 
 @register("InnerShuffle_rtl")
 class InnerShuffleRtlModel(InnerShuffleModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """One steady-state frame of input_gen's schedule, per transpose.
 
         input_gen moves a word per cycle on either side; a read waits for the
@@ -58,7 +63,7 @@ class InnerShuffleRtlModel(InnerShuffleModel):
 
 @register("OuterShuffle")
 class OuterShuffleModel(TreeModel):
-    def input_need(self, op, ind=0):
+    def input_need(self, op: Any, ind: int = 0) -> np.ndarray | None:
         """Output word *j* is input word ``src[j]`` of the transposed frame, so
         it needs the first ``max(src[:j + 1]) + 1`` words (only when the
         innermost dimension, folded by SIMD, stays innermost)."""
@@ -73,7 +78,7 @@ class OuterShuffleModel(TreeModel):
 
 @register("OuterShuffle_hls")
 class OuterShuffleHlsModel(OuterShuffleModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """The input generator's steady-state schedule, in three phases.
 
         A frame takes ``num_words`` cycles of input and ``num_words`` cycles of
@@ -103,7 +108,7 @@ class OuterShuffleHlsModel(OuterShuffleModel):
         and the period stops being one wait of each kind.
         """
 
-        def loop_nest():
+        def loop_nest() -> tuple[list[int], list[int], int]:
             """The ``Nest<>`` the HLS input generator is instantiated with.
 
             ``input_gen`` walks the *output* in order and reads the input word each
@@ -123,7 +128,7 @@ class OuterShuffleHlsModel(OuterShuffleModel):
             coeffs = [1 if x == 1 else int(x / simd) for x in coeffs]
             return extents, coeffs, int(np.prod(extents))
 
-        def output_strides(extents):
+        def output_strides(extents: list[int]) -> list[int]:
             """Distance in output words between successive iterations of each level."""
             strides = [1] * len(extents)
             acc = 1
@@ -132,7 +137,7 @@ class OuterShuffleHlsModel(OuterShuffleModel):
                 acc *= extents[t]
             return strides
 
-        def demand_lead(extents, coeffs):
+        def demand_lead(extents: list[int], coeffs: list[int]) -> int:
             """How far the reader's demand runs ahead of its own output index.
 
             Output ``k`` cannot leave until the writer has supplied every input word
@@ -148,7 +153,9 @@ class OuterShuffleHlsModel(OuterShuffleModel):
                 (extents[t] - 1) * max(0, coeffs[t] - strides[t]) for t in range(len(extents))
             )
 
-        def free_pointer_steps(extents, coeffs, num_words):
+        def free_pointer_steps(
+            extents: list[int], coeffs: list[int], num_words: int
+        ) -> list[tuple[int, int]]:
             """When the free pointer releases buffer slots, as ``(period, words)``.
 
             The writer may not overwrite a word the reader has still to use, so the
@@ -178,7 +185,7 @@ class OuterShuffleHlsModel(OuterShuffleModel):
                 steps.append((1, W[L]))  # the innermost loop releases a word per output
             return [(p, w) for p, w in steps if p > 0 and w > 0]
 
-        def free_pointer_at(outputs, steps):
+        def free_pointer_at(outputs: npt.ArrayLike, steps: list[tuple[int, int]]) -> np.ndarray:
             """Slots released after ``outputs`` outputs, for a scalar or an array."""
             outputs = np.asarray(outputs, dtype=np.int64)
             released = np.zeros_like(outputs)
@@ -189,7 +196,9 @@ class OuterShuffleHlsModel(OuterShuffleModel):
                 enclosing = period
             return released
 
-        def free_lead(extents, coeffs, num_words, buf_size):
+        def free_lead(
+            extents: list[int], coeffs: list[int], num_words: int, buf_size: int
+        ) -> int | None:
             """How far into a frame the reader must get before the writer may go on.
 
             The writer may place input word ``m`` of the next frame only once the
@@ -201,7 +210,7 @@ class OuterShuffleHlsModel(OuterShuffleModel):
             steps = free_pointer_steps(extents, coeffs, num_words)
             if any(period == 1 for period, _ in steps):
                 return 0  # a word is released per output: the writer never waits
-            edges = set()
+            edges: set[int] = set()
             for period, _ in steps:
                 if period <= num_words:
                     edges.update(range(period, num_words + 1, period))
@@ -216,7 +225,7 @@ class OuterShuffleHlsModel(OuterShuffleModel):
                 return None
             return int(np.max(ks[served] - lo[served]))
 
-        def demand_phase(extents, coeffs):
+        def demand_phase(extents: list[int], coeffs: list[int]) -> tuple[int, int, int] | None:
             """The stride the reader's demand is paced at, as ``(burst, gap)``.
 
             Only levels whose coefficient outruns their output stride make the
@@ -233,7 +242,7 @@ class OuterShuffleHlsModel(OuterShuffleModel):
             t0 = min(outrun)
             return strides[t0], coeffs[t0] - strides[t0], extents[t0]
 
-        def beats(runs, ii, label):
+        def beats(runs: Sequence[tuple[int, list[int]]], ii: int, label: str) -> CharacteristicNode:
             """One phase of the schedule, as ``(cycles, [read, write])`` runs.
 
             At II=1 the runs are the phase. Above it each transaction still happens

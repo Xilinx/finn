@@ -209,6 +209,19 @@ def _fifo_debug_live_dir(cfg: DataflowBuildConfig) -> str:
     return cfg.output_dir + "/debug/fifo_logs/_live"
 
 
+def _fifo_log_settings(cfg: DataflowBuildConfig) -> tuple[bool, int]:
+    """``fifo_log_verbose`` and ``fifo_log_flush_cycles``, which have defaults."""
+    assert cfg.fifo_log_verbose is not None, "fifo_log_verbose must be set"
+    assert cfg.fifo_log_flush_cycles is not None, "fifo_log_flush_cycles must be set"
+    return cfg.fifo_log_verbose, cfg.fifo_log_flush_cycles
+
+
+def _fifosim_n_inferences(cfg: DataflowBuildConfig) -> int:
+    """``fifosim_n_inferences``, which has a default."""
+    assert cfg.fifosim_n_inferences is not None, "fifosim_n_inferences must be set"
+    return cfg.fifosim_n_inferences
+
+
 def _attach_fifo_debug_logs(
     model: ModelWrapper, cfg: DataflowBuildConfig, prefix: str = ""
 ) -> ModelWrapper:
@@ -222,7 +235,7 @@ def _attach_fifo_debug_logs(
         log_path = os.path.join(live_dir, prefix + node.name + ".log")
         if node_inst.get_nodeattr("debug_log_path") == log_path:
             continue
-        set_fifo_debug_log(node_inst, log_path, cfg.fifo_log_verbose, cfg.fifo_log_flush_cycles)
+        set_fifo_debug_log(node_inst, log_path, *_fifo_log_settings(cfg))
         # any already-generated IP for this node has to be regenerated with the
         # new path
         reset_implementation(node_inst)
@@ -1283,10 +1296,10 @@ def step_set_fifo_depths(model: ModelWrapper, cfg: DataflowBuildConfig) -> Model
                     cfg._resolve_fpga_part(),
                     cfg._resolve_hls_clk_period(),
                     fifosim_input_throttle=cfg.fifosim_input_throttle,
-                    cfg_n_inferences=cfg.fifosim_n_inferences,
+                    cfg_n_inferences=_fifosim_n_inferences(cfg),
                     debug_log_dir=(_fifo_debug_live_dir(cfg) if cfg.debug_fifo else None),
-                    fifo_log_verbose=cfg.fifo_log_verbose,
-                    fifo_log_flush_cycles=cfg.fifo_log_flush_cycles,
+                    fifo_log_verbose=_fifo_log_settings(cfg)[0],
+                    fifo_log_flush_cycles=_fifo_log_settings(cfg)[1],
                 )
             )
             snapshot_fifo_logs(cfg, "fifo_sizing")
@@ -1772,11 +1785,11 @@ def step_loop_body_set_fifo_depths(model: ModelWrapper, cfg: DataflowBuildConfig
             cfg._resolve_fpga_part(),
             cfg._resolve_hls_clk_period(),
             fifosim_input_throttle=cfg.fifosim_input_throttle,
-            cfg_n_inferences=cfg.fifosim_n_inferences,
+            cfg_n_inferences=_fifosim_n_inferences(cfg),
             debug_log_dir=(_fifo_debug_live_dir(cfg) if cfg.debug_fifo else None),
             debug_log_prefix=(loop_context + "_") if loop_context else "",
-            fifo_log_verbose=cfg.fifo_log_verbose,
-            fifo_log_flush_cycles=cfg.fifo_log_flush_cycles,
+            fifo_log_verbose=_fifo_log_settings(cfg)[0],
+            fifo_log_flush_cycles=_fifo_log_settings(cfg)[1],
         )
     )
     # snapshot per-FIFO debug logs for this loop body before the live dir is reused
