@@ -9,7 +9,7 @@ import os
 from dataclasses import dataclass, field, fields
 from datetime import datetime
 from enum import Enum
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 from finn.builder.build_dataflow_config import (
     AutoFIFOSizingMethod,
@@ -56,14 +56,20 @@ class Report:
         return any(c.severity == Severity.ERROR and not c.passed for c in self.checks)
 
 
-def _check(name, severity, condition, msg_fail, suggestion=None):
+def _check(
+    name: str,
+    severity: Severity,
+    condition: bool,
+    msg_fail: str,
+    suggestion: Optional[str] = None,
+) -> Check:
     """Helper to create a Check result."""
     if condition:
         return Check(name, severity, True, "OK")
     return Check(name, severity, False, msg_fail, suggestion)
 
 
-def _cfg_default(field_name):
+def _cfg_default(field_name: str) -> Any:
     """The declared default of a DataflowBuildConfig field, so checks that compare
     against "unset" track the dataclass rather than a hard-coded copy of it."""
     for f in fields(DataflowBuildConfig):
@@ -102,7 +108,7 @@ def run_all_config_checks(cfg: DataflowBuildConfig) -> Report:
             _check(
                 "v80_vivado",
                 Severity.ERROR,
-                v and v >= (2024, 2),
+                v is not None and v >= (2024, 2),
                 f"V80 board requires Vivado 2024.2 or later, found {v_found}",
                 "Upgrade to Vivado 2024.2 or later to use V80",
             )
@@ -113,7 +119,7 @@ def run_all_config_checks(cfg: DataflowBuildConfig) -> Report:
             _check(
                 "slash_vivado",
                 Severity.ERROR,
-                v and v >= (2025, 1),
+                v is not None and v >= (2025, 1),
                 f"SLASH_ALVEO shell flow requires Vivado 2025.1, found {v_found}",
                 "Upgrade to Vivado 2025.1 for SLASH support",
             )
@@ -124,7 +130,7 @@ def run_all_config_checks(cfg: DataflowBuildConfig) -> Report:
             _check(
                 "mlo_vivado",
                 Severity.ERROR,
-                v and v >= (2024, 2),
+                v is not None and v >= (2024, 2),
                 f"MLO requires Vivado 2024.2 or later, found {v_found}",
                 "Upgrade to Vivado 2024.2 or later for MLO support",
             )
@@ -135,7 +141,7 @@ def run_all_config_checks(cfg: DataflowBuildConfig) -> Report:
             _check(
                 "aupzu3_vivado",
                 Severity.ERROR,
-                v and v >= (2024, 1),
+                v is not None and v >= (2024, 1),
                 f"AUP-ZU3_8GB board requires Vivado 2024.1 or later, found {v_found}",
                 "Upgrade to Vivado 2024.1 or later to use AUP-ZU3_8GB",
             )
