@@ -34,6 +34,18 @@ from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp, is_custom_op
 from qonnx.util.basic import get_by_name
+from typing import TYPE_CHECKING, cast
+
+if TYPE_CHECKING:
+    from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
+
+
+def get_hw_custom_op(node: NodeProto) -> "HWCustomOp":
+    """getCustomOp for a node known to be a hardware layer, typed as HWCustomOp.
+
+    Like getCustomOp it does not check the node's type: the cast only informs mypy
+    (qonnx types getCustomOp as returning CustomOp)."""
+    return cast("HWCustomOp", getCustomOp(node))
 
 
 def is_mlo(model: ModelWrapper) -> bool:
@@ -106,7 +118,7 @@ def find_clk2x_nodes(model: ModelWrapper) -> list[str]:
             sub = ModelWrapper(getCustomOp(node).get_nodeattr("model"))
             names += [f"{node.name}/{n}" for n in find_clk2x_nodes(sub)]
         elif is_fpgadataflow_node(node):
-            if getCustomOp(node).get_verilog_top_module_intf_names().get("clk2x"):
+            if get_hw_custom_op(node).get_verilog_top_module_intf_names().get("clk2x"):
                 names.append(node.name)
     return names
 

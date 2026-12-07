@@ -33,7 +33,7 @@ import os
 import sys
 from bitstring import BitArray
 from numpy.typing import ArrayLike
-from qonnx.core.datatype import DataType
+from qonnx.core.datatype import BaseDataType, DataType, FixedPointType
 from qonnx.util.basic import roundup_to_integer_multiple
 from typing import Any, Sequence
 
@@ -55,7 +55,7 @@ def hls_datatype_str(dtype):
 
 def array2hexstring(
     array: ArrayLike,
-    dtype: DataType,
+    dtype: BaseDataType,
     pad_to_nbits: int,
     prefix: str = "0x",
     reverse: bool = False,
@@ -98,7 +98,7 @@ def array2hexstring(
     lineval = BitArray(length=0)
     bw = dtype.bitwidth()
     # special handling for fixed point: rescale, then pack as integers
-    if dtype.is_fixed_point():
+    if isinstance(dtype, FixedPointType):
         sf = dtype.scale_factor()
         array = array / sf
         # replace dtype with signed integer equivalent
@@ -149,7 +149,7 @@ def npbytearray2hexstring(npbytearray: np.ndarray, prefix: str = "0x") -> str:
 
 def pack_innermost_dim_as_hex_string(
     ndarray: ArrayLike,
-    dtype: DataType,
+    dtype: BaseDataType,
     pad_to_nbits: int,
     reverse_inner: bool = False,
     prefix: str = "0x",
@@ -184,7 +184,7 @@ def pack_innermost_dim_as_hex_string(
 
 def unpack_innermost_dim_from_hex_string(
     ndarray: np.ndarray,
-    dtype: DataType,
+    dtype: BaseDataType,
     out_shape: Sequence[int],
     packedBits: int,
     reverse_inner: bool = False,
@@ -259,7 +259,7 @@ def unpack_innermost_dim_from_hex_string(
         array.append(ar_list)
     npy_dtype = np.float16 if conv_dtype == DataType["FLOAT16"] else np.float32
     result = np.asarray(array, dtype=npy_dtype).reshape(out_shape)
-    if dtype.is_fixed_point():
+    if isinstance(dtype, FixedPointType):
         # convert signed integer to fixed point by applying scale
         result = result * dtype.scale_factor()
     return result
@@ -267,7 +267,7 @@ def unpack_innermost_dim_from_hex_string(
 
 def numpy_to_hls_code(
     ndarray: ArrayLike,
-    dtype: DataType,
+    dtype: BaseDataType,
     hls_var_name: str,
     pack_innermost_dim: bool = True,
     no_decl: bool = False,
@@ -324,7 +324,7 @@ def numpy_to_hls_code(
 
 def npy_to_rtlsim_input(
     input_file: str | np.ndarray,
-    input_dtype: DataType,
+    input_dtype: BaseDataType,
     pad_to_nbits: int,
     reverse_inner: bool = True,
 ) -> list[int]:
@@ -365,7 +365,7 @@ def npy_to_rtlsim_input(
 def rtlsim_output_to_npy(
     output: list[int],
     path: str | None,
-    dtype: DataType,
+    dtype: BaseDataType,
     shape: Sequence[int],
     packedBits: int,
     targetBits: int,
@@ -752,7 +752,7 @@ def packed_bytearray_to_finnpy_float(
     return unpacked_float
 
 
-def to_external_tensor(init: np.ndarray, w_dtype: DataType) -> np.ndarray:
+def to_external_tensor(init: np.ndarray, w_dtype: BaseDataType) -> np.ndarray:
     """Return an appropriately formatted and packed numpy byte array for given
     external parameter tensor."""
 

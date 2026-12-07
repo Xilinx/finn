@@ -132,6 +132,8 @@ def load_test_checkpoint_or_skip(filename: str) -> ModelWrapper:
     else:
         warnings.warn(filename + " not found from previous test step, skipping")
         pytest.skip(filename + " not found from previous test step, skipping")
+        # pytest.skip raises; for mypy, which does not see pytest in pre-commit
+        raise AssertionError("unreachable")
 
 
 def get_hls_synth_intervals(op_inst) -> dict[str, int]:

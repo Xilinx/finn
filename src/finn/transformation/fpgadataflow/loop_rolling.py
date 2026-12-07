@@ -27,6 +27,7 @@ from typing import List, Tuple
 
 from finn.util import onnxscript_helpers as osh
 from finn.util.basic import make_build_dir
+from finn.util.fpgadataflow import get_hw_custom_op
 
 log = logging.getLogger(__name__)
 
@@ -622,7 +623,7 @@ class LoopRolling(Transformation):
                 if not is_custom_op(node.domain):
                     continue
                 try:
-                    inst = getCustomOp(node)
+                    inst = get_hw_custom_op(node)
                     inst.adapt_for_loop_body(LoopBody.signature)
                 except (KeyError, AttributeError):
                     # Operator doesn't need adaptation or doesn't support it

@@ -27,7 +27,7 @@ from qonnx.custom_op.base import CustomOp
 from qonnx.custom_op.registry import add_op_to_domain
 
 # Dictionary of CustomOp implementations
-custom_op = dict()
+custom_op: dict[str, type[CustomOp]] = dict()
 
 # flake8: noqa
 # Disable linting from here, as all imports will be flagged E402 and maybe F401

@@ -4,11 +4,10 @@
 """Resolution of the memstream implementation of the specialized layers."""
 
 from qonnx.core.modelwrapper import ModelWrapper
-from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
 from typing import Optional
 
-from finn.util.fpgadataflow import is_hls_node, is_rtl_node
+from finn.util.fpgadataflow import get_hw_custom_op, is_hls_node, is_rtl_node
 
 
 class ResolveMemHighPerformance(Transformation):
@@ -28,7 +27,7 @@ class ResolveMemHighPerformance(Transformation):
         for node in model.graph.node:
             if not (is_hls_node(node) or is_rtl_node(node)):
                 continue
-            inst = getCustomOp(node)
+            inst = get_hw_custom_op(node)
             if not inst.supports_memstream():
                 continue
             if inst.get_nodeattr("mem_high_performance") != "auto":

@@ -117,6 +117,7 @@ class MakeCPPDriver(Transformation):
     """
 
     # TODO: Enable multiple input types! Now only assumes the first one
+    @staticmethod
     def resolve_dt_name(s: str) -> str:
         s = s.replace("DataType[", "").replace("]", "")
         if s in ["BINARY", "TERNARY", "BIPOLAR"]:
