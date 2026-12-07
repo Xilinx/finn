@@ -419,7 +419,9 @@ foreach xci_file $xci_files {
     }
 }
 
-set all_v_files [get_files -filter {USED_IN_SYNTHESIS == 1 && (FILE_TYPE == Verilog || FILE_TYPE == SystemVerilog || FILE_TYPE =="Verilog Header" || FILE_TYPE == VHDL || FILE_TYPE == XCI)}]
+set all_v_files [get_files -filter {USED_IN_SYNTHESIS == 1 && (FILE_TYPE == Verilog || FILE_TYPE == SystemVerilog || FILE_TYPE =="Verilog Header" || FILE_TYPE == VHDL || FILE_TYPE == "VHDL 2008" || FILE_TYPE == "VHDL 2019" || FILE_TYPE == XCI)}]
+# read during elaboration: the compressor schedule caches (as CreateStitchedIP)
+set all_v_files [concat $all_v_files [get_files -quiet -filter {FILE_TYPE == "Memory Initialization Files" && (NAME =~ "*.idx" || NAME =~ "*.hex")}]]
 
 set fp [open @PRJFOLDER@/all_verilog_srcs.txt w]
 foreach vf $all_v_files {puts $fp $vf}
