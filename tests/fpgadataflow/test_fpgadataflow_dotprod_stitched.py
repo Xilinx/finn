@@ -322,7 +322,7 @@ def test_fpgadataflow_dotprod_stitched_pumped(case: tuple[str, str, str, dict]) 
 @pytest.mark.fpgadataflow
 def test_dotprod_pumped_tiled_rejected() -> None:
     """Pumped compute with tiling (TH > 1) is a configuration error, as it
-    was for the tiled MVAU_rtl."""
+    was for the legacy tiled RTL layer."""
     model = fold(prepare("fc_th"), "fc_th", "rtl", "internal_decoupled", PART)
     inst = getCustomOp(model.graph.node[0])
     assert inst.get_config_errors() == []
