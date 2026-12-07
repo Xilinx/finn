@@ -6,13 +6,16 @@
 #
 # @author       Shane T. Fleming <shane.fleming@amd.com>
 ############################################################################
+from __future__ import annotations
+
 import logging
 import numpy as np
 import warnings
 from collections import deque
 from collections.abc import Sequence
-from onnx import helper
+from onnx import NodeProto, helper
 from operator import itemgetter
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
 from qonnx.transformation.infer_datatypes import InferDataTypes
@@ -297,22 +300,22 @@ class ShuffleDecomposition(Transformation):
     and OuterShuffle nodes.
     """
 
-    def __init__(self, debug=False):
+    def __init__(self, debug: bool = False) -> None:
         super().__init__()
         self.debug = debug
         self._name_counter = 0
 
-    def _unique(self, base):
+    def _unique(self, base: str) -> str:
         self._name_counter += 1
         return f"{base}_{self._name_counter}"
 
-    def get_perm(self, node) -> List[int]:
+    def get_perm(self, node: NodeProto) -> List[int]:
         for a in node.attribute:
             if a.name == "perm":
                 return list(a.ints)
         raise RuntimeError("Unable to determine the permutations from the Transpose node")
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         g = model.graph
         original_nodes = list(g.node)
 
@@ -401,7 +404,7 @@ class ShuffleDecomposition(Transformation):
         return model, False
 
 
-def _is_inner_shuffle(perm, shape):
+def _is_inner_shuffle(perm: Sequence[int], shape: Sequence[int]) -> bool:
     """
     Check if the permutation represents a streaming InnerShuffle case.
     A streaming InnerShuffle is only possible when only the last two dimensions
@@ -415,7 +418,7 @@ def _is_inner_shuffle(perm, shape):
     return perm == expected_perm
 
 
-def shuffle_stage_simd_dim(perm, shape):
+def shuffle_stage_simd_dim(perm: Sequence[int], shape: Sequence[int]) -> int:
     """The dimension that SIMD must divide for one decomposed Shuffle stage.
 
     InnerShuffle streams the axis it moves to the innermost position (the second
@@ -425,7 +428,7 @@ def shuffle_stage_simd_dim(perm, shape):
     return int(shape[-2]) if _is_inner_shuffle(list(perm), list(shape)) else int(shape[-1])
 
 
-def shuffle_simd_dims(perm, transpose_in_shape):
+def shuffle_simd_dims(perm: Sequence[int], transpose_in_shape: Sequence[int]) -> list[int]:
     """The dimensions that SIMD must divide in every stage of the decomposition of
     a transpose with the given permutation, so that no stage needs its SIMD adjusted.
     Empty for the identity permutation."""
@@ -439,7 +442,7 @@ def shuffle_simd_dims(perm, transpose_in_shape):
     return dims
 
 
-def legalize_stage_simd(simd, dim, node_name):
+def legalize_stage_simd(simd: int, dim: int, node_name: str) -> int:
     """Return simd if it divides dim, else the next larger divisor of dim.
 
     Raises a RuntimeError naming node_name if dim has no divisor larger than simd.
@@ -468,10 +471,10 @@ class InferInnerOuterShuffles(Transformation):
     original_simd for the config export.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         graph_modified = False
         node_ind = 0

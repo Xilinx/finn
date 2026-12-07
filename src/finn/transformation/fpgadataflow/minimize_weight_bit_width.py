@@ -26,6 +26,9 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+from __future__ import annotations
+
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
 
@@ -43,11 +46,11 @@ class MinimizeWeightBitWidth(Transformation):
         If True, skip value-based minimization and only use datatype bounds.
     """
 
-    def __init__(self, datatype_only=False):
+    def __init__(self, datatype_only: bool = False) -> None:
         super().__init__()
         self.datatype_only = datatype_only
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         for node in model.graph.node:
             if is_fpgadataflow_node(node):
                 inst = getCustomOp(node)
