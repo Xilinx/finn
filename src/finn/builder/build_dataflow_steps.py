@@ -65,7 +65,6 @@ from qonnx.transformation.general import (
 from qonnx.transformation.infer_data_layouts import InferDataLayouts
 from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
-from qonnx.transformation.lower_convs_to_matmul import LowerConvsToMatMul
 from qonnx.util.cleanup import cleanup_model
 from shutil import copy
 
@@ -96,6 +95,7 @@ from finn.builder.build_dataflow_config import (
     VerificationStepType,
 )
 from finn.core.onnx_exec import execute_onnx, execute_parent
+from finn.transformation.bipolar_to_xnor import ConvertBipolarToXnorPopcount
 from finn.transformation.fpgadataflow.absorb_into_requant import (
     AbsorbElementwiseOpsIntoRequant,
 )
@@ -150,7 +150,6 @@ from finn.transformation.fpgadataflow.resolve_mem_high_performance import (
 )
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.set_fifo_depths import (
-    CapConvolutionFIFODepths,
     InsertAndSetFIFODepths,
     RemoveShallowFIFOs,
     reset_implementation,
@@ -490,13 +489,17 @@ def step_streamline(model: ModelWrapper, cfg: DataflowBuildConfig):
 
     model = model.transform(absorb.AbsorbScalarBiasIntoMultiThreshold())
     model = model.transform(Streamline())
-    need_lowering = len(model.get_nodes_by_op_type("Conv")) > 0
-    if need_lowering:
-        model = model.transform(LowerConvsToMatMul())
-        model = model.transform(MakeMaxPoolNHWC())
-        model = model.transform(absorb.AbsorbTransposeIntoMultiThreshold())
-        model = model.transform(MakeMaxPoolNHWC())
-        model = model.transform(absorb.AbsorbConsecutiveTransposes())
+    # DotProd layers at the convolution level: bipolar convolutions and
+    # MatMuls as XNOR popcounts, their corrections streamlined into the
+    # thresholds, then every recognized layer as a DotProd between Transposes,
+    # which the passes below cancel. Convolutions are not lowered to MatMul.
+    model = model.transform(ConvertBipolarToXnorPopcount())
+    model = model.transform(Streamline())
+    model = model.transform(to_hw.InferDotProd())
+    model = model.transform(MakeMaxPoolNHWC())
+    model = model.transform(absorb.AbsorbTransposeIntoMultiThreshold())
+    model = model.transform(MakeMaxPoolNHWC())
+    model = model.transform(absorb.AbsorbConsecutiveTransposes())
     model = model.transform(ConvertBipolarMatMulToXnorPopcount())
     model = model.transform(Streamline())
     # absorb final add-mul nodes into TopK
@@ -530,6 +533,16 @@ def step_convert_to_hw(model: ModelWrapper, cfg: DataflowBuildConfig):
             model = model.transform(transform)
         return model
 
+    # Dot-product layers step_streamline left (e.g. from a custom streamlining
+    # step, also after LowerConvsToMatMul), before the transposes it inserts
+    # around NCHW convolutions are cancelled below
+    model = apply_if_relevant(
+        model,
+        ["MatMul", "XnorPopcountMatMul", "Conv", "ConvTranspose", "Im2Col"],
+        to_hw.InferDotProd(),
+        "dot-product layers",
+    )
+
     # Cancel channels-last (NCHW<->NHWC) layout transposes to a fixpoint before HW
     # op-conversion, so they absorb into MultiThresholds (fixing their data_layout)
     # instead of freezing into shuffle layers. Idempotent once linear graphs are
@@ -549,55 +562,13 @@ def step_convert_to_hw(model: ModelWrapper, cfg: DataflowBuildConfig):
         )
         model = model.transform(InferDataLayouts())
 
-    # Thresholding layers (standalone mode)
-    if cfg.standalone_thresholds:
-        # First: Convert high-bitwidth MultiThreshold and all Quant nodes to Requant
-        # Requant is more efficient for high bitwidths (simple multiply-add-round-clip
-        # vs comparison-based lookup with many thresholds)
-        # Note: bitwidth_threshold only applies to MultiThreshold, Quant is always converted
-        model = apply_if_relevant(
-            model,
-            ["MultiThreshold", "Quant"],
-            to_hw.InferRequantLayer(bitwidth_threshold=cfg.requant_bitwidth_threshold),
-            "high-bitwidth quantization as requant",
-        )
-        # Then: Convert remaining MultiThreshold to Thresholding
-        model = apply_if_relevant(
-            model,
-            ["MultiThreshold"],
-            to_hw.InferThresholdingLayer(),
-            "threshold layers (standalone)",
-        )
-    else:
-        log.info(
-            """standalone_thresholds are set to False.
-            Please be aware that this means the MVAUs might be implemented in HLS
-            because the RTL variant doesn't support the merge of
-            MatMul + MultiThreshold into one layer. If you would like to have the RTL variant,
-            please set standalone_thresholds to True."""
-        )
-
-    # Matrix-vector operations
-    model = apply_if_relevant(
-        model,
-        ["XnorPopcountMatMul"],
-        to_hw.InferBinaryMatrixVectorActivation(),
-        "binary matmul layers",
-    )
-    model = apply_if_relevant(
-        model, ["MatMul"], to_hw.InferQuantizedMatrixVectorActivation(), "quantized matmul layers"
-    )
-    model = apply_if_relevant(
-        model, ["MatMul"], to_hw.InferVectorVectorActivation(), "vector-vector activation"
-    )
-
-    # Input quantization (if any) - high-bitwidth MultiThreshold and Quant as Requant,
-    # low-bitwidth MultiThreshold as Thresholding
+    # Activations, always layers of their own: high-bitwidth MultiThreshold
+    # and Quant as Requant, low-bitwidth MultiThreshold as Thresholding
     model = apply_if_relevant(
         model,
         ["MultiThreshold", "Quant"],
         to_hw.InferRequantLayer(bitwidth_threshold=cfg.requant_bitwidth_threshold),
-        "high-bitwidth input quantization as requant",
+        "high-bitwidth quantization as requant",
     )
     model = apply_if_relevant(
         model, ["MultiThreshold"], to_hw.InferThresholdingLayer(), "threshold layers"
@@ -646,9 +617,8 @@ def step_convert_to_hw(model: ModelWrapper, cfg: DataflowBuildConfig):
         to_hw.InferPool(),
         "pooling layers",
     )
-    model = apply_if_relevant(model, ["Im2Col"], to_hw.InferConvInpGen(), "conv input generator")
     # Remove a flatten-into-FC pattern (standalone flatten between two dataflow
-    # nodes, or a [0,3,1,2] transpose+flatten absorbed into the following MVAU).
+    # nodes, or a [0,3,1,2] transpose+flatten absorbed into the following DotProd).
     # The transform is fully self-gating and a no-op unless the exact pattern is
     # present. Runs before InferShuffle so
     # genuinely-absorbable transposes are eliminated rather than turned into
@@ -859,7 +829,8 @@ def step_target_fps_parallelization(model: ModelWrapper, cfg: DataflowBuildConfi
         hw_attrs = [
             "PE",
             "SIMD",
-            "parallel_window",
+            "TH",
+            "Lanes",
             "ram_style",
             "resType",
             "mem_mode",
@@ -1275,8 +1246,6 @@ def step_set_fifo_depths(model: ModelWrapper, cfg: DataflowBuildConfig):
             model = model.transform(SpecializeLayers(cfg._resolve_fpga_part()))
             model = model.transform(GiveUniqueNodeNames())
             model = model.transform(GiveReadableTensorNames())
-            if cfg.default_swg_exception:
-                model = model.transform(CapConvolutionFIFODepths())
 
         elif strategy == "largefifo_rtlsim":
             # InsertAndSetFIFODepths cannot simulate a FINNLoop in its stitched
@@ -1297,7 +1266,6 @@ def step_set_fifo_depths(model: ModelWrapper, cfg: DataflowBuildConfig):
                 InsertAndSetFIFODepths(
                     cfg._resolve_fpga_part(),
                     cfg._resolve_hls_clk_period(),
-                    swg_exception=cfg.default_swg_exception,
                     fifosim_input_throttle=cfg.fifosim_input_throttle,
                     cfg_n_inferences=cfg.fifosim_n_inferences,
                     debug_log_dir=(_fifo_debug_live_dir(cfg) if cfg.debug_fifo else None),
@@ -1332,7 +1300,8 @@ def step_set_fifo_depths(model: ModelWrapper, cfg: DataflowBuildConfig):
     hw_attrs = [
         "PE",
         "SIMD",
-        "parallel_window",
+        "TH",
+        "Lanes",
         "ram_style",
         "depth",
         "resType",
@@ -1390,11 +1359,19 @@ def step_create_stitched_ip(model: ModelWrapper, cfg: DataflowBuildConfig):
             vivado_stitch_proj = model.get_metadata_prop("vivado_stitch_proj")
             ooc_res_dict = parse_ooc_synth_results(vivado_stitch_proj)
             if ooc_res_dict is not None:
+                # Call AnnotateCycles before dataflow_performance !
+                model = model.transform(AnnotateCycles())
                 # Calculate estimated throughput from fmax and cycle analysis
                 estimate_network_performance = model.analysis(dataflow_performance)
+                max_cycles = estimate_network_performance["max_cycles"]
                 n_clock_cycles_per_sec = float(ooc_res_dict["fmax_mhz"]) * (10**6)
-                est_fps = n_clock_cycles_per_sec / estimate_network_performance["max_cycles"]
-                ooc_res_dict["estimated_throughput_fps"] = est_fps
+                if max_cycles > 0:
+                    ooc_res_dict["estimated_throughput_fps"] = n_clock_cycles_per_sec / max_cycles
+                else:
+                    log.warning(
+                        "No cycle estimates available, skipping throughput estimation in "
+                        "OOC synthesis report."
+                    )
 
                 model.set_metadata_prop("res_total_ooc_synth", str(ooc_res_dict))
                 # Write results to report directory
@@ -1778,7 +1755,6 @@ def step_loop_body_set_fifo_depths(model: ModelWrapper, cfg: DataflowBuildConfig
         InsertAndSetFIFODepths(
             cfg._resolve_fpga_part(),
             cfg._resolve_hls_clk_period(),
-            swg_exception=cfg.default_swg_exception,
             fifosim_input_throttle=cfg.fifosim_input_throttle,
             cfg_n_inferences=cfg.fifosim_n_inferences,
             debug_log_dir=(_fifo_debug_live_dir(cfg) if cfg.debug_fifo else None),

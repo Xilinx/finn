@@ -47,6 +47,7 @@ from finn.util.hls import CallHLS
 from finn.util.launcher import hls_root, run_tool
 from finn.util.paths import scratch
 
+# loads finn_xsi on first use; raises with xsi.unavailable_reason() if it cannot
 finnxsi = xsi
 
 
@@ -463,8 +464,7 @@ compilation transformations?
         be filled by every node.
 
         var: makes it possible to reuse the function for different c++ code generation.
-        I.e. if set to "ipgen" in MatrixVectorActivation additional PRAGMA defines are
-        added."""
+        I.e. if set to "ipgen", a node may add synthesis-only defines."""
         pass
 
     def read_npy_data(self):

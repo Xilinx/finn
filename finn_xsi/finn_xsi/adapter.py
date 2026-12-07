@@ -11,10 +11,11 @@
 import errno
 import os
 import os.path
+import shutil
 import xsi
 from finn_xsi.kernel_loader import load_kernel, load_needed
 from finn_xsi.sim_engine import SimEngine
-from finn_xsi.srcutil import prj_text
+from finn_xsi.srcutil import DATA_SUFFIXES, prj_text
 from typing import Optional
 
 from finn.util.basic import get_rtlsim_timeout_error_message
@@ -36,6 +37,9 @@ def locate_glbl() -> Optional[str]:
 
 
 def compile_sim_obj(top_module_name, source_list, sim_out_dir, debug=False, behav=False):
+    for src in source_list:
+        if src.endswith(DATA_SUFFIXES):
+            shutil.copy(src, sim_out_dir)
     # create a .prj file with the source files
     with open(sim_out_dir + "/rtlsim.prj", "w") as f:
         f.write(prj_text(source_list, locate_glbl()))
@@ -260,7 +264,7 @@ def rtlsim_multi_io(
         # Remove the per-output watchdogs so they do not outlive this data pass.
         # sim.watchdogs is persistent; a leftover (already-exhausted) watchdog
         # would keep ticking and prematurely abort any later sim.run(), e.g. a
-        # post-hook AXI-Lite weight read-back (see test_fpgadataflow_mvau).
+        # post-hook AXI-Lite weight read-back (see test_fpgadataflow_dotprod_stitched).
         for watchdog in watchdogs:
             if watchdog in sim.watchdogs:
                 sim.remove_watchdog(watchdog)

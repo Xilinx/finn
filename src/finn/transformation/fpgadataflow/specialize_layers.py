@@ -26,7 +26,6 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-import numpy as np
 import warnings
 from onnx import helper
 from qonnx.custom_op.registry import getCustomOp
@@ -34,7 +33,8 @@ from qonnx.transformation.base import Transformation
 
 from finn.custom_op.fpgadataflow.hls import custom_op as hls_variants
 from finn.custom_op.fpgadataflow.rtl import custom_op as rtl_variants
-from finn.util.basic import get_dsp_block, get_dsp_datapath_limits, is_versal
+from finn.custom_op.fpgadataflow.rtl.dotprod_rtl import dotprod_rtl_unsupported
+from finn.util.basic import get_dsp_block, is_versal
 
 
 def _determine_impl_style(node, fpgapart, model):
@@ -61,24 +61,12 @@ def _determine_impl_style(node, fpgapart, model):
     # to use rtl variant if available
     if impl_style == "":
         if rtl_variant:
-            if optype == "MVAU":
-                idt = node_inst.get_input_datatype(0)
-                wdt = node_inst.get_input_datatype(1)
-                inp_width_fit = idt.bitwidth() >= 4
-                weight_width_fit = wdt.bitwidth() >= 4
-                if inp_width_fit and weight_width_fit and _mvu_rtl_possible(node, fpgapart, model):
-                    return "rtl"
-                else:
+            if optype == "DotProd":
+                # below 4 bits, LUT multipliers in HLS beat the DSPs of dotp_axi
+                # (re-evaluate with a compressor-based fabric dot product)
+                if _dotprod_low_precision(node) or not _dotprod_rtl_possible(node, fpgapart):
                     return "hls"
-            elif optype == "VVAU":
-                idt = node_inst.get_input_datatype(0)
-                wdt = node_inst.get_input_datatype(1)
-                inp_width_fit = idt.bitwidth() >= 4
-                weight_width_fit = wdt.bitwidth() >= 4
-                if inp_width_fit and weight_width_fit and _vvu_rtl_possible(node, fpgapart):
-                    return "rtl"
-                else:
-                    return "hls"
+                return "rtl"
             elif optype in ["ElementwiseAdd", "ElementwiseSub", "ElementwiseMul"]:
                 if _elementwise_rtl_possible(node, fpgapart):
                     return "rtl"
@@ -137,30 +125,14 @@ def _determine_impl_style(node, fpgapart, model):
                 )
             )
     elif impl_style == "rtl":
-        if optype == "MVAU":
-            if _mvu_rtl_possible(node, fpgapart, model):
+        if optype == "DotProd":
+            if _dotprod_rtl_possible(node, fpgapart):
                 return "rtl"
-            else:
-                warn_str = """There is no RTL variant for %s. The node will automatically be
-                        set to HLS variant. Please check the bit-widths to be <= 8 and ensure the
-                        thresholds are implemented as standalone layer""" % (
-                    node.name,
-                )
-                warnings.warn(warn_str)
-                return "hls"
-        elif optype == "VVAU":
-            if _vvu_rtl_possible(node, fpgapart):
-                return "rtl"
-            else:
-                warn_str = """There is no RTL variant for %s. The node will automatically be
-                        set to HLS variant. Please check the bit-widths to be <= 8 and ensure the
-                        thresholds are implemented as standalone layer. Note that the RTL-variant
-                        of this layer is only supported on Versal boards""" % (
-                    node.name,
-                )
-                warnings.warn(warn_str)
-                return "hls"
-
+            warnings.warn(
+                "%s: DotProd_rtl cannot implement this layer, falling back to DotProd_hls"
+                % node.name
+            )
+            return "hls"
         elif optype == "PWPolyF":
             _pwpolyf_rtl_possible(node, fpgapart)
             return "rtl"
@@ -236,78 +208,20 @@ def _determine_impl_style(node, fpgapart, model):
         )
 
 
-def _mvu_rtl_possible(n, fpgapart, model):
-    # Checks whether RTL-based MVU is supported
-    # Currently, for DSP48 we only support computations up to
-    # 8sx8u (8-bit signed weights x 8-bit (un)signed activations)
-    # and for DSP58 we support up to 8sx9s.
-    # Please note, DSP48E1 does only support narrow range for weights.
-    # Next to that, embedded thresholding functionality is not supported.
+def _dotprod_low_precision(n):
+    """Whether an operand of a DotProd layer is narrower than 4 bits: such layers
+    default to DotProd_hls with LUT multipliers (resType lut)."""
     node_inst = getCustomOp(n)
-    # first check if no Activation and return False immediately if True
-    no_activation = node_inst.get_nodeattr("noActivation") == 0
-    if no_activation:
-        return False
-
-    # check if weights are signed, if not return False
-    wdt = node_inst.get_input_datatype(1)
-    if not wdt.signed():
-        return False
-
-    # check which dsp block is available on fpga
-    dsp_block = get_dsp_block(fpgapart)
-    # check if weights are narrow
-    weights = model.get_initializer(n.input[1])
-    # if dynamic input, set minimum of weights to wdt.min()
-    # otherwise set it to the minimum value in the weight matrix
-    if weights is None:
-        weights_min = wdt.min()
-    else:
-        weights_min = np.min(weights)
-    narrow_weights = False if weights_min == wdt.min() else True
-    # if non narrow weights and only DSP48E1 available return False
-    if not narrow_weights and dsp_block == "DSP48E1":
-        return False
-
-    # if none of the above constraints have been triggered
-    # we now check if input and weight data types are in range
-    # we only use rtl mvau if the dtypes are at least 2 bit
-    idt = node_inst.get_input_datatype()
-    inp_width_in_range = 2 <= idt.bitwidth()
-    weight_width_in_range = 2 <= wdt.bitwidth()
-
-    # the DSP-based RTL MVU also has an upper bound on the activation, weight and
-    # accumulator widths given by the target DSP datapath; widths beyond that would
-    # be silently truncated, so fall back to the (unbounded) HLS MVU instead
-    max_act, max_weight, max_acc = get_dsp_datapath_limits(dsp_block)
-    acc_width = node_inst.get_output_datatype().bitwidth()
-    # activations sit in the signed B datapath; unsigned activations cost one extra
-    # bit, so the effective width must stay strictly below the B datapath width
-    signed_act = 1 if idt.signed() else 0
-    act_fits = (idt.bitwidth() - signed_act) < max_act
-    widths_in_range = act_fits and wdt.bitwidth() <= max_weight and acc_width <= max_acc
-
-    return inp_width_in_range and weight_width_in_range and widths_in_range
+    return min(node_inst.get_input_datatype(i).bitwidth() for i in (0, 1)) < 4
 
 
-def _vvu_rtl_possible(n, fpgapart):
-    # Checks whether RTL-based VVU is supported
-    # Currently, we only support RTL-VVU on DSP58 up to 8sx9s inputs
-    # (8-bit signed weights x (9-bit signed OR 8-bit (un)signed) activations).
-    # Next to that, embedded thresholding functionality is not supported.
+def _dotprod_rtl_possible(n, fpgapart):
+    """Whether dotp_axi supports the operands and the mem_mode of a DotProd
+    layer (signed weights, no embedded weights, nonzero padding only in HLS)."""
     node_inst = getCustomOp(n)
-    if not node_inst.get_nodeattr("noActivation"):
+    if node_inst.get_nodeattr("mem_mode") == "internal_embedded":
         return False
-    if not is_versal(fpgapart):
-        return False
-
-    idt = node_inst.get_input_datatype(0)
-    wdt = node_inst.get_input_datatype(1)
-    in_width_in_range = (idt.bitwidth() <= 8) or (idt.bitwidth() == 9 and idt.min() < 0)
-    weight_width_in_range = wdt.bitwidth() <= 8
-    signed_weights = wdt.min() < 0
-
-    return in_width_in_range and weight_width_in_range and signed_weights
+    return dotprod_rtl_unsupported(node_inst, fpgapart) is None
 
 
 def _elementwise_rtl_possible(n, fpgapart):
@@ -445,6 +359,8 @@ class SpecializeLayers(Transformation):
             new_inst = getCustomOp(new_node)
             if "dsp_block" in new_inst.get_nodeattr_types():
                 new_inst.set_nodeattr("dsp_block", get_dsp_block(self.fpgapart))
+            if optype == "DotProd_hls" and _dotprod_low_precision(new_node):
+                new_inst.set_nodeattr("resType", "lut")
             graph.node.insert(node_ind, new_node)
             # remove old nodes
             graph.node.remove(node)

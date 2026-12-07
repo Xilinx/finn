@@ -13,14 +13,6 @@ finn.custom\_op.fpgadataflow.rtl.pad1d\_rtl
    :undoc-members:
    :show-inheritance:
 
-finn.custom\_op.fpgadataflow.convolutioninputgenerator\_rtl
-------------------------------------------------------------
-
-.. automodule:: finn.custom_op.fpgadataflow.rtl.convolutioninputgenerator_rtl
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
 finn.custom\_op.fpgadataflow.crop\_rtl
 ----------------------------------------
 
@@ -29,18 +21,10 @@ finn.custom\_op.fpgadataflow.crop\_rtl
    :undoc-members:
    :show-inheritance:
 
-finn.custom\_op.fpgadataflow.fmpadding\_rtl
+finn.custom\_op.fpgadataflow.rtl.dotprod\_rtl
 ---------------------------------------------
 
-.. automodule:: finn.custom_op.fpgadataflow.rtl.fmpadding_rtl
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
-finn.custom\_op.fpgadataflow.matrixvectoractivation\_rtl
----------------------------------------------------------------
-
-.. automodule:: finn.custom_op.fpgadataflow.rtl.matrixvectoractivation_rtl
+.. automodule:: finn.custom_op.fpgadataflow.rtl.dotprod_rtl
    :members:
    :undoc-members:
    :show-inheritance:
@@ -105,14 +89,6 @@ finn.custom\_op.fpgadataflow.tlastmarker\_rtl
 -----------------------------------------------
 
 .. automodule:: finn.custom_op.fpgadataflow.rtl.tlastmarker_rtl
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
-finn.custom\_op.fpgadataflow.vectorvectoractivation\_rtl
----------------------------------------------------------------
-
-.. automodule:: finn.custom_op.fpgadataflow.rtl.vectorvectoractivation_rtl
    :members:
    :undoc-members:
    :show-inheritance:

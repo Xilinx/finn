@@ -67,10 +67,20 @@ In the build, this is ``step_loop_rolling``, the last step of ``phase_convert_to
 It requires the loop body to occur at least twice in the model.
 
 Not every layer can be part of the loop body. The parameters of the operators in the loop body
-change with every iteration, so they have to be streamed to the operator. Only the MVAU,
+change with every iteration, so they have to be streamed to the operator. Only the DotProd,
 Elementwise, Thresholding and Requant operators support this parameter streaming (see
-:ref:`mlo_parameter_streaming`). The MVAU streams its weights from external memory, while the
-Elementwise, Thresholding and Requant operators keep their parameters on-chip. The instances of the loop
+:ref:`mlo_parameter_streaming`). The DotProd layer streams its weights from external memory (loop
+rolling sets a ``DotProd_rtl`` of the loop body to ``mem_mode = external_mem``; ``DotProd_hls``
+cannot fetch its weights and is rejected), while the
+Elementwise, Thresholding and Requant operators keep their parameters on-chip.
+
+.. note::
+
+   Known limitation: a DotProd whose operands have fewer than 4 bits specializes to
+   ``DotProd_hls`` by default (see :ref:`specialization_rules`) and then fails loop rolling.
+   Set ``preferred_impl_style = "rtl"`` on such layers of the loop body, e.g. in the folding
+   configuration, so that they take ``DotProd_rtl``. A fabric dot product for narrow operands
+   is planned to lift this. The instances of the loop
 body have to follow each other directly, so that the output of one instance is the input of the
 next one.
 
@@ -91,8 +101,9 @@ Deployment
 ----------------
 
 The external memory is chosen based on the target board, HBM if the board has it and DDR otherwise.
-For DDR, the flow connects the ``FINNLoop`` and the MVAUs with external weights to the
-external DDR memory. The generated PYNQ driver contains the weights in the ``mlo_weights/``
+For DDR, the flow connects the ``FINNLoop`` and the DotProd layers with external weights to the
+external DDR memory. Each such layer reads its weights through an AXI-MM port of the stitched IP
+named ``m_axi_weights_id_<i>``. The generated PYNQ driver contains the weights in the ``mlo_weights/``
 folder. At startup, it places them in one contiguous memory region and writes the physical address of
 this region to the address offset registers of the design. For HBM, FINN generates the stitched IP,
 but the integration into a complete system is currently not automated.
@@ -284,7 +295,7 @@ These are the supported parameter-holding operators with their respective parame
      - Backend
      - Parameter streaming
      - Memory
-   * - **MVAU**
+   * - **DotProd**
      - RTL
      - Fetch Weights
      - external
@@ -370,5 +381,5 @@ different parameter sets.
 See Also
 ========
 
-- :ref:`rtl_swg` - RTL ConvolutionInputGenerator component
+- :ref:`dotprod` - The DotProd layer and its ``external_mem`` weights
 - `finn-rtllib/mlo <https://github.com/Xilinx/finn/tree/dev/finn-rtllib/mlo>`_ - RTL implementation source code

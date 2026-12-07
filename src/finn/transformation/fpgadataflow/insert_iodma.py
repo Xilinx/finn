@@ -342,11 +342,11 @@ class InsertIODMA(Transformation):
                     self._insert_iodma_dwc(model, model.graph.node[-1])
                     modified = True
         if self.insert_extmemw:
-            # parse matrixvectoractivation layers looking for external weights with no
+            # parse dot-product layers looking for external weights with no
             # attached IODMA
             fc_extw_nodes = list(
                 filter(
-                    lambda x: x.op_type in ["MVAU_hls", "MVAU_rtl", "VVAU_hls", "VVAU_rtl"]
+                    lambda x: x.op_type in ["DotProd_hls", "DotProd_rtl"]
                     and getCustomOp(x).get_nodeattr("mem_mode") == "external"
                     and model.find_producer(x.input[1]) is None,
                     all_nodes,
@@ -367,7 +367,11 @@ class InsertIODMA(Transformation):
                 streamWidth = fc_inst.get_instream_width_padded(1)
                 # make new buffer
                 W = model.get_initializer(fc_w_name)
-                iodma_mem = self.get_mem_init(W, pe, simd)
+                if hasattr(fc_inst, "get_iodma_weight_image"):
+                    # one pass of the declared weight stream (DotProd)
+                    iodma_mem = fc_inst.get_iodma_weight_image(W)
+                else:
+                    iodma_mem = self.get_mem_init(W, pe, simd)
                 model.set_initializer(fc_w_name, iodma_mem)
 
                 fc_node_in = oh.make_tensor_value_info(
@@ -381,7 +385,7 @@ class InsertIODMA(Transformation):
                     [fc_w_name],
                     [fc_node_in.name],
                     numInputVectors=[iodma_mem.shape[0]],
-                    NumChannels=pe * simd,
+                    NumChannels=iodma_mem.shape[-1],
                     dataType=str(w_dtype.name),
                     intfWidth=intfwidth,
                     streamWidth=streamWidth,

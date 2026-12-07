@@ -98,7 +98,7 @@ def test_stream_compatibility_reports_datatype_mismatch():
 
 @pytest.mark.fpgadataflow
 def test_stream_compatibility_passes_binary_into_bipolar():
-    # a BINARY layout op feeds a binary MVAU's BIPOLAR input in the BNN CNV: same bits
+    # a BINARY layout op feeds a binary DotProd's BIPOLAR input in the BNN CNV: same bits
     model = _make_dup_concat_model(concat_idts=("BIPOLAR", "BIPOLAR"), dup_idt="BINARY")
     assert model.analysis(stream_compatibility)["mismatches"] == []
     # still a mismatch for a wider datatype of the same stream width
@@ -107,22 +107,21 @@ def test_stream_compatibility_passes_binary_into_bipolar():
     assert len(mismatches) == 1 and "(8 bits, INT2)" in mismatches[0], mismatches
 
 
-def _make_mvau(inp, outp, wname, mem_mode):
+def _make_dotprod(inp, outp, wname, mem_mode):
     return helper.make_node(
-        "MVAU",
+        "DotProd",
         [inp, wname],
         [outp],
         domain="finn.custom_op.fpgadataflow",
         backend="fpgadataflow",
-        MW=8,
-        MH=8,
+        Kind="fc",
+        IFMChannels=8,
+        OFMChannels=8,
         SIMD=2,
         PE=4,
         inputDataType="INT3",
         weightDataType="INT2",
         outputDataType="INT3",
-        ActVal=0,
-        noActivation=1,
         mem_mode=mem_mode,
     )
 
@@ -134,8 +133,8 @@ def test_stream_compatibility_passes_partitioned_flow():
     # widths of INT3 are not byte-aligned; a TLastMarker on the compute partition
     graph = helper.make_graph(
         nodes=[
-            _make_mvau("inp", "mid", "w0", "internal_decoupled"),
-            _make_mvau("mid", "outp", "w1", "external"),
+            _make_dotprod("inp", "mid", "w0", "internal_decoupled"),
+            _make_dotprod("mid", "outp", "w1", "external"),
         ],
         name="flow_graph",
         inputs=[helper.make_tensor_value_info("inp", TensorProto.FLOAT, [1, 8])],

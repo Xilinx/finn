@@ -5,7 +5,6 @@
   "synth_clk_period_ns": 10.0,
   "rtlsim_batch_size": 2,
   "board": "AUP-ZU3_8GB",
-  "standalone_thresholds": false,
   "folding_config_file": "folding_config.json",
   "verify_save_rtlsim_waveforms": true,
   "fifosim_save_waveform": true,

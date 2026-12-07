@@ -119,6 +119,7 @@ String finnCiNfsRoot()                    { return loadCommonOnce().finnCiNfsRoo
 String finnAgentCachesDir(String node)    { return loadCommonOnce().finnAgentCachesDir(node) }
 String finnDockerImagesRoot()             { return loadCommonOnce().finnDockerImagesRoot() }
 String finnDockerImagesDir(String jobKey) { return loadCommonOnce().finnDockerImagesDir(jobKey) }
+void dockerHousekeeping()                 { loadCommonOnce().dockerHousekeeping() }
 String finnArtifactsRoot()                { return loadCommonOnce().finnArtifactsRoot() }
 String finnCiStateRoot()                  { return loadCommonOnce().finnCiStateRoot() }
 String finnCiStateDir(String jobKey)      { return loadCommonOnce().finnCiStateDir(jobKey) }
@@ -195,7 +196,10 @@ pipeline {
   post {
     always {
       node("${FINN_BUILD_LABEL}") {
-        script { reapThisBuildLsfJobs() }
+        script {
+          reapThisBuildLsfJobs()
+          dockerHousekeeping()
+        }
       }
     }
   }
@@ -472,6 +476,8 @@ void runShard(Map entry) {
             }
           } finally {
             safeStashReport(stashName)
+            // each host that ran a shard, not only the one post lands on
+            dockerHousekeeping()
           }
         }
       }

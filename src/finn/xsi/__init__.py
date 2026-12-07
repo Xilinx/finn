@@ -22,6 +22,7 @@ Usage:
 import logging
 import sys
 import threading
+from pathlib import Path
 from typing import Any, Optional
 
 from finn.util.launcher import amd_path, not_set_up
@@ -38,6 +39,15 @@ def is_available() -> bool:
     return _load_modules()
 
 
+def unavailable_reason() -> Optional[str]:
+    """Why finn_xsi could not be loaded, or None if the last attempt succeeded.
+
+    The function wrappers and SimEngine below quote it in their ImportError, so
+    callers can use them without checking is_available() first.
+    """
+    return _load_error
+
+
 # Cache for loaded modules
 _adapter_module: Optional[Any] = None
 _sim_engine_module: Optional[Any] = None
@@ -47,22 +57,61 @@ _import_error: Optional[str] = None
 # Whether this process built the extension on first use, and whether that failed.
 _build_attempted = False
 _build_failed = False
+# Explanation of the most recent load failure, surfaced via unavailable_reason()
+_load_error: Optional[str] = None
+_warned_once = False
 # Another thread waits for a first-use build here and gets its result.
 _load_lock = threading.Lock()
 
 
+def _record_unavailable(reason: str) -> None:
+    """Store the reason XSI is unavailable and warn about it once."""
+    global _load_error, _warned_once
+    _load_error = reason
+    if not _warned_once:
+        _warned_once = True
+        logging.warning(f"RTL simulation (XSI) is unavailable: {reason}")
+
+
+def _diagnose_import_error(msg: str, xsi_so: Path) -> str:
+    """Turn a raw finn_xsi ImportError message into something actionable."""
+    # A built xsi.so outlives the Python it was built for (e.g. a base-image
+    # upgrade): by far the most common cause, and the least obvious from the
+    # raw message.
+    if "Python version mismatch" in msg or "undefined symbol: Py" in msg:
+        return (
+            f"{xsi_so} was compiled for a different Python than the running "
+            f"interpreter ({sys.version.split()[0]}). Rebuild it with: "
+            "python -m finn.xsi.setup --force"
+        )
+    # The simkernel is dlopen'd from the Vivado install rather than linked, so a
+    # missing one means Vivado was never set up in this shell.
+    if "libxv_simulator_kernel" in msg or "XILINX_VIVADO" in msg:
+        return (
+            f"could not load the Vivado simulation kernel ({msg}). Ensure Vivado is "
+            "set up and XILINX_VIVADO is set."
+        )
+    return msg
+
+
 def _load_modules() -> bool:
     """Load finn_xsi, building it for this Vivado installation on first use."""
+    global _load_error
     if _adapter_module is not None:
         return True
     with _load_lock:
         if _adapter_module is not None:
             return True
         xsi_so = build_dir() / "xsi.so"
-        if xsi_so.exists() and _import_built():
+        if (xsi_so.exists() and _import_built()) or (
+            # Missing, or built but not loadable here (an older build): build once per process.
+            _build_on_first_use(force=xsi_so.exists())
+            and _import_built()
+        ):
+            _load_error = None
             return True
-        # Missing, or built but not loadable here (an older build): build once per process.
-        return _build_on_first_use(force=xsi_so.exists()) and _import_built()
+        _record_unavailable(unavailable_message())
+        return False
 
 
 def _build_on_first_use(force: bool) -> bool:
@@ -146,7 +195,8 @@ def unavailable_message() -> str:
     if _import_error and (build_dir() / "xsi.so").exists():
         return (
             f"FINN's XSim binding (finn_xsi) is built ({build_dir() / 'xsi.so'}) but does not "
-            f"load here: {_import_error}. Rebuild it with python -m finn.xsi.setup --force"
+            f"load here: {_diagnose_import_error(_import_error, build_dir() / 'xsi.so')}. "
+            "Rebuild it with python -m finn.xsi.setup --force"
         )
     return (
         "FINN's XSim binding (finn_xsi) is not built for this Vivado installation and Python "
@@ -172,7 +222,9 @@ def __getattr__(name: str) -> Any:
 
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             if not _load_modules():
-                raise ImportError(unavailable_message())
+                raise ImportError(
+                    f"finn_xsi not available: {unavailable_reason() or unavailable_message()}"
+                )
             return getattr(_adapter_module, name)(*args, **kwargs)
 
         wrapper.__name__ = name
@@ -180,7 +232,9 @@ def __getattr__(name: str) -> Any:
         return wrapper
     if name == "SimulationError":
         if not _load_modules():
-            raise ImportError(unavailable_message())
+            raise ImportError(
+                f"finn_xsi not available: {unavailable_reason() or unavailable_message()}"
+            )
         assert _sim_engine_module is not None
         return _sim_engine_module.SimulationError
     raise AttributeError(f"module '{__name__}' has no attribute '{name}'")
@@ -192,7 +246,9 @@ class SimEngine:
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         if not _load_modules():
-            raise ImportError(unavailable_message())
+            raise ImportError(
+                f"finn_xsi not available: {unavailable_reason() or unavailable_message()}"
+            )
         assert _sim_engine_module is not None
         self._engine = _sim_engine_module.SimEngine(*args, **kwargs)
 

@@ -37,6 +37,12 @@ def order_pkg_first(source_list):
     return pkg_srcs + other_srcs
 
 
+#: Files that HDL elaboration reads (e.g. the compressor schedule cache read
+#: by VHDL textio): copied into the simulation directory, xelab's working
+#: directory, so that the HDL finds them by plain name; not part of the .prj.
+DATA_SUFFIXES = (".idx", ".hex")
+
+
 def prj_word(path: str) -> str:
     """A path as one word of an xelab .prj line: like Vivado's own .prj files, a
     path with whitespace is double-quoted."""
@@ -61,8 +67,13 @@ def prj_text(source_list, glbl=None) -> str:
         elif src_line.endswith(".vhd"):
             # note that Verilog header incls are not added for VHDL
             lines.append(f"vhdl2008 work {src}")
+        elif src_line.endswith(".vhdl"):
+            # finn-rtllib's VHDL sources are VHDL-2019
+            lines.append(f"vhdl2019 work {src}")
         elif src_line.endswith(".sv"):
             lines.append(f"sv work {verilog_header_incl_str} {src}")
+        elif src_line.endswith(DATA_SUFFIXES):
+            continue
         elif src_line.endswith(".vh") or src_line.endswith(".svh"):
             # skip adding Verilog headers directly (see verilog_header_incl_str)
             continue

@@ -455,7 +455,7 @@ class ElementwiseBinaryOperation(HWCustomOp):
             # Annotate the tensor with the new data type
             model.set_tensor_datatype(self.onnx_node.input[1], rhs_dtype)
 
-        # TODO: MVAU returns the data type here, which does not make sense for
+        # TODO: DotProd returns the data type here, which does not make sense for
         #  potentially two data types changing and apparently, the
         #  MinimizeWeightBitWidth transformations does not even use the returned
         #  value.

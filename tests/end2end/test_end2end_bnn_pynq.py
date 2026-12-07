@@ -55,7 +55,6 @@ from qonnx.transformation.infer_data_layouts import InferDataLayouts
 from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
 from qonnx.transformation.insert_topk import InsertTopK
-from qonnx.transformation.lower_convs_to_matmul import LowerConvsToMatMul
 from qonnx.transformation.merge_onnx_models import MergeONNXModels
 from qonnx.util.cleanup import cleanup as qonnx_cleanup
 from shutil import copy, copytree
@@ -65,6 +64,7 @@ import finn.transformation.fpgadataflow.convert_to_hw_layers as to_hw
 import finn.transformation.streamline.absorb as absorb
 from finn.analysis.fpgadataflow.dataflow_performance import dataflow_performance
 from finn.core.onnx_exec import execute_onnx
+from finn.transformation.bipolar_to_xnor import ConvertBipolarToXnorPopcount
 from finn.transformation.fpgadataflow.alveo_build import PrepareForLinking
 from finn.transformation.fpgadataflow.annotate_cycles import AnnotateCycles
 from finn.transformation.fpgadataflow.annotate_resources import AnnotateResources
@@ -121,17 +121,50 @@ def get_checkpoint_name(scenario, step):
     return build_dir + "/end2end_%s_%s.onnx" % (scenario, step)
 
 
+def get_dotprods(model):
+    """The DotProd layers in graph order, whichever backend they specialized to."""
+    return [n for n in model.graph.node if n.op_type.startswith("DotProd")]
+
+
+def fold_dotprods(model, config):
+    """Set (PE, SIMD[, ram_style]) per DotProd layer, in graph order."""
+    dotprods = get_dotprods(model)
+    assert len(dotprods) == len(config), f"{len(dotprods)} DotProd layers, {len(config)} foldings"
+    for node, cfg in zip(dotprods, config):
+        inst = getCustomOp(node)
+        inst.set_nodeattr("PE", cfg[0])
+        inst.set_nodeattr("SIMD", cfg[1])
+        if len(cfg) > 2:
+            inst.set_nodeattr("ram_style", cfg[2])
+        inst.set_nodeattr("mem_mode", "internal_decoupled")
+        if node.op_type == "DotProd_hls":
+            inst.set_nodeattr("resType", "lut")
+    return dotprods
+
+
+def fold_followers(model):
+    """Fold the Thresholding layer after each DotProd and the Pool layers like
+    their producer (by graph, not index): equal stream widths (no DWC) at the
+    producer's throughput. The PE is the largest divisor of the follower's
+    channels not above the producer's PE."""
+    for node in model.graph.node:
+        if not node.op_type.startswith(("Thresholding", "Pool")):
+            continue
+        producer = model.find_producer(node.input[0])
+        if producer is None or not producer.op_type.startswith(("DotProd", "Thresholding")):
+            # the input quantizer keeps its own folding
+            continue
+        inst = getCustomOp(node)
+        channels = inst.get_nodeattr("NumChannels" if node.op_type.startswith("T") else "Channels")
+        pe = getCustomOp(producer).get_nodeattr("PE")
+        inst.set_nodeattr("PE", max(d for d in range(1, pe + 1) if channels % d == 0))
+
+
 def fold_tfc(model):
-    fc_layers = model.get_nodes_by_op_type("MVAU_hls")
     # (PE, SIMD, ramstyle) for each layer
     config = [(16, 49, "block"), (8, 8, "auto"), (8, 8, "auto"), (10, 8, "distributed")]
-    for fcl, (pe, simd, ramstyle) in zip(fc_layers, config):
-        fcl_inst = getCustomOp(fcl)
-        fcl_inst.set_nodeattr("PE", pe)
-        fcl_inst.set_nodeattr("SIMD", simd)
-        fcl_inst.set_nodeattr("ram_style", ramstyle)
-        fcl_inst.set_nodeattr("mem_mode", "internal_decoupled")
-        fcl_inst.set_nodeattr("resType", "lut")
+    fold_dotprods(model, config)
+    fold_followers(model)
     # set parallelism for input quantizer to be same as first layer's SIMD
     inp_qnt_node = model.get_nodes_by_op_type("Thresholding_rtl")[0]
     inp_qnt = getCustomOp(inp_qnt_node)
@@ -141,7 +174,6 @@ def fold_tfc(model):
 
 
 def fold_lfc(model):
-    fc_layers = model.get_nodes_by_op_type("MVAU_hls")
     # (PE, SIMD, ramstyle) for each layer
     config = [
         (32, 49, "block"),
@@ -149,14 +181,9 @@ def fold_lfc(model):
         (32, 64, "auto"),
         (10, 8, "distributed"),
     ]
-    for fcl, (pe, simd, ramstyle) in zip(fc_layers, config):
-        fcl_inst = getCustomOp(fcl)
-        fcl_inst.set_nodeattr("PE", pe)
-        fcl_inst.set_nodeattr("SIMD", simd)
-        fcl_inst.set_nodeattr("ram_style", ramstyle)
-        fcl_inst.set_nodeattr("runtime_writeable_weights", 1)
-        fcl_inst.set_nodeattr("mem_mode", "internal_decoupled")
-        fcl_inst.set_nodeattr("resType", "lut")
+    for node in fold_dotprods(model, config):
+        getCustomOp(node).set_nodeattr("runtime_writeable_weights", 1)
+    fold_followers(model)
     # set parallelism for input quantizer to be same as first layer's SIMD
     inp_qnt_node = model.get_nodes_by_op_type("Thresholding_rtl")[0]
     inp_qnt = getCustomOp(inp_qnt_node)
@@ -164,25 +191,9 @@ def fold_lfc(model):
     return model
 
 
-def fold_cnv_swgs_and_pools(model):
-    """Derive SWG SIMD and Pool PE from the adjacent MVAUs (by graph, not index)."""
-    for swg in model.get_nodes_by_op_type("ConvolutionInputGenerator_rtl"):
-        swg_inst = getCustomOp(swg)
-        consumer = model.find_consumer(swg.output[0])
-        if consumer is not None and consumer.op_type.startswith("MVAU"):
-            swg_inst.set_nodeattr("SIMD", getCustomOp(consumer).get_nodeattr("SIMD"))
-        swg_inst.set_nodeattr("ram_style", "distributed")
-    # InferPool leaves Pool fully parallel (PE=Channels). Match the producing
-    # MVAU's PE instead: equal stream widths (no DWC) at ample throughput.
-    for pool in model.get_nodes_by_op_type("Pool_hls"):
-        producer = model.find_producer(pool.input[0])
-        if producer is not None and producer.op_type.startswith("MVAU"):
-            getCustomOp(pool).set_nodeattr("PE", getCustomOp(producer).get_nodeattr("PE"))
-
-
 def fold_cnv_large(model):
-    fc_layers = model.get_nodes_by_op_type("MVAU_hls")
-    # each tuple is (PE, SIMD) for a layer
+    # each tuple is (PE, SIMD) for a layer; the SIMD of the six convolutions
+    # divides their input channels
     folding = [
         (16, 3),
         (32, 32),
@@ -194,20 +205,14 @@ def fold_cnv_large(model):
         (1, 8),
         (5, 1),
     ]
-    for fcl, (pe, simd) in zip(fc_layers, folding):
-        fcl_inst = getCustomOp(fcl)
-        fcl_inst.set_nodeattr("PE", pe)
-        fcl_inst.set_nodeattr("SIMD", simd)
-        fcl_inst.set_nodeattr("mem_mode", "internal_decoupled")
-        fcl_inst.set_nodeattr("resType", "lut")
-
-    fold_cnv_swgs_and_pools(model)
+    fold_dotprods(model, folding)
+    fold_followers(model)
     return model
 
 
 def fold_cnv_small(model):
-    fc_layers = model.get_nodes_by_op_type("MVAU_hls")
-    # each tuple is (PE, SIMD) for a layer
+    # each tuple is (PE, SIMD, ram_style) for a layer; the SIMD of the six
+    # convolutions divides their input channels
     folding = [
         (8, 3, "distributed"),
         (16, 16, "distributed"),
@@ -219,15 +224,8 @@ def fold_cnv_small(model):
         (2, 2, "auto"),
         (5, 1, "distributed"),
     ]
-    for fcl, (pe, simd, ramstyle) in zip(fc_layers, folding):
-        fcl_inst = getCustomOp(fcl)
-        fcl_inst.set_nodeattr("PE", pe)
-        fcl_inst.set_nodeattr("SIMD", simd)
-        fcl_inst.set_nodeattr("ram_style", ramstyle)
-        fcl_inst.set_nodeattr("mem_mode", "internal_decoupled")
-        fcl_inst.set_nodeattr("resType", "lut")
-
-    fold_cnv_swgs_and_pools(model)
+    fold_dotprods(model, folding)
+    fold_followers(model)
     inp_qnt_node = model.get_nodes_by_op_type("Thresholding_rtl")[0]
     inp_qnt = getCustomOp(inp_qnt_node)
     inp_qnt.set_nodeattr("depth_trigger_uram", 32000)
@@ -504,10 +502,17 @@ class TestEnd2End:
         # move past any reshapes to be able to streamline input scaling
         model = model.transform(MoveScalarLinearPastInvariants())
         model = model.transform(Streamline())
-        if "fc" not in topology:
-            model = model.transform(LowerConvsToMatMul())
-            model = model.transform(MakeMaxPoolNHWC())
-            model = model.transform(absorb.AbsorbTransposeIntoMultiThreshold())
+        # as step_streamline: bipolar products as XNOR popcounts, their
+        # corrections streamlined into the thresholds, then every dot-product
+        # layer as a channels-last DotProd between transposes, which the passes
+        # below cancel
+        model = model.transform(ConvertBipolarToXnorPopcount())
+        model = model.transform(Streamline())
+        model = model.transform(to_hw.InferDotProd())
+        model = model.transform(MakeMaxPoolNHWC())
+        model = model.transform(absorb.AbsorbTransposeIntoMultiThreshold())
+        model = model.transform(MakeMaxPoolNHWC())
+        model = model.transform(absorb.AbsorbConsecutiveTransposes())
         model = model.transform(ConvertBipolarMatMulToXnorPopcount())
         model = model.transform(Streamline())
         # absorb final add-mul nodes into TopK
@@ -519,21 +524,16 @@ class TestEnd2End:
     def test_convert_to_hw_layers(self, topology, wbits, abits, board, scenario):
         prev_chkpt_name = get_checkpoint_name(scenario, "streamline")
         model = load_test_checkpoint_or_skip(prev_chkpt_name)
-        if topology == "tfc" and wbits == 1 and abits == 1:
-            # use standalone thresholds for tfc-w1a1 to also exercise that option
-            model = model.transform(to_hw.InferThresholdingLayer())
-        # needed for bipolar MatMul layers
-        model = model.transform(to_hw.InferBinaryMatrixVectorActivation())
-        # needed for non-bipolar MatMul layers
-        model = model.transform(to_hw.InferQuantizedMatrixVectorActivation())
+        # dot-product layers the streamlining left (none expected)
+        model = model.transform(to_hw.InferDotProd())
         # TopK to HWTopK
         model = model.transform(to_hw.InferTopKLayer())
-        # input quantization (if any) to standalone thresholding
+        # the input quantization and the activation after each DotProd as
+        # standalone thresholding
         model = model.transform(to_hw.InferThresholdingLayer())
         # needed for convolutions
         if "fc" not in topology:
             model = model.transform(to_hw.InferPool())
-            model = model.transform(to_hw.InferConvInpGen())
             model = model.transform(RemoveCNVtoFCFlatten())
             model = model.transform(to_hw.InferStreamingReshape())
         # get rid of Tranpose -> Tranpose identity seq
@@ -541,39 +541,30 @@ class TestEnd2End:
         model = model.transform(GiveUniqueNodeNames())
         model = model.transform(InferDataLayouts())
         model.save(get_checkpoint_name(scenario, "convert_to_hw_layers"))
+        # the input quantizer plus a standalone Thresholding layer after every
+        # DotProd but the last
         exp_layer_counts = {
             "tfc": [
                 ("Reshape", 1),
-                ("Thresholding", 1),
-                ("MVAU", 4),
-                ("HWTopK", 1),
-            ],
-            "tfc-1-1": [
-                ("Reshape", 1),
                 ("Thresholding", 4),
-                ("MVAU", 4),
+                ("DotProd", 4),
                 ("HWTopK", 1),
             ],
             "lfc": [
                 ("Reshape", 1),
-                ("Thresholding", 1),
-                ("MVAU", 4),
+                ("Thresholding", 4),
+                ("DotProd", 4),
                 ("HWTopK", 1),
             ],
             "cnv": [
                 ("Transpose", 1),
-                ("Thresholding", 1),
-                ("ConvolutionInputGenerator", 6),
-                ("MVAU", 9),
+                ("Thresholding", 9),
+                ("DotProd", 9),
                 ("Pool", 2),
                 ("HWTopK", 1),
             ],
         }
-        if topology == "tfc" and wbits == 1 and abits == 1:
-            exp_key = "tfc-1-1"
-        else:
-            exp_key = topology
-        exp_layer_counts = exp_layer_counts[exp_key]
+        exp_layer_counts = exp_layer_counts[topology]
         for op_type, exp_count in exp_layer_counts:
             assert len(model.get_nodes_by_op_type(op_type)) == exp_count
 
@@ -592,38 +583,31 @@ class TestEnd2End:
         exp_layer_counts = {
             "tfc": [
                 ("Reshape", 1),
-                ("Thresholding_rtl", 1),
-                ("MVAU_hls", 4),
-                ("HWTopK_hls", 1),
-            ],
-            "tfc-1-1": [
-                ("Reshape", 1),
                 ("Thresholding_rtl", 4),
-                ("MVAU_hls", 4),
                 ("HWTopK_hls", 1),
             ],
             "lfc": [
                 ("Reshape", 1),
-                ("Thresholding_rtl", 1),
-                ("MVAU_hls", 4),
+                ("Thresholding_rtl", 4),
                 ("HWTopK_hls", 1),
             ],
             "cnv": [
                 ("Transpose", 1),
-                ("Thresholding_rtl", 1),
-                ("ConvolutionInputGenerator_rtl", 6),
-                ("MVAU_hls", 9),
+                ("Thresholding_rtl", 9),
                 ("Pool_hls", 2),
                 ("HWTopK_hls", 1),
             ],
         }
-        if topology == "tfc" and wbits == 1 and abits == 1:
-            exp_key = "tfc-1-1"
-        else:
-            exp_key = topology
-        exp_layer_counts = exp_layer_counts[exp_key]
+        exp_layer_counts = exp_layer_counts[topology]
         for op_type, exp_count in exp_layer_counts:
             assert len(model.get_nodes_by_op_type(op_type)) == exp_count
+        dotprods = get_dotprods(model)
+        assert len(dotprods) == (9 if topology == "cnv" else 4)
+        if wbits == 1:
+            # binary weights have no RTL implementation
+            assert all(n.op_type == "DotProd_hls" for n in dotprods)
+        else:
+            assert all(n.op_type in ("DotProd_hls", "DotProd_rtl") for n in dotprods)
 
     def test_create_dataflow_partition(self, topology, wbits, abits, board, scenario):
         prev_chkpt_name = get_checkpoint_name(scenario, "specialize_layers")

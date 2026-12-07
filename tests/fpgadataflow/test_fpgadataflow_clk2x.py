@@ -5,16 +5,16 @@
 
 Covered here, for a stitched IP with an ap_clk2x input:
 - the generic detection of nodes needing ap_clk2x (their "clk2x" interface),
-- stitched-IP rtlsim of MVAUs with pumpedCompute and/or pumpedMemory next to
-  non-pumped nodes (internal_decoupled and dynamic weights),
+- stitched-IP rtlsim of DotProd layers with pumpedCompute and/or pumpedMemory
+  next to non-pumped nodes (internal_decoupled and dynamic weights),
 - the early rejection of configurations and shell flows that cannot provide
   ap_clk2x.
 
 The internal ap_clk2x generator of the stitched IP and the shell flows built on
 it are covered by test_fpgadataflow_clk2x_gen.py.
 
-Pumped MVAUs inside FINNLoop bodies (fetch-weights MVAU with pumpedCompute) are
-covered by the MLO end-to-end tests in test_fpgadataflow_finnloop.py.
+Pumped DotProd layers inside FINNLoop bodies (fetch-weights DotProd with
+pumpedCompute) are covered by the MLO end-to-end tests in test_fpgadataflow_finnloop.py.
 """
 
 import pytest
@@ -33,7 +33,6 @@ from unittest.mock import Mock, patch
 
 import finn.builder.build_dataflow_config as build_cfg
 import finn.core.onnx_exec as oxe
-import finn.transformation.fpgadataflow.convert_to_hw_layers as to_hw
 from finn.builder.build_dataflow_steps import check_shell_clk2x_support
 from finn.custom_op.fpgadataflow.rtl.finn_loop import FINNLoop
 from finn.transformation.fpgadataflow.alveo_build import PrepareForLinking, SlashLink
@@ -42,6 +41,7 @@ from finn.transformation.fpgadataflow.create_dataflow_partition import (
 )
 from finn.transformation.fpgadataflow.create_stitched_ip import CreateStitchedIP
 from finn.transformation.fpgadataflow.hlssynth_ip import HLSSynthIP
+from finn.transformation.fpgadataflow.infer_dotprod import InferDotProd
 from finn.transformation.fpgadataflow.make_pynq_proj import (
     PYNQBuild,
     check_versal_shell_clk2x,
@@ -58,7 +58,11 @@ from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.transformation.general import ApplyConfig
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.fpgadataflow import find_clk2x_nodes
-from finn_test_helpers import cppsim_reference, make_mvau_node, make_pumped_chain_model
+from finn_test_helpers import (
+    cppsim_reference,
+    make_dotprod_node,
+    make_pumped_chain_model,
+)
 
 # DSP58 compute pumping needs a Versal part
 versal_part = "xcvc1902-vsva2197-2MP-e-S"
@@ -102,24 +106,24 @@ def assert_stitched_clk2x(model):
 @pytest.mark.fpgadataflow
 @pytest.mark.vivado
 @pytest.mark.slow
-def test_fpgadataflow_clk2x_stitched_mvau_chain():
+def test_fpgadataflow_clk2x_stitched_dotprod_chain():
     model = make_pumped_chain_model()
     model = model.transform(GiveUniqueNodeNames())
     x = gen_finn_dt_tensor(DataType["INT4"], model.get_tensor_shape("inp"))
     y_ref = cppsim_reference(model, x)
 
     model, y = stitch_and_rtlsim(model, [x], versal_part)
-    # the three pumped MVAUs and the non-pumped thresholding sit in one stitched IP
+    # the three pumped DotProds and the non-pumped thresholdings sit in one stitched IP
     assert len(find_clk2x_nodes(model)) == 3
     assert_stitched_clk2x(model)
-    assert (y == y_ref).all(), "stitched-IP rtlsim of the pumped MVAU chain failed"
+    assert (y == y_ref).all(), "stitched-IP rtlsim of the pumped DotProd chain failed"
 
 
 @pytest.mark.fpgadataflow
 @pytest.mark.vivado
 @pytest.mark.slow
-def test_fpgadataflow_clk2x_stitched_dynamic_mvau():
-    # MVAU_rtl with dynamic (streamed) weights and pumpedCompute
+def test_fpgadataflow_clk2x_stitched_dynamic_dotprod():
+    # DotProd_rtl with dynamic (streamed) weights and pumpedCompute
     n_vectors, mw, mh = 8, 16, 16
     idt = wdt = DataType["INT8"]
     ifm = helper.make_tensor_value_info("ifm", TensorProto.FLOAT, [1, n_vectors, mw])
@@ -139,18 +143,18 @@ def test_fpgadataflow_clk2x_stitched_dynamic_mvau():
     w = gen_finn_dt_tensor(wdt, [1, mw, mh])
     y_ref = np.matmul(x, w)
 
-    model = model.transform(to_hw.InferQuantizedMatrixVectorActivation())
+    model = model.transform(InferDotProd())
     model = model.transform(GiveUniqueNodeNames())
     getCustomOp(model.graph.node[0]).set_nodeattr("preferred_impl_style", "rtl")
     model = model.transform(SpecializeLayers(versal_part))
     model = model.transform(GiveUniqueNodeNames())
-    assert model.graph.node[0].op_type == "MVAU_rtl"
+    assert model.graph.node[0].op_type == "DotProd_rtl"
     assert getCustomOp(model.graph.node[0]).get_nodeattr("mem_mode") == "dynamic"
     model = model.transform(
         ApplyConfig(
             {
                 "Defaults": {},
-                "MVAU_rtl_0": {"PE": 4, "SIMD": 8, "resType": "dsp", "pumpedCompute": 1},
+                "DotProd_rtl_0": {"PE": 4, "SIMD": 8, "pumpedCompute": 1},
             }
         )
     )
@@ -160,7 +164,7 @@ def test_fpgadataflow_clk2x_stitched_dynamic_mvau():
 
     model, y = stitch_and_rtlsim(model, [x, w], versal_part)
     assert_stitched_clk2x(model)
-    assert (y == y_ref).all(), "stitched-IP rtlsim of the pumped dynamic MVAU failed"
+    assert (y == y_ref).all(), "stitched-IP rtlsim of the pumped dynamic DotProd failed"
 
 
 @pytest.mark.parametrize("body_clk2x", [[], ["ap_clk2x"]])
@@ -191,7 +195,7 @@ def test_finnloop_propagates_optional_clk2x(body_clk2x):
 
 @pytest.mark.fpgadataflow
 def test_stitcher_detects_clk2x_by_interface():
-    # op types are deliberately not MVAU/FINNLoop: only the interface counts
+    # op types are deliberately not DotProd/FINNLoop: only the interface counts
     nodes = [
         SimpleNamespace(name="A", op_type="AnyOp_rtl"),
         SimpleNamespace(name="B", op_type="AnyOp_hls"),
@@ -248,10 +252,10 @@ def test_stitcher_detects_clk2x_by_interface():
     assert "clk2x" not in stitcher.intf_names
 
 
-def make_single_mvau_model(name="mvau", **attrs):
+def make_single_dotprod_model(name="dotp", **attrs):
     mw = mh = 8
     dt = DataType["INT4"]
-    node = make_mvau_node(
+    node = make_dotprod_node(
         name,
         ["inp_" + name, "w_" + name],
         "outp_" + name,
@@ -261,7 +265,6 @@ def make_single_mvau_model(name="mvau", **attrs):
         dt,
         dt,
         DataType["INT32"],
-        noActivation=1,
         PE=2,
         SIMD=2,
         **attrs,
@@ -282,8 +285,8 @@ def make_single_mvau_model(name="mvau", **attrs):
 
 @pytest.mark.fpgadataflow
 def test_find_clk2x_nodes_recurses_into_loops_and_partitions():
-    pumped = make_single_mvau_model("pumped", pumpedCompute=1, mem_mode="internal_decoupled")
-    plain = make_single_mvau_model("plain", mem_mode="internal_decoupled")
+    pumped = make_single_dotprod_model("pumped", pumpedCompute=1, mem_mode="internal_decoupled")
+    plain = make_single_dotprod_model("plain", mem_mode="internal_decoupled")
     assert find_clk2x_nodes(pumped) == ["pumped"]
     assert find_clk2x_nodes(plain) == []
 
@@ -307,7 +310,7 @@ def test_find_clk2x_nodes_recurses_into_loops_and_partitions():
         )
         return ModelWrapper(qonnx_make_model(graph))
 
-    # nested loops: the pumped MVAU two loop levels down
+    # nested loops: the pumped DotProd two loop levels down
     nested = wrap_in_loop(wrap_in_loop(pumped, "inner"), "outer")
     assert find_clk2x_nodes(nested) == ["outer/inner/pumped"]
     assert find_clk2x_nodes(wrap_in_loop(plain, "loop")) == []
@@ -326,35 +329,35 @@ def test_find_clk2x_nodes_recurses_into_loops_and_partitions():
         ("rtl", {"pumpedMemory": 1, "mem_mode": "internal_embedded"}),
         ("hls", {"pumpedMemory": 1, "mem_mode": "internal_embedded"}),
         ("rtl", {"pumpedMemory": 1, "mem_mode": "external_mem"}),
-        # the tiled MVU supports neither pumping mode
+        ("hls", {"pumpedMemory": 1, "mem_mode": "external"}),
+        # compute pumping excludes tiling
         ("rtl", {"pumpedCompute": 1, "TH": 3, "mem_mode": "internal_decoupled"}),
-        ("rtl", {"pumpedMemory": 1, "TH": 3, "mem_mode": "internal_decoupled"}),
     ],
 )
 @pytest.mark.fpgadataflow
-def test_mvau_rejects_unsupported_pumping(impl, attrs):
-    model = make_single_mvau_model(**attrs)
+def test_dotprod_rejects_unsupported_pumping(impl, attrs):
+    model = make_single_dotprod_model(**attrs)
     if impl == "hls":
         node = model.graph.node[0]
-        node.op_type = "MVAU_hls"
+        node.op_type = "DotProd_hls"
         node.domain = HLS_DOMAIN
-    with pytest.raises(Exception, match="pumpedMemory requires|not supported by the tiled MVU"):
+    with pytest.raises(Exception, match="pumpedMemory needs|pumpedCompute needs"):
         model.transform(PrepareIP(versal_part, clk_ns))
 
 
 @pytest.mark.fpgadataflow
 def test_shell_flows_reject_clk2x():
-    pumped = make_single_mvau_model(pumpedCompute=1, mem_mode="internal_decoupled")
-    plain = make_single_mvau_model(mem_mode="internal_decoupled")
+    pumped = make_single_dotprod_model(pumpedCompute=1, mem_mode="internal_decoupled")
+    plain = make_single_dotprod_model(mem_mode="internal_decoupled")
 
     # SLASH and the Versal golden-reference shell support no double pumping
-    with pytest.raises(Exception, match="slash-vrt.*mvau"):
+    with pytest.raises(Exception, match="slash-vrt.*dotp"):
         PrepareForLinking(versal_part, clk_ns, "slash-vrt").apply(pumped)
-    with pytest.raises(Exception, match="slash-vrt.*mvau"):
+    with pytest.raises(Exception, match="slash-vrt.*dotp"):
         SlashLink().apply(pumped.transform(CreateDataflowPartition()))
-    with pytest.raises(Exception, match="Versal shell.*mvau"):
+    with pytest.raises(Exception, match="Versal shell.*dotp"):
         check_versal_shell_clk2x(pumped, "VCK190")
-    with pytest.raises(Exception, match="Versal shell.*mvau"):
+    with pytest.raises(Exception, match="Versal shell.*dotp"):
         PYNQBuild("VCK190", 10).apply(pumped)
     check_versal_shell_clk2x(plain, "VCK190")
 
@@ -396,6 +399,6 @@ def test_shell_flows_reject_clk2x():
             if supported or not requested:
                 check_shell_clk2x_support(pumped, cfg)
             else:
-                with pytest.raises(Exception, match="mvau"):
+                with pytest.raises(Exception, match="dotp"):
                     check_shell_clk2x_support(pumped, cfg)
     robust_rmtree(out_dir)
