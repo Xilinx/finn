@@ -457,11 +457,12 @@ def step_qonnx_to_finn(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWr
 
     # QONNX cleanup
     model = cleanup_model(model)
-    # QONNX to FINN-ONNX
+    # QONNX to FINN-ONNX; an unset bit width means the documented default of 16
+    max_mt_bits = cfg.max_multithreshold_bit_width
     model = model.transform(
         ConvertQONNXtoFINN(
             filter_function=default_filter_function_generator(
-                max_multithreshold_bit_width=cfg.max_multithreshold_bit_width
+                max_multithreshold_bit_width=16 if max_mt_bits is None else max_mt_bits
             )
         )
     )
