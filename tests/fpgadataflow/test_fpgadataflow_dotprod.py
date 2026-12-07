@@ -42,6 +42,7 @@ from finn.util.weight_layout import WeightLayout
 
 PART = "xczu7ev-ffvc1156-2-e"  # DSP48E2
 PART_DSP58 = "xcvc1902-vsva2197-2MP-e-S"
+PART_DSP48E1 = "xc7z020clg400-1"
 CLK_NS = 5
 
 
@@ -176,6 +177,56 @@ LAYERS: dict[str, tuple[Any, tuple[int, int, int, int]]] = {
         )
         for simd in (72, 96, 144, 288)
     },
+    # extreme folding: no neuron fold (PE = MH), a single beat per dot
+    # product (SIMD = MW), both; a weight beat narrower than a byte
+    "fc_nf1_sf1": (lambda: fc([2, 16], 8, "INT4", "INT3"), (16, 8, 1, 1)),
+    "fc_sf1": (lambda: fc([2, 16], 8, "INT4", "INT3"), (16, 2, 1, 1)),
+    "fc_nf1": (lambda: fc([2, 16], 8, "INT4", "INT3"), (4, 8, 1, 1)),
+    "fc_subbyte": (lambda: fc([2, 6], 4, "INT4", "INT2"), (1, 1, 1, 1)),
+    # 8-bit unsigned activations (the INT8 core of DSP58 takes them as 9 bits)
+    "fc_uint8": (lambda: fc([2, 24], 4, "UINT8", "INT8"), (8, 2, 1, 1)),
+    "depthwise_int8_lanes": (
+        lambda: conv(
+            [1, 4, 6, 8], 4, 3, "UINT8", "INT8", group=4, strides=[1, 2], pads=[0, 1, 0, 1]
+        ),
+        (1, 2, 1, 2),
+    ),
+    # 2D dilation in the read nest and in the window (whole pixels)
+    "conv_dil2d": (
+        lambda: conv([1, 4, 9, 9], 4, 3, "INT4", "INT3", dilations=[2, 2]),
+        (4, 2, 1, 1),
+    ),
+    "conv_dil2d_window": (
+        lambda: conv([1, 4, 9, 9], 4, 3, "INT4", "INT3", dilations=[2, 2]),
+        (12, 2, 1, 1),
+    ),
+    "conv_dil21": (
+        lambda: conv([1, 4, 9, 9], 4, 3, "INT4", "INT3", dilations=[2, 1]),
+        (12, 2, 1, 1),
+    ),
+    "depthwise_dil2d": (
+        lambda: conv([1, 4, 9, 9], 4, 3, "INT4", "INT3", group=4, dilations=[2, 2]),
+        (1, 2, 1, 1),
+    ),
+    # depthwise XNOR popcount and depthwise unsigned weights (HLS only)
+    "depthwise_xnor": (
+        lambda: conv([1, 4, 5, 5], 4, 3, "BIPOLAR", "BIPOLAR", group=4),
+        (1, 2, 1, 1),
+    ),
+    "depthwise_unsigned_w": (
+        lambda: conv([1, 4, 5, 5], 4, 3, "INT4", "UINT4", group=4),
+        (1, 2, 1, 1),
+    ),
+    # pads beyond the kernel size
+    "conv_bigpad": (
+        lambda: conv([1, 4, 6, 6], 4, 3, "INT4", "INT3", pads=[3, 0, 4, 1]),
+        (2, 2, 1, 1),
+    ),
+    # one input channel per group broadcast to two outputs (issue #918)
+    "grouped_mult": (
+        lambda: conv([1, 4, 5, 5], 8, 3, "INT4", "INT4", group=4, pads=[1] * 4),
+        (1, 2, 1, 1),
+    ),
     "deconv": (
         lambda: deconv([1, 4, 4, 5], 4, 4, "INT3", "INT3", strides=[2, 2], pads=[1, 1, 2, 1]),
         (2, 2, 1, 1),
@@ -263,6 +314,14 @@ CASES = (
         ("conv_split_xnor", "hls", "rtlsim", "internal_decoupled", PART),
         ("fc_wide", "hls", "cppsim", "internal_decoupled", PART),
         ("fc_wide", "hls", "rtlsim", "internal_decoupled", PART),
+        ("fc_nf1_sf1", "hls", "rtlsim", "internal_embedded", PART),
+        ("fc_subbyte", "hls", "rtlsim", "internal_decoupled", PART),
+        ("fc_uint8", "hls", "rtlsim", "internal_decoupled", PART),
+        ("conv_dil2d", "hls", "rtlsim", "internal_decoupled", PART),
+        ("depthwise_dil2d", "hls", "rtlsim", "internal_embedded", PART),
+        ("depthwise_xnor", "hls", "rtlsim", "internal_embedded", PART),
+        ("depthwise_unsigned_w", "hls", "rtlsim", "internal_decoupled", PART),
+        ("grouped_mult", "hls", "rtlsim", "internal_decoupled", PART),
     ]
     + [
         (name, "rtl", "rtlsim", "internal_decoupled", PART)
@@ -274,14 +333,23 @@ CASES = (
         ("depthwise_lanes", "rtl", "rtlsim", "internal_decoupled", PART_DSP58),
         ("conv_window", "rtl", "rtlsim", "external", PART_DSP58),
         ("conv64_s144", "rtl", "rtlsim", "external", PART_DSP58),
+        ("fc_uint8", "rtl", "rtlsim", "internal_decoupled", PART_DSP58),
+        ("fc_uint8", "rtl", "rtlsim", "internal_decoupled", PART_DSP48E1),
+        ("depthwise_int8_lanes", "rtl", "rtlsim", "internal_decoupled", PART_DSP58),
     ]
 )
+
+
+def _case_id(case: tuple[str, str, str, str, str]) -> str:
+    """layer-backend-exec_mode-mem_mode, with the DSP generation if not the default part's."""
+    suffix = {PART_DSP58: ["dsp58"], PART_DSP48E1: ["dsp48e1"]}.get(case[4], [])
+    return "-".join(list(case[:4]) + suffix)
 
 
 @pytest.mark.fpgadataflow
 @pytest.mark.vivado
 @pytest.mark.slow
-@pytest.mark.parametrize("case", CASES, ids=["-".join(c[:4]) for c in CASES])
+@pytest.mark.parametrize("case", CASES, ids=[_case_id(c) for c in CASES])
 def test_fpgadataflow_dotprod(case: tuple[str, str, str, str, str]) -> None:
     name, impl, exec_mode, mem_mode, part = case
     if name == "fc_wide" and ap_int_max_w_streamed() < 9216:
