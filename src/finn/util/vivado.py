@@ -28,6 +28,7 @@
 
 import os
 import re
+import shutil
 from dataclasses import dataclass
 from typing import Iterable, Mapping, Optional, Tuple, Union
 
@@ -73,8 +74,8 @@ def _parse_vivado_utilization_report(report_path):
             r"^\|\s*Slice Registers\s*\|",
             r"^\|\s*Register as Flip Flop\s*\|",
         ],
-        # DSP patterns - generic to match DSP48E1, DSP48E2, DSP58, etc.
-        "DSP": [r"^\|\s*DSPs\s*\|", r"^\|\s*DSP48E\d*\s*\|", r"^\|\s*DSP58\s*\|"],
+        # Match DSP header, e.g. "DSPs" for UltraScale+ or "DSP Slices" for Versal.
+        "DSP": [r"^\|\s*DSPs\s*\|", r"^\|\s*DSP Slices\s*\|"],
         # BRAM patterns - provide raw counts, users can calculate combined BRAM if needed
         # RAMB36/FIFO* is the 36K count
         # RAMB18 is the 18K count
@@ -217,9 +218,12 @@ def synth_ooc_utilization(
     counts as parsed by ``_parse_vivado_utilization_report`` (LUT, LUTRAM, SRL,
     FF, DSP, BRAM_18K, BRAM_36K, URAM).
 
-    ``sources`` are SystemVerilog files; ``generics`` override parameters of
-    ``top`` (strings are passed quoted). The run, its log and report stay in
-    ``build_dir``.
+    ``sources`` are SystemVerilog files, VHDL-2019 files (``.vhdl``) and
+    files the HDL reads during elaboration (``.idx``, ``.hex``, such as the
+    compressor schedule cache), which are copied into ``build_dir``, the
+    working directory of the run, to be found by plain name. ``generics``
+    override parameters of ``top`` (strings are passed quoted). The run, its
+    log and report stay in ``build_dir``.
     """
     # imported here: the launcher reads tool messages with this module
     from finn.util.launcher import run_tool  # noqa: PLC0415
@@ -227,7 +231,14 @@ def synth_ooc_utilization(
     def generic(name: str, value: Union[int, str]) -> str:
         return "%s=%s" % (name, '\\"%s\\"' % value if isinstance(value, str) else value)
 
-    tcl = [f"read_verilog -sv {{{os.path.abspath(f)}}}" for f in sources]
+    tcl = []
+    for src in sources:
+        if src.endswith((".idx", ".hex")):
+            shutil.copy(src, build_dir)
+        elif src.endswith(".vhdl"):
+            tcl.append(f"read_vhdl -vhdl2019 {{{os.path.abspath(src)}}}")
+        else:
+            tcl.append(f"read_verilog -sv {{{os.path.abspath(src)}}}")
     tcl.append(
         "synth_design -mode out_of_context -top %s -part %s %s"
         % (top, part, " ".join("-generic " + generic(n, v) for n, v in (generics or {}).items()))

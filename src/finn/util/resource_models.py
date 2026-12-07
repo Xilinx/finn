@@ -256,3 +256,50 @@ def _fifo_cost(depth, W, style, versal=False):
         else:
             bram = hi_bram
     return FifoCost(bram, uram, lut)
+
+
+#: Fitted thresholds of Vivado's automatic RAM inference (RAM_STYLE "auto") for
+#: a plain memory array of an operator, as (rows, bits) from which it takes BRAM:
+#: out of context, 256 x 16, 256 x 24, 512 x 16, 128 x 64 and 64 x 288 went to
+#: BRAM, 224 x 32 and 48 x 384 did not.
+AUTO_BLOCK_MIN = ((256, 4096), (128, 8192), (64, 16384))
+
+
+def resolve_memory_style(depth, W, requested):
+    """The storage a depth x W memory array of an operator elaborates to: the
+    requested ram_style, or for "auto" what Vivado infers (BRAM once the array is
+    deep and large enough)."""
+    if requested != "auto":
+        return requested
+    if any(depth >= rows and depth * W >= bits for rows, bits in AUTO_BLOCK_MIN):
+        return "block"
+    return "distributed"
+
+
+def resolve_delay_style(depth, W, requested="auto"):
+    """The storage of a finn-rtllib delay line (delay_line.sv RAM_STYLE_EFF): shift
+    registers ("srl") up to 33 slots, LUTRAM up to 257 slots or below 5 bits,
+    BRAM beyond."""
+    if depth <= 2:
+        return "srl"
+    if requested != "auto":
+        return {"shift": "srl"}.get(requested, requested)
+    if depth <= 33:
+        return "srl"
+    if depth <= 257 or W < 5:
+        return "distributed"
+    return "block"
+
+
+def memory_cost(depth, W, style, versal=False):
+    """The FifoCost of a plain depth x W memory array (an operator's buffer or
+    parameter memory, without FIFO control) in the given style."""
+    if depth < 1 or W < 1:
+        return FifoCost(0, 0, 0)
+    if style == "block":
+        return FifoCost(_bram18_plan(depth, W, versal)[0], 0, 0)
+    if style == "ultra":
+        return FifoCost(0, _uram_plan(depth, W, versal)[0], 0)
+    if style == "srl":
+        return FifoCost(0, 0, math.ceil(depth / 32) * W)
+    return FifoCost(0, 0, _lutram_luts(depth, W))

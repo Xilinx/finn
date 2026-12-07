@@ -165,6 +165,14 @@ localparam int unsigned  DMA_BEATS      = (FM_ELEMS + DMA_PE - 1) / DMA_PE;
 localparam int unsigned  DMA_BEAT_BYTES = DATA_BITS / 8;
 localparam int unsigned  FM_BYTES       = DMA_BEATS * DMA_BEAT_BYTES;
 
+// Bursts of 2 KiB regardless of the bus width (64 beats at 256 bits, the
+// former fixed BURST_LEN). The read engine reserves a burst of BURST_LEN beats
+// per outstanding DMA in its read-data FIFO (N_OUTSTANDING_DMAS * BURST_LEN
+// beats), which keeps that FIFO at N_OUTSTANDING_DMAS * 2 KiB instead of
+// growing with DATA_BITS (64 beats of 1024 bits would also reserve 8 KiB for
+// bursts that the 4 KiB AXI boundary limits to half of that).
+localparam int unsigned  DMA_BURST_LEN  = 2048 / DMA_BEAT_BYTES;
+
 // Offsets — spaced at DMA-beat-aligned boundaries to prevent read overrun
 // into adjacent slots (DMA reads in whole beats, rounding up FM_BYTES).
 logic [N_OUTSTANDING_DMAS-1:0][ADDR_BITS-1:0] l_offsets;
@@ -440,6 +448,7 @@ cdma_u #(
     .ADDR_BITS(ADDR_BITS),
     .LEN_BITS(LEN_BITS),
     .DATA_BITS(DATA_BITS),
+    .BURST_LEN(DMA_BURST_LEN),
     .N_OUTSTANDING(N_OUTSTANDING_DMAS)
 ) inst_dma (
     .aclk(aclk),

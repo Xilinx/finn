@@ -139,16 +139,16 @@ def peak_occupancy(write_times, read_times, period, per_frame, fill_only):
 def phase_lead(out_curve, in_curves):
     """Output tokens a TAV writes before its first read on any streamed input.
 
-    The stored window can begin inside a frame: an MVAU_rtl emits a feature
-    map's outputs during the next feature map's window, after it prefetched the
-    inputs, so its TAV opens with ``MH / PE`` writes whose reads lie before the
-    window. Those tokens belong to the previous frame.
+    The stored window can begin inside a frame: a dot-product layer may emit a
+    feature map's outputs during the next feature map's window, after it
+    prefetched the inputs, so its TAV opens with ``MH / PE`` writes whose reads
+    lie before the window. Those tokens belong to the previous frame.
     """
     firsts = [int(np.argmax(np.asarray(c) > 0)) for c in in_curves if int(c[-1]) > 0]
     if not firsts or min(firsts) == 0:
         return 0
     if frame_tokens(out_curve) > sum(frame_tokens(c) for c in in_curves):
-        return 0  # an expanding node may write before reading (e.g. FMPadding)
+        return 0  # an expanding node may write before reading (e.g. Pad1D)
     return int(out_curve[min(firsts) - 1])
 
 
@@ -193,7 +193,7 @@ def block_writes(write_times, node, in_scheds):
     word *j* needs the first ``(j // out_words + 1) * in_words`` words of that
     input. Applied over both frames; held words leave at most one per cycle.
 
-    A dynamic ``MVAU`` computes on the matrix ``dynamic_load`` buffered from
+    A dynamic ``DotProd`` computes on the matrix ``dynamic_load`` buffered from
     in1, but its TAV reads in1 alongside the compute.
     """
     blocks = tree_models.input_blocks(registry.getCustomOp(node))
@@ -412,7 +412,7 @@ def absorbed_frame_floor(node, tensor):
 
 def refill_floor(write_times, read_times, slack):
     """Largest number of tokens the consumer reads while the producer writes
-    nothing (e.g. while a sliding window generator upstream refills its rows at
+    nothing (e.g. while an input generator upstream refills its rows at
     a frame boundary), not counting the first ``slack`` cycles of each gap,
     which are covered otherwise."""
     n = min(len(write_times), len(read_times))
@@ -668,10 +668,10 @@ def join_window_floors(model, nodes, period=None):
 
     A fork writes all its outputs together, so it stalls as soon as one
     branch's FIFOs are full. A branch with large input windows (a 48:1 width
-    converter, an MVAU vector of ``MW / SIMD`` words, a softmax row) reads many
+    converter, a dot product of ``K / SIMD`` words, a softmax row) reads many
     fork words before its first output reaches the join, and the other
     branches have to buffer what the fork writes meanwhile. The timeline pass
-    cannot see this when a TAV writes before it reads (MVAU tree models) and
+    cannot see this when a TAV writes before it reads (dot-product tree models) and
     the fork is transparent.
 
     Walking back from the join to the fork through ``tree_models.input_window``

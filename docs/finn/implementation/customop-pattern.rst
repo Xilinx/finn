@@ -57,7 +57,7 @@ Base Layer (Backend-Agnostic)
 
 **Location**: ``src/finn/custom_op/fpgadataflow/<layer>.py``
 
-**Naming**: PascalCase (e.g., ``LayerNorm``, ``MatrixVectorActivation``, ``FMPadding``)
+**Naming**: PascalCase (e.g., ``LayerNorm``, ``DotProd``, ``Thresholding``)
 
 **Inherits from**: ``HWCustomOp``
 
@@ -130,7 +130,7 @@ HLS Backend Variant
 
 **Location**: ``src/finn/custom_op/fpgadataflow/hls/<layer>_hls.py``
 
-**Naming**: Base name + ``_hls`` suffix (e.g., ``LayerNorm_hls``, ``MVAU_hls``)
+**Naming**: Base name + ``_hls`` suffix (e.g., ``LayerNorm_hls``, ``DotProd_hls``)
 
 **Inherits from**: Base layer + ``HLSBackend``
 
@@ -148,7 +148,7 @@ RTL Backend Variant
 
 **Location**: ``src/finn/custom_op/fpgadataflow/rtl/<layer>_rtl.py``
 
-**Naming**: Base name + ``_rtl`` suffix (e.g., ``LayerNorm_rtl``, ``MVAU_rtl``)
+**Naming**: Base name + ``_rtl`` suffix (e.g., ``LayerNorm_rtl``, ``DotProd_rtl``)
 
 **Inherits from**: Base layer + ``RTLBackend``
 
