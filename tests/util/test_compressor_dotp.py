@@ -337,3 +337,44 @@ def test_dotp_schedule_random(family, simd, ww, aw, sw, sa, preload, acc_kind):
     got = _run(s, simd, ww, aw, sw, sa, dots, beats)
     exp = [sum(wv[i] * av[i] for wv, av in d for i in range(simd)) for d in dots]
     assert got == exp
+
+
+@pytest.mark.util
+@pytest.mark.parametrize("family", list(FAMILIES))
+@pytest.mark.parametrize("simd,ww,aw", [(4, 6, 6), (8, 8, 8), (5, 8, 4), (3, 7, 3)])
+@pytest.mark.parametrize("preload", [True, False])
+def test_dotp_booth_heap(family, simd, ww, aw, preload):
+    """Booth schedules sum their heap of partial-product bits plus the correction.
+
+    The booth_comp_map partial products are generated in RTL; here the heap
+    bits are random and the schedule must return their weighted sum."""
+    rng = random.Random(simd * ww + aw)
+    beats = 2
+    np_ = ww + aw + (simd * beats).bit_length() + 3
+    corr = cd.correction(ww, aw, True, True, True)
+    s = cd.schedule_dotp(
+        family,
+        simd,
+        ww,
+        aw,
+        True,
+        True,
+        np_,
+        booth=True,
+        preload=beats * simd * corr if preload else None,
+    )
+    ncols = cd.booth_columns(ww, aw, True, True)
+    cols = [simd * cd.booth_height(c, ww, aw, True, True) for c in range(ncols)]
+    net = Netlist(s)
+    for _ in range(6):
+        total = beats * simd * corr
+        for b in range(beats):
+            bits = [rng.randrange(2) for _ in range(s.input_width)]
+            k = 0
+            for c, h in enumerate(cols):
+                total += sum(bits[k : k + h]) << c
+                k += h
+            res = net.cycle(bits, [], rst=int(b == beats - 1))
+        res = net.cycle([0] * s.input_width, [], rst=0, en_neg=1)  # a bubble
+        mask = (1 << np_) - 1
+        assert res & mask == total & mask

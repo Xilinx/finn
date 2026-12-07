@@ -36,13 +36,20 @@ most four slots, the correction folded into the heap.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
+from pathlib import Path
 
 from finn.util import compressor_sched as _cs
 from finn.util.compressor_sched import FAMILIES, _Producer, _tag_word
 
 __all__ = [
+    "DotpKey",
+    "schedule_for",
     "DotpSchedule",
+    "write_dotp_cache",
+    "dotp_cache_files",
+    "read_dotp_cache",
     "booth_selected",
     "correction",
     "mcm_columns",
@@ -168,6 +175,43 @@ def correction(ww: int, aw: int, sw: bool, sa: bool, booth: bool) -> int:
 
 
 # Producer ---------------------------------------------------------------------
+@dataclass(frozen=True)
+class DotpKey:
+    """The parameters a dot-product schedule depends on, as compress_dotp's generics."""
+
+    family: str
+    simd: int
+    ww: int
+    aw: int
+    sw: bool
+    sa: bool
+    accu_width: int
+    comb_depth: int = 0
+    acc_kind: int = 0
+    booth: bool = False
+    enable: bool = True
+    preload: int = 0  # modulo 2**accu_width
+
+    def fields(self) -> tuple[int, ...]:
+        """The integer fields of an index line after the family, compared by the VHDL reader."""
+        return (
+            self.simd,
+            self.ww,
+            self.aw,
+            int(self.sw),
+            int(self.sa),
+            self.accu_width,
+            self.comb_depth,
+            self.acc_kind,
+            int(self.booth),
+            int(self.enable),
+            self.preload,
+        )
+
+    def file_name(self) -> str:
+        return f"dotp_{self.family}_" + "_".join(map(str, self.fields())) + ".w128.hex"
+
+
 @dataclass(frozen=True)
 class DotpSchedule:
     """A dot-product schedule and the compress_core generics derived from it."""
@@ -557,3 +601,138 @@ def schedule_dotp(
         p.en_neg_sig,
         booth,
     )
+
+
+def schedule_for(key: DotpKey) -> DotpSchedule:
+    """The accumulating schedule of a cache key (preload instead of a heap correction)."""
+    return schedule_dotp(
+        key.family,
+        key.simd,
+        key.ww,
+        key.aw,
+        key.sw,
+        key.sa,
+        key.accu_width,
+        booth=key.booth,
+        comb_depth=key.comb_depth,
+        enable=key.enable,
+        acc_kind=key.acc_kind,
+        preload=key.preload,
+    )
+
+
+# Cache --------------------------------------------------------------------------
+# An index of its own kind beside the add_multi index, read by compress_dotp.vhdl:
+#
+#     line 1          "CSDOTP 1"
+#     line 2          K, the number of schedules
+#     lines 3..K+2    family simd ww aw sw sa accu comb acc_kind booth enable preload
+#                     words pool pipe rst_sig en_neg_sig input_width comp_width
+#                     lines len name
+#
+# All fields are non-negative integers below 2**31 (CR-1290740), separated by
+# single spaces (CR-1290738); `len` is the length of the file `name` (CR-1290712,
+# CR-1290744). The schedule files are as those of compressor_sched: 32-bit words,
+# 8 hex digits each, 128 to a line.
+_DOTP_MAGIC = "CSDOTP 1"
+
+
+def write_dotp_cache(
+    path: str | Path, entries: Iterable[tuple[DotpKey, DotpSchedule]]
+) -> list[Path]:
+    """Writes the index ``path`` and one schedule file per key beside it.
+
+    Returns:
+        The written files, the index first.
+    """
+    path = Path(path)
+    unique: dict[DotpKey, DotpSchedule] = {}
+    for k, s in entries:
+        if not 0 <= k.preload < (1 << min(k.accu_width, 31)):
+            raise ValueError(f"write_dotp_cache: preload of {k} out of range")
+        unique.setdefault(k, s)
+    index = [_DOTP_MAGIC, str(len(unique))]
+    files = [path]
+    for k, s in unique.items():
+        data = b"".join((w & 0xFFFFFFFF).to_bytes(4, "big") for w in s.words)
+        data += bytes(-len(data) % (4 * _cs._LINE))
+        step = 4 * _cs._LINE
+        lines = [data[i : i + step].hex().upper() for i in range(0, len(data), step)]
+        name = k.file_name()
+        (path.parent / name).write_text("\n".join(lines) + "\n")
+        files.append(path.parent / name)
+        meta = (
+            len(s.words),
+            s.sig_pool_size,
+            s.pipeline_stages,
+            s.rst_sig,
+            s.en_neg_sig,
+            s.input_width,
+            s.comp_width,
+            len(lines),
+            len(name),
+        )
+        index.append(" ".join([k.family, *map(str, k.fields()), *map(str, meta), name]))
+    path.write_text("\n".join(index) + "\n")
+    return files
+
+
+def read_dotp_cache(path: str | Path) -> dict[DotpKey, DotpSchedule]:
+    """Reads the dot-product cache of the index ``path``."""
+    path = Path(path)
+    lines = path.read_text().split("\n")
+    if lines[0] != _DOTP_MAGIC:
+        raise ValueError(f"{path}: not a dot-product schedule cache ('{lines[0]}')")
+    out: dict[DotpKey, DotpSchedule] = {}
+    for entry in lines[2 : 2 + int(lines[1])]:
+        f = entry.split(" ")
+        family, v = f[0], [int(x) for x in f[1:-1]]
+        key = DotpKey(
+            family,
+            v[0],
+            v[1],
+            v[2],
+            bool(v[3]),
+            bool(v[4]),
+            v[5],
+            v[6],
+            v[7],
+            bool(v[8]),
+            bool(v[9]),
+            v[10],
+        )
+        nwords, pool, pipe, rst, en_neg, in_w, comp_w, nlines, size = v[11:20]
+        name = f[-1]
+        if size != len(name):
+            raise ValueError(f"{path}: {entry}: file name length {size}")
+        text = (path.parent / name).read_text().split()
+        if len(text) != nlines:
+            raise ValueError(f"{path}: {entry}: {len(text)} lines in {name}")
+        data = bytes.fromhex("".join(text))
+        words = tuple(
+            int.from_bytes(data[4 * i : 4 * i + 4], "big", signed=True) for i in range(nwords)
+        )
+        out[key] = DotpSchedule(
+            words,
+            pool,
+            key.accu_width,
+            in_w,
+            comp_w,
+            pipe,
+            True,
+            key.enable,
+            rst,
+            en_neg,
+            key.booth,
+        )
+    return out
+
+
+def dotp_cache_files(path: str | Path) -> list[Path]:
+    """The files of the dot-product cache of the index ``path``: the index,
+    then the schedule files it names."""
+    path = Path(path)
+    lines = path.read_text().split("\n")
+    if lines[0] != _DOTP_MAGIC:
+        raise ValueError(f"{path}: not a dot-product schedule cache ('{lines[0]}')")
+    return [path] + [path.parent / e.split(" ")[-1] for e in lines[2 : 2 + int(lines[1])]]
