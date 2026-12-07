@@ -37,6 +37,7 @@ from qonnx.transformation.base import Transformation
 from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
 from qonnx.util.basic import get_by_name
+from typing import Any, Sequence
 
 from finn.util.basic import resolve_resize_param_input
 
@@ -55,14 +56,14 @@ class AbsorbScalarBiasIntoMultiThreshold(Transformation):
     output width stays the same or shrinks). Set a larger value to explicitly
     allow trading a wider output type for one fewer elementwise Add node."""
 
-    def __init__(self, max_bitwidth_increase=0):
+    def __init__(self, max_bitwidth_increase: int = 0) -> None:
         super().__init__()
         # Maximum allowed increase of the output datatype bitwidth (in bits)
         # for an absorption to be performed. 0 means the output width must not
         # grow at all.
         self.max_bitwidth_increase = max_bitwidth_increase
 
-    def apply(self, model: ModelWrapper):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         # Get the model graph out of the model wrapper object
         graph = model.graph
         # Keep track of whether the graph has been modified
@@ -230,7 +231,7 @@ class AbsorbSignBiasIntoMultiThreshold(AbsorbScalarBiasIntoMultiThreshold):
     bias but any scalar bias. This alias is kept for backwards compatibility
     and will be removed in a future release."""
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         warnings.warn(
             "AbsorbSignBiasIntoMultiThreshold has been renamed to "
             "AbsorbScalarBiasIntoMultiThreshold and will be removed in a "
@@ -245,7 +246,7 @@ class AbsorbAddIntoMultiThreshold(Transformation):
     """Absorb preceding Add ops into MultiThreshold by updating the threshold
     values. Only scalar/1D add vectors can be absorbed."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -267,7 +268,7 @@ class AbsorbAddIntoMultiThreshold(Transformation):
                     shape = A.shape
                     # First try to consider the tensor layout of the input for
                     # determining the number of output channels
-                    layout = model.get_tensor_layout(add_weight_name)
+                    layout: str | list[str] | None = model.get_tensor_layout(add_weight_name)
                     # If there is no layout annotation, guess based on rank of
                     # the parameter tensor
                     # TODO: No support for Rank >= 5
@@ -312,7 +313,7 @@ class AbsorbMulIntoMultiThreshold(Transformation):
     """Absorb preceding Mul ops into MultiThreshold by updating the threshold
     values. Only *positive* scalar/1D mul vectors can be absorbed."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -361,7 +362,7 @@ class FactorOutMulSignMagnitude(Transformation):
     where the first node is a bipolar vector (of signs) and the second is a
     vector of magnitudes."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -399,7 +400,7 @@ class Absorb1BitMulIntoMatMul(Transformation):
     """Absorb bipolar or binary multiplications into the preceding matrix
     multiply."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -441,7 +442,7 @@ class Absorb1BitMulIntoMatMul(Transformation):
 class Absorb1BitMulIntoConv(Transformation):
     """Absorb bipolar or binary multiplications into the preceding convolution."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -487,7 +488,7 @@ class AbsorbTransposeIntoMultiThreshold(Transformation):
     """For (NCHWTranspose -> MultiThreshold) move Transpose past MultiThreshold
     and set its data_layout mode to NHWC."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -545,7 +546,7 @@ class AbsorbTransposeIntoFlatten(Transformation):
     dimension stays the same. Can also be applied if flatten is implemented implicitly
     by a reshape node with shape [1, -1] and the first input dimension is 1"""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         graph_modified = False
         node_ind = 0
@@ -606,7 +607,7 @@ class AbsorbScalarMulAddIntoTopK(Transformation):
     """Remove mul/add node prior to topk node if the op is scalar. Note that
     the TopK output probabilities will change, but the indices won't."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -645,7 +646,7 @@ class AbsorbConsecutiveTransposes(Transformation):
     """Remove (Transpose -> Transpose) patterns when the input and output
     of the pattern have the same layout."""
 
-    def are_opposite_permutations(self, perms1, perms2):
+    def are_opposite_permutations(self, perms1: Sequence[int], perms2: Sequence[int]) -> bool:
         if len(perms1) != len(perms2):
             return False
         assert 0 <= max(perms2) < len(perms2), "invalid permutation"
@@ -657,7 +658,7 @@ class AbsorbConsecutiveTransposes(Transformation):
 
         return True
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         graph_modified = False
         for node in graph.node:
@@ -705,7 +706,7 @@ class AbsorbTransposeIntoResize(Transformation):
     """For (NCHWTranspose -> Resize) move Transpose past Resize and
     change the Resize node's attributes accordingly."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False

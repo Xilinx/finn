@@ -14,6 +14,8 @@
 #   initializer of a weight input, the shape of a graph tensor) and tests for None
 #   where they may be missing; checking every use would need an assertion at
 #   several hundred call sites. mypy therefore does not check these None cases;
+# - ModelWrapper.set_tensor_shape: tensor_shape may be None (an unknown shape, as
+#   onnx.helper.make_tensor_value_info takes it), narrower in qonnx's annotation;
 # - CustomOp.get_nodeattr: Any instead of the union of all attribute types, which
 #   mypy cannot narrow by attribute name (FINN reads them as int, str, list, ...);
 # - DataType: an object with __getitem__, not an Enum class (see the stub); annotate
