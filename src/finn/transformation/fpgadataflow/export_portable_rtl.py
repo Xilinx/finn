@@ -1,11 +1,16 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
+from __future__ import annotations
+
 import filecmp
 import json
 import os
 import re
 import shutil
+from collections.abc import Sequence
+from qonnx.core.modelwrapper import ModelWrapper
+from qonnx.custom_op.base import CustomOp
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
 
@@ -33,11 +38,11 @@ class ExportPortableRTL(Transformation):
         Target directory for the portable RTL export
     """
 
-    def __init__(self, export_dir):
+    def __init__(self, export_dir: str) -> None:
         super().__init__()
         self.export_dir = export_dir
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         # Verify stitched IP exists
         vivado_stitch_proj = model.get_metadata_prop("vivado_stitch_proj")
         assert vivado_stitch_proj, "No stitched IP found. Run CreateStitchedIP first."
@@ -99,7 +104,7 @@ class ExportPortableRTL(Transformation):
         dat_mapping = {}  # old_abs_path -> new_rel_path (relative to src_dir)
         dat_names = set()  # file names taken in data_dir
 
-        def export_dat(src_dat, prefix):
+        def export_dat(src_dat: str, prefix: str) -> None:
             """Copy src_dat into data_dir and map it.
 
             A name may only be shared by identical files: HLS keeps copies of
@@ -138,9 +143,9 @@ class ExportPortableRTL(Transformation):
 
         # Scan src files for any additional $readmemh references
         for root, dirs, files in os.walk(src_dir):
-            for f in files:
-                if f.endswith((".v", ".sv")):
-                    fpath = os.path.join(root, f)
+            for fname in files:
+                if fname.endswith((".v", ".sv")):
+                    fpath = os.path.join(root, fname)
                     with open(fpath, "r") as file:
                         content = file.read()
 
@@ -148,7 +153,7 @@ class ExportPortableRTL(Transformation):
                     matches = re.findall(pattern, content)
                     for match in matches:
                         if os.path.isabs(match) and os.path.isfile(match):
-                            export_dat(match, os.path.splitext(f)[0])
+                            export_dat(match, os.path.splitext(fname)[0])
 
         # 3. Rewrite absolute paths in all src Verilog files
         self._rewrite_verilog_paths(src_dir, dat_mapping)
@@ -168,7 +173,7 @@ class ExportPortableRTL(Transformation):
 
         return (model, False)
 
-    def _get_node_dat_files(self, node_inst):
+    def _get_node_dat_files(self, node_inst: CustomOp) -> list[str]:
         """Get all .dat memory initialization files for a node."""
         dat_files = []
 
@@ -188,7 +193,7 @@ class ExportPortableRTL(Transformation):
 
         return dat_files
 
-    def _rewrite_verilog_paths(self, rtl_dir, path_mapping):
+    def _rewrite_verilog_paths(self, rtl_dir: str, path_mapping: dict[str, str]) -> None:
         """Rewrite absolute $readmemh paths to relative paths in Verilog files."""
         for root, dirs, files in os.walk(rtl_dir):
             for f in files:
@@ -231,7 +236,7 @@ class ExportPortableRTL(Transformation):
                         with open(fpath, "w") as file:
                             file.write(content)
 
-    def _generate_filelist_f(self, rtl_files):
+    def _generate_filelist_f(self, rtl_files: Sequence[str]) -> None:
         """Generate filelist.f for QuestaSim/ModelSim."""
         filelist_path = os.path.join(self.export_dir, "filelist.f")
         with open(filelist_path, "w") as f:
@@ -255,7 +260,7 @@ class ExportPortableRTL(Transformation):
                 if "src" in rtl_file:
                     f.write(f"{rtl_file}\n")
 
-    def _generate_sources_tcl(self, rtl_files):
+    def _generate_sources_tcl(self, rtl_files: Sequence[str]) -> None:
         """Generate sources.tcl for Vivado non-IPI projects."""
         tcl_path = os.path.join(self.export_dir, "sources.tcl")
         with open(tcl_path, "w") as f:
@@ -276,7 +281,9 @@ class ExportPortableRTL(Transformation):
             f.write('    "${script_dir}/rtl/src" \\\n')
             f.write("] [current_fileset]\n")
 
-    def _generate_readme(self, has_clk2x_gen=False, xdc_modules=()):
+    def _generate_readme(
+        self, has_clk2x_gen: bool = False, xdc_modules: Sequence[str] = ()
+    ) -> None:
         """Generate README with usage instructions."""
         readme_path = os.path.join(self.export_dir, "README.md")
         with open(readme_path, "w") as f:

@@ -28,6 +28,7 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 import warnings
+from typing import Any
 
 from finn.transformation.fpgadataflow.make_pynq_proj import MakePYNQProject, PYNQBuild
 
@@ -39,7 +40,7 @@ class MakeZYNQProject(MakePYNQProject):
     Versal PYNQ overlays. This alias is kept for backwards compatibility and will
     be removed in a future release."""
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         warnings.warn(
             "MakeZYNQProject has been renamed to MakePYNQProject (module "
             "finn.transformation.fpgadataflow.make_pynq_proj) and will be removed "
@@ -57,7 +58,7 @@ class ZynqBuild(PYNQBuild):
     Versal PYNQ overlays. This alias is kept for backwards compatibility and will
     be removed in a future release."""
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         warnings.warn(
             "ZynqBuild has been renamed to PYNQBuild (module "
             "finn.transformation.fpgadataflow.make_pynq_proj) and will be removed "

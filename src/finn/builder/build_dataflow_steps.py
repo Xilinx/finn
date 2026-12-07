@@ -1614,6 +1614,7 @@ def step_synthesize_bitfile(model: ModelWrapper, cfg: DataflowBuildConfig) -> Mo
         partition_model_dir = cfg.output_dir + "/intermediate_models/kernel_partitions"
         shell_flow_type = cfg._resolve_shell_flow_type()
         if shell_flow_type in (ShellFlowType.VIVADO_ZYNQ, ShellFlowType.VIVADO_VERSAL):
+            assert cfg.board is not None, "board must be set for a PYNQ shell"
             model = model.transform(
                 PYNQBuild(
                     cfg.board,

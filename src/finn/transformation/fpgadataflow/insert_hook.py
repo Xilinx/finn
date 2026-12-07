@@ -27,24 +27,26 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+from __future__ import annotations
+
 import numpy as np
-from onnx import TensorProto
+from onnx import NodeProto, TensorProto
 from onnx import helper as oh
-from qonnx.custom_op.registry import getCustomOp
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.base import Transformation
 from qonnx.transformation.general import GiveReadableTensorNames, GiveUniqueNodeNames
 
-from finn.util.fpgadataflow import is_hls_node, is_rtl_node
+from finn.util.fpgadataflow import get_hw_custom_op, is_hls_node, is_rtl_node
 
 
-def _is_hook_node(node):
+def _is_hook_node(node: NodeProto) -> bool:
     if node.op_type in ["CheckSum_hls"]:
         return True
     else:
         return False
 
 
-def _suitable_node(node):
+def _suitable_node(node: NodeProto | None) -> bool:
     if node is not None:
         if is_hls_node(node) or is_rtl_node(node):
             if not _is_hook_node(node):
@@ -61,10 +63,10 @@ class InsertHook(Transformation):
     """Inserting hook layer after each layer that has the node attribute
     'output_hook' specified"""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         list_supported_hooks = ["checksum"]
         graph = model.graph
         node_ind = -1
@@ -77,7 +79,7 @@ class InsertHook(Transformation):
                     assert len(consumers) <= 1, (
                         n.name + ": HLS node with fan-out higher than 1 cannot be stitched"
                     )
-                    n0 = getCustomOp(n)
+                    n0 = get_hw_custom_op(n)
                     n0_hook = n0.get_nodeattr("output_hook")
                     if n0_hook in list_supported_hooks:
                         if n0_hook == "checksum":
