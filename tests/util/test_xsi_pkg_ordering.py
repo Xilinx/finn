@@ -81,7 +81,12 @@ def test_prj_names_sources_with_spaces_whole():
     """xelab reads a .prj line as words; a double-quoted path is one word."""
     lib = "/home/x/rtl lib"
     prj = prj_text(
-        [f"{lib}/dotp/hdl/dotp_pkg.sv", f"{lib}/fifo/hdl/fifo.sv", f"{lib}/inc/defs.vh", "/b/top.v"],
+        [
+            f"{lib}/dotp/hdl/dotp_pkg.sv",
+            f"{lib}/fifo/hdl/fifo.sv",
+            f"{lib}/inc/defs.vh",
+            "/b/top.v",
+        ],
         glbl="/opt/Xilinx 2025/glbl.v",
     )
     assert [shlex.split(line) for line in prj.splitlines()] == [

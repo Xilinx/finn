@@ -9,10 +9,10 @@ classifier, RTL rtlsim)."""
 
 import pytest
 
-from importlib import resources
 import numpy as np
 import torch
 from brevitas.export import export_qonnx
+from importlib import resources
 from onnx import TensorProto, helper
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper

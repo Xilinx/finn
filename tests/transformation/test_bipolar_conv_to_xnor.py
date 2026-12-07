@@ -5,10 +5,10 @@ absorption of the 2P - K correction into the following MultiThreshold."""
 
 import pytest
 
-from importlib import resources
 import numpy as np
 import torch
 from brevitas.export import export_qonnx
+from importlib import resources
 from onnx import TensorProto, helper
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
