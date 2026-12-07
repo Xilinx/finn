@@ -1742,6 +1742,7 @@ def step_loop_rolling(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWra
             template_path = os.path.join(cfg.output_dir, "loop-body-template.onnx")
             loop_extraction = LoopExtraction(cfg.loop_body_hierarchy, template_path)
             model = model.transform(loop_extraction)
+            assert loop_extraction.loop_body_template is not None, "no loop body extracted"
             model = model.transform(LoopRolling(loop_extraction.loop_body_template))
     else:
         log.info("MLO not selected, skipping step_loop_rolling.")

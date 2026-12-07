@@ -18,7 +18,7 @@ class ResolveMemHighPerformance(Transformation):
     clk_ns (see HWCustomOp.get_mem_high_performance()). Layers with an explicit
     "on" or "off" setting are left untouched."""
 
-    def __init__(self, clk_ns: float, force: Optional[bool] = None):
+    def __init__(self, clk_ns: float, force: Optional[bool] = None) -> None:
         super().__init__()
         self.clk_ns = clk_ns
         self.force = force
