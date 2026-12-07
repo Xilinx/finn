@@ -51,10 +51,11 @@ Layers with conditional RTL availability:
        bits on DSP48E1/E2 and 24 on DSP58; weights up to 25, 27 and 27 bits; for
        depthwise layers the two limits swap; accumulator up to 48 or 58 bits), and a
        streamed ``mem_mode`` (not ``internal_embedded``). Without a
-       ``preferred_impl_style``, only layers whose operands both have at least 4 bits
-       take RTL; narrower ones take HLS with ``resType = "lut"``. Loop rolling (MLO)
-       takes ``DotProd_rtl`` only: set ``preferred_impl_style = "rtl"`` on narrower
-       layers of a loop body (known limitation)
+       ``preferred_impl_style``, layers with operands of w * a <= 16 bits take RTL
+       with fabric dot products (``dotpImpl = "fabric"``, compressor trees absorbing
+       the bit products, no DSPs); wider ones take RTL on the DSP slices if both
+       operands have at least 4 bits, else HLS with ``resType = "lut"``. Loop rolling
+       (MLO) takes ``DotProd_rtl`` only
    * - LayerNorm
      - Versal only, FLOAT32 only
    * - ElementwiseBinary

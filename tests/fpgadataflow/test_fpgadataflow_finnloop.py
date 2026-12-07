@@ -112,6 +112,7 @@ def make_loop_modelwrapper(
     weight_bitwidth=None,
     pumped_compute=False,
     fpgapart=fpga_part,
+    dotp_impl="dsp",
 ):
     is_float = eltw_param_dtype == "FLOAT32"
 
@@ -187,6 +188,7 @@ def make_loop_modelwrapper(
             "weightDataType": wdtype.name,
             "outputDataType": "INT32",
             "pumpedCompute": int(pumped_compute),
+            "dotpImpl": dotp_impl,
         }
         return create_node("DotProd_rtl", inputs, outputs, name, attrs)
 
@@ -447,6 +449,7 @@ def create_chained_loop_bodies(
     weight_bitwidth=None,
     pumped_compute=False,
     fpgapart=fpga_part,
+    dotp_impl="dsp",
 ):
     loop_body_models = []
 
@@ -468,6 +471,7 @@ def create_chained_loop_bodies(
             weight_bitwidth=weight_bitwidth,
             pumped_compute=pumped_compute,
             fpgapart=fpgapart,
+            dotp_impl=dotp_impl,
         )
         loop_body_models.append(loop_body_model)
 
@@ -1359,16 +1363,27 @@ def test_finnloop_end2end_mlo_index_deadlock():
 
 
 @pytest.mark.parametrize(
-    "board, dim, simd, pe, dotp_th, helper_pe, bitwidth, weight_bitwidth",
+    "board, dim, simd, pe, dotp_th, helper_pe, bitwidth, weight_bitwidth, dotp_impl",
     [
         # Coverage matrix over {folding} x {256-divisibility of the element widths}.
-        ("AUP-ZU3_8GB", 16, 1, 1, 1, 2, 8, 8),  # unfolded, divisor (8|256): baseline PASS
-        ("AUP-ZU3_8GB", 8, 8, 4, 1, 2, 4, 4),  # folded, divisor (4|256, DMA_PE=64): guards
+        ("AUP-ZU3_8GB", 16, 1, 1, 1, 2, 8, 8, "dsp"),  # unfolded, divisor (8|256): baseline PASS
+        ("AUP-ZU3_8GB", 8, 8, 4, 1, 2, 4, 4, "dsp"),  # folded, divisor (4|256, DMA_PE=64): guards
         #   word-aligned image stays byte-identical for divisors at the real folding
-        ("AUP-ZU3_8GB", 8, 8, 4, 1, 2, 3, 3),  # folded, non-divisor (3 wasted bits/word):
+        ("AUP-ZU3_8GB", 8, 8, 4, 1, 2, 3, 3, "dsp"),  # folded, non-divisor (3 wasted bits/word):
         #   exercises the DMA-word-aligned fix on both the activation and weight paths
-        ("AUP-ZU3_8GB", 12, 3, 6, 1, 6, 8, 8),  # folded, helper PE > 2: VCK190 folding on ZynqMP
-        ("VCK190", 12, 3, 6, 3, 6, 8, 8),  # embedded Versal, tiled DotProd (DSP58)
+        (
+            "AUP-ZU3_8GB",
+            12,
+            3,
+            6,
+            1,
+            6,
+            8,
+            8,
+            "dsp",
+        ),  # folded, helper PE > 2: VCK190 folding on ZynqMP
+        ("VCK190", 12, 3, 6, 3, 6, 8, 8, "dsp"),  # embedded Versal, tiled DotProd (DSP58)
+        ("AUP-ZU3_8GB", 8, 8, 4, 1, 2, 3, 3, "fabric"),  # fabric dot products in the loop body
     ],
 )
 # iteration count, number of models chained together
@@ -1394,6 +1409,7 @@ def test_finnloop_end2end_mlo_ddr(
     rhs_shape,
     bitwidth,
     weight_bitwidth,
+    dotp_impl,
     tail_node,
     request,
 ):
@@ -1431,6 +1447,7 @@ def test_finnloop_end2end_mlo_ddr(
         helper_pe=helper_pe,
         weight_bitwidth=weight_bitwidth,
         fpgapart=pynq_part_map[board],
+        dotp_impl=dotp_impl,
     )
     nodes_per_body = len(loop_body_models[0].graph.node)
     model = loop_body_models[0]

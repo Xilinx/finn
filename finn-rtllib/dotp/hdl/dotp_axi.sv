@@ -68,6 +68,17 @@ module dotp_axi import dotp_pkg::*; #(
 	bit  COMPRESSOR = 0,	// compressor trees for the fabric additions of the lane-sliced core
 	string  CACHE = "",	// COMPRESSOR: schedule cache index
 	bit  COMPRESSOR_BEHAVIORAL = 0,	// COMPRESSOR: a plain sum in place of the trees (simulation only)
+	// Fabric dot products (compress_dotp) in place of the DSP cores. The
+	// schedule's key is passed through to the cache lookup; FABRIC_DEPTH is
+	// its latency, computed by FINN with the schedule.
+	bit  FABRIC = 0,
+	int unsigned  FABRIC_FAMILY = 1,
+	int unsigned  FABRIC_DEPTH = 1,
+	int unsigned  FABRIC_COMB_DEPTH = 0,
+	int unsigned  FABRIC_ACC_KIND = 0,
+	bit  FABRIC_BOOTH = 0,
+	int unsigned  FABRIC_PRELOAD = 0,
+	string  FABRIC_CACHE = "",
 	bit  FORCE_BEHAVIORAL = 0,
 
 	// Safely deducible parameters
@@ -112,11 +123,13 @@ module dotp_axi import dotp_pkg::*; #(
 		lane_count(VERSION, WEIGHT_WIDTH, 1, NARROW_WEIGHTS, ACTIVATION_WIDTH, SIGNED_ACTIVATIONS) :
 		lane_count(VERSION, ACTIVATION_WIDTH, SIGNED_ACTIVATIONS, 0, WEIGHT_WIDTH, 1);
 	localparam bit  INT8_FIT = (VERSION == DSP58) && (WEIGHT_WIDTH <= 8) && (ACTIVATION_WIDTH + !SIGNED_ACTIVATIONS <= 9);
-	localparam bit  IS_INT8 = INT8_FIT && (ACTIVATION_BROADCASTING?
+	localparam bit  IS_INT8 = !FABRIC && INT8_FIT && (ACTIVATION_BROADCASTING?
 		NUM_LANES <= 3 :
 		LANES * CHAINLEN <= (LANES + NUM_LANES-1)/NUM_LANES * DSP_SIMD
 	);
-	localparam int unsigned  CORE_PIPELINE_DEPTH = IS_INT8? dotp_8sx9_depth(DSP_SIMD, SEGMENTLEN) : dotp_depth(DSP_SIMD);
+	localparam int unsigned  CORE_PIPELINE_DEPTH =
+		FABRIC?  FABRIC_DEPTH :
+		IS_INT8? dotp_8sx9_depth(DSP_SIMD, SEGMENTLEN) : dotp_depth(DSP_SIMD);
 
 	//=== Parameter Validation ==============================================
 	initial begin
@@ -144,6 +157,10 @@ module dotp_axi import dotp_pkg::*; #(
 		end
 		if(TH == 0) begin
 			$error("%m: TH must be non-zero.");
+			$finish;
+		end
+		if(FABRIC && ((TH > 1) || PUMPED_COMPUTE)) begin
+			$error("%m: The fabric dot product supports neither tiling nor pumped compute.");
 			$finish;
 		end
 		if(TH > 1) begin
@@ -383,7 +400,48 @@ module dotp_axi import dotp_pkg::*; #(
 		end : genPumpedCompute
 
 		uwire  core_clk = PUMPED_COMPUTE? ap_clk2x : ap_clk;
-		if(IS_INT8) begin : genINT8
+		if(FABRIC) begin : genFabric
+			// Compressor trees on the fabric, the schedule from FABRIC_CACHE.
+			if(ACTIVATION_BROADCASTING) begin : genDense
+				compress_dotp #(
+					.FAMILY(FABRIC_FAMILY), .PE(PE), .SIMD(DSP_SIMD),
+					.WW(WEIGHT_WIDTH), .AW(ACTIVATION_WIDTH), .SW(1), .SA(SIGNED_ACTIVATIONS),
+					.ACCU_WIDTH(ACCU_WIDTH), .COMB_DEPTH(FABRIC_COMB_DEPTH), .ACC_KIND(FABRIC_ACC_KIND),
+					.BOOTH(FABRIC_BOOTH), .ENABLE(1), .PRELOAD(FABRIC_PRELOAD), .CACHE(FABRIC_CACHE),
+					.FORCE_BEHAVIORAL(FORCE_BEHAVIORAL || COMPRESSOR_BEHAVIORAL)
+				) core (
+					.clk(core_clk), .rst, .en(dsp_en),
+					.last(dsp_last), .zero(dsp_zero), .w(dsp_w), .a(dsp_a[0]),
+					.vld(dsp_vld), .p(dsp_p)
+				);
+			end : genDense
+			else begin : genPixelLanes
+				// Per channel: the activations of its LANES pixels take the
+				// place of the weights, the weight of the channel is broadcast.
+				uwire [PE-1:0]  vld;
+				for(genvar  pe = 0; pe < PE; pe++) begin : genChannels
+					uwire [LANES-1:0][DSP_SIMD-1:0][ACTIVATION_WIDTH-1:0]  x;
+					uwire [LANES-1:0][ACCU_WIDTH-1:0]  p;
+					for(genvar  l = 0; l < LANES; l++) begin : genLanes
+						assign	x[l] = dsp_a[l*PE + pe];
+						assign	dsp_p[l*PE + pe] = p[l];
+					end : genLanes
+					compress_dotp #(
+						.FAMILY(FABRIC_FAMILY), .PE(LANES), .SIMD(DSP_SIMD),
+						.WW(ACTIVATION_WIDTH), .AW(WEIGHT_WIDTH), .SW(SIGNED_ACTIVATIONS), .SA(1),
+						.ACCU_WIDTH(ACCU_WIDTH), .COMB_DEPTH(FABRIC_COMB_DEPTH), .ACC_KIND(FABRIC_ACC_KIND),
+						.BOOTH(FABRIC_BOOTH), .ENABLE(1), .PRELOAD(FABRIC_PRELOAD), .CACHE(FABRIC_CACHE),
+						.FORCE_BEHAVIORAL(FORCE_BEHAVIORAL || COMPRESSOR_BEHAVIORAL)
+					) core (
+						.clk(core_clk), .rst, .en(dsp_en),
+						.last(dsp_last), .zero(dsp_zero), .w(x), .a(dsp_w[pe]),
+						.vld(vld[pe]), .p
+					);
+				end : genChannels
+				assign	dsp_vld = vld[0];
+			end : genPixelLanes
+		end : genFabric
+		else if(IS_INT8) begin : genINT8
 			// Per channel, the rows carry their own activations and a copy of
 			// the weights of their channel.
 			uwire [OUT_ROWS-1:0][DSP_SIMD-1:0][WEIGHT_WIDTH-1:0]  w;

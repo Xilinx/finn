@@ -33,7 +33,7 @@ from typing import Any
 
 from finn.custom_op.fpgadataflow.dotprod import STREAMED_MEM_MODES, DotProd
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
-from finn.util import compressor_sched
+from finn.util import compressor_dotp, compressor_sched
 from finn.util.basic import (
     DSP_VERSIONS,
     get_dsp_block,
@@ -73,6 +73,14 @@ COMPRESSOR_LUT_SCALE = 0.55
 
 #: The compressor trees: the SV netlist builder, then the VHDL schedule reader
 #: and adder (VHDL-2019), instantiated by dotp_add_multi.
+#: sources of the fabric dot product (dotpImpl = "fabric"), after COMPRESSOR_FILES
+FABRIC_FILES = [
+    "arith/mul_comp_map.sv",
+    "arith/booth_comp_map.sv",
+    "arith/compress_dotp_core.sv",
+    "arith/compress_dotp.vhdl",
+]
+
 COMPRESSOR_FILES = [
     "arith/compressor_pkg.sv",
     "arith/compressor_counters.sv",
@@ -84,6 +92,18 @@ COMPRESSOR_FILES = [
 #: compressor_sched.FAMILIES key of the fabric beside a DSP slice version,
 #: as fabric_family() of dotp_pkg.sv
 _FAMILY = {1: "7series", 2: "ultrascale", 3: "versal"}
+
+#: LUTs per product bit pair (w * a) of a fabric multiplication, fitted to the
+#: out-of-context profiling of compress_dotp (2026-12-04)
+FABRIC_LUTS_PER_BIT2 = 0.9
+
+#: compress_dotp's FAMILY generic per compressor_sched family
+FAMILY_CODES = {"7series": 0, "versal": 1, "ultrascale": 2}
+
+#: compression stages between register layers of the fabric dot products: none
+#: at the targeted clocks on Versal and UltraScale+, one on 7-series, which
+#: misses 10 ns from 3x3 bits on without (profiling 2026-12-04)
+FABRIC_COMB_DEPTH = {"7series": 1, "versal": 0, "ultrascale": 0}
 
 _BANK_KEYS = ("NB", "K", "SKEW", "Q", "G", "PHASE", "ROW_OR", "ADDR_REG", "CAP")
 
@@ -223,6 +243,11 @@ class DotProd_rtl(DotProd, RTLBackend):
             # fabric additions of the lane-sliced core: compressor trees (the
             # default on all fabric families) or binary adder trees
             "addMultiImpl": ("s", False, "compressor", {"compressor", "tree"}),
+            # the dot products on the DSPs or on the fabric, as compressor
+            # trees that absorb the bit products (compress_dotp)
+            "dotpImpl": ("s", False, "dsp", {"dsp", "fabric"}),
+            # dot-product schedule cache index, set by WriteCompressorCache
+            "compressor_dotp_cache": ("s", False, ""),
             # schedule cache index of the compressor trees, set by
             # WriteCompressorCache; empty: the schedules are computed at elaboration
             "compressor_cache": ("s", False, ""),
@@ -276,6 +301,10 @@ class DotProd_rtl(DotProd, RTLBackend):
                 errs.append("pumpedCompute needs SIMD > 1 and no tiling")
         if th < 1 or lanes < 1:
             errs.append(f"TH ({th}) and Lanes ({lanes}) must be positive")
+        if self._fabric() and (th > 1 or self.get_nodeattr("pumpedCompute")):
+            errs.append(
+                "the fabric dot product (dotpImpl fabric) supports neither TH > 1 nor pumpedCompute"
+            )
         if th > 1:
             if lw.lanes or lw.phases > 1 or lw.kind == "deconv":
                 errs.append(f"tiling (TH={th}) applies to dense layers only")
@@ -443,6 +472,19 @@ class DotProd_rtl(DotProd, RTLBackend):
             if ri > 1:
                 bank = generics(Spec(reorder.fm_size, ri, reorder.seq()))
                 g.update({"R_" + k: bank[k] for k in _BANK_KEYS})
+        key = self.get_dotp_fabric_key(fpgapart)
+        if key is not None:
+            sched = compressor_dotp.schedule_for(key)
+            g.update(
+                FABRIC=1,
+                FABRIC_FAMILY=FAMILY_CODES[key.family],
+                FABRIC_DEPTH=sched.pipeline_stages,
+                FABRIC_COMB_DEPTH=key.comb_depth,
+                FABRIC_ACC_KIND=key.acc_kind,
+                FABRIC_BOOTH=int(key.booth),
+                FABRIC_PRELOAD=key.preload,
+                FABRIC_CACHE='"%s"' % self.get_nodeattr("compressor_dotp_cache"),
+            )
         if self.get_nodeattr("addMultiImpl") == "compressor":
             # The index by its absolute path, as FINN's $readmemh files: the
             # out-of-context synthesis runs of block design module references
@@ -479,6 +521,43 @@ class DotProd_rtl(DotProd, RTLBackend):
         """Whether the fabric additions are compressor trees."""
         return self.get_nodeattr("addMultiImpl") == "compressor"
 
+    def _fabric(self) -> bool:
+        """Whether the dot products are compressor trees on the fabric."""
+        return self.get_nodeattr("dotpImpl") == "fabric"
+
+    def get_dotp_fabric_key(self, fpgapart: str) -> compressor_dotp.DotpKey | None:
+        """The compressor_dotp cache key of the fabric dot products, None on
+        the DSPs. Mirrors the compress_dotp instantiation of dotp_axi.sv: per
+        channel (pixel lanes), the activations take the place of the weights.
+        The preload is the sign correction of the dot product of K products."""
+        if not self._fabric():
+            return None
+        ver = DSP_VERSIONS[resolve_dsp_block(self, fpgapart or None, record=False)]
+        family = _FAMILY[ver]
+        idt, wdt = self.get_input_datatype(0), self.get_input_datatype(1)
+        a, w, sa = idt.bitwidth(), wdt.bitwidth(), idt.signed()
+        if self.get_lowering().lanes:
+            ww, aw, sw_, sa_ = a, w, sa, True
+        else:
+            ww, aw, sw_, sa_ = w, a, True, sa
+        acc = self.get_output_datatype().bitwidth()
+        booth = compressor_dotp.booth_selected(ww, aw, sw_, sa_)
+        corr = compressor_dotp.correction(ww, aw, sw_, sa_, booth)
+        return compressor_dotp.DotpKey(
+            family,
+            int(self.get_nodeattr("SIMD")),
+            ww,
+            aw,
+            sw_,
+            sa_,
+            acc,
+            comb_depth=FABRIC_COMB_DEPTH[family],
+            acc_kind=0,
+            booth=booth,
+            enable=True,
+            preload=(corr * self.get_lowering().k) % (1 << acc),
+        )
+
     def get_add_multi_configs(
         self, model: ModelWrapper, fpgapart: str
     ) -> list[tuple[str, int, int, bool]]:
@@ -486,7 +565,7 @@ class DotProd_rtl(DotProd, RTLBackend):
         compressor trees of the layer, none with addMultiImpl = "tree" or on
         the DSP58 INT8 core, which adds in its DSP cascade. Mirrors the core
         selection of dotp_axi.sv."""
-        if self.get_nodeattr("addMultiImpl") != "compressor":
+        if self.get_nodeattr("addMultiImpl") != "compressor" or self._fabric():
             return []
         ver = DSP_VERSIONS[resolve_dsp_block(self, fpgapart or None, record=False)]
         idt, wdt = self.get_input_datatype(0), self.get_input_datatype(1)
@@ -551,7 +630,10 @@ class DotProd_rtl(DotProd, RTLBackend):
     def dsp_estimation(self, fpgapart: str = "") -> int:
         """The DSP slices of dotp_axi: per PE the INT8 chain of SIMD/3 slices
         (DSP58), or SIMD slices per NUM_LANES packed results of the
-        lane-sliced core (PE results, dense; LANES pixels, depthwise)."""
+        lane-sliced core (PE results, dense; LANES pixels, depthwise); none
+        for the fabric dot products."""
+        if self._fabric():
+            return 0
         _, is_int8, num, dsp_simd = self._dsp_cores(fpgapart)
         pe = int(self.get_nodeattr("PE"))
         chain = (dsp_simd + 2) // 3
@@ -595,7 +677,13 @@ class DotProd_rtl(DotProd, RTLBackend):
         th, lanes = self.get_tile_height(), self.get_pixel_lanes()
         _, is_int8, _, _ = self._dsp_cores(fpgapart)
         rows = pe * lanes
-        if is_int8:
+        if self._fabric():
+            # compressor trees absorbing the bit products: about w*a LUTs per
+            # multiplication (profiling 2026-12-04: 4.0 at 2x2, 8.3 at 3x3,
+            # 14 at 4x4, 54-60 at 8x8 bits, UltraScale+ and Versal), the
+            # accumulator and the output queue
+            luts = 100 + 2 * rows * acc + int(FABRIC_LUTS_PER_BIT2 * w * a * rows * simd)
+        elif is_int8:
             luts = 100 + rows * acc // 2 + rows * simd // 2
         else:
             # the operand slicing and the fabric additions per multiplication:
@@ -677,18 +765,22 @@ class DotProd_rtl(DotProd, RTLBackend):
             code_gen_dir = rtllib = ""
         top = self.get_nodeattr("gen_top_module")
         files = [rtllib + f for f in RTL_FILES]
-        if self.get_nodeattr("addMultiImpl") == "compressor":
-            files[1:1] = [rtllib + f for f in COMPRESSOR_FILES]
+        if self.get_nodeattr("addMultiImpl") == "compressor" or self._fabric():
+            fabric = FABRIC_FILES if self._fabric() else []
+            files[1:1] = [rtllib + f for f in COMPRESSOR_FILES + fabric]
         files += [f"{code_gen_dir}{top}_core.sv", f"{code_gen_dir}{top}.v"]
         return files + self.get_compressor_cache_files(abspath)
 
     def get_compressor_cache_files(self, abspath: bool = False) -> list[str]:
         """The project's compressor schedule cache, the index and its schedule
         files, read during the VHDL elaboration. Empty without a cache."""
+        files = []
         index = self.get_nodeattr("compressor_cache")
-        if self.get_nodeattr("addMultiImpl") != "compressor" or not index:
-            return []
-        files = [str(f) for f in compressor_sched.cache_files(index)]
+        if self.get_nodeattr("addMultiImpl") == "compressor" and index:
+            files += [str(f) for f in compressor_sched.cache_files(index)]
+        index = self.get_nodeattr("compressor_dotp_cache")
+        if self._fabric() and index:
+            files += [str(f) for f in compressor_dotp.dotp_cache_files(index)]
         return files if abspath else [os.path.basename(f) for f in files]
 
     def adapt_for_loop_body(self, input_types: Any) -> None:
@@ -706,10 +798,12 @@ class DotProd_rtl(DotProd, RTLBackend):
         """The kernel as a module reference, its ap_clk2x on ap_clk unless
         the compute is pumped."""
         cmd += ["add_files -norecurse %s" % f for f in self.get_rtl_file_list(abspath=True)]
-        if self.get_nodeattr("addMultiImpl") == "compressor":
+        if self.get_nodeattr("addMultiImpl") == "compressor" or self._fabric():
             rtllib = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib")
             vhdl = " ".join(
-                os.path.join(rtllib, f) for f in COMPRESSOR_FILES if f.endswith(".vhdl")
+                os.path.join(rtllib, f)
+                for f in COMPRESSOR_FILES + (FABRIC_FILES if self._fabric() else [])
+                if f.endswith(".vhdl")
             )
             cmd.append("set_property FILE_TYPE {VHDL 2019} [get_files {%s}]" % vhdl)
             cache = self.get_compressor_cache_files(abspath=True)

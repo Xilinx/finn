@@ -76,11 +76,10 @@ Elementwise, Thresholding and Requant operators keep their parameters on-chip.
 
 .. note::
 
-   Known limitation: a DotProd whose operands have fewer than 4 bits specializes to
-   ``DotProd_hls`` by default (see :ref:`specialization_rules`) and then fails loop rolling.
-   Set ``preferred_impl_style = "rtl"`` on such layers of the loop body, e.g. in the folding
-   configuration, so that they take ``DotProd_rtl``. A fabric dot product for narrow operands
-   is planned to lift this. The instances of the loop
+   Narrow layers take ``DotProd_rtl`` with fabric dot products by default (see
+   :ref:`specialization_rules`), so loop rolling applies to them. A DotProd that still
+   specializes to ``DotProd_hls`` (e.g. unsigned or 1-bit weights) is rejected by loop
+   rolling. The instances of the loop
 body have to follow each other directly, so that the output of one instance is the input of the
 next one.
 

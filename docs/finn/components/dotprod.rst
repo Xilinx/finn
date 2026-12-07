@@ -337,15 +337,31 @@ Backend selection
 ``SpecializeLayers`` chooses ``DotProd_rtl`` where ``dotp_axi`` can compute the
 layer on the DSP slices of the part: signed integer weights and integer
 activations within the DSP datapath, and streamed weights. Without a
-``preferred_impl_style``, both operands also need at least 4 bits: narrower
-layers take ``DotProd_hls`` with ``resType = "lut"``, as LUT multipliers are
-cheaper than DSP slices there. Otherwise, e.g. for XNOR popcounts, unsigned
-weights or ``internal_embedded``, it chooses ``DotProd_hls`` as well. With
-``preferred_impl_style = "rtl"``, ``DotProd_rtl`` takes operands from 2 bits; a
-request that cannot be fulfilled falls back to HLS with a warning. See
-:ref:`specialization_rules`. In the body of a multi-layer offload (:doc:`mlo`),
-layers below 4 bits need ``preferred_impl_style = "rtl"``, as loop rolling
-takes ``DotProd_rtl`` only (a known limitation).
+``preferred_impl_style``, layers with operands of w * a <= 16 bits take
+``DotProd_rtl`` with fabric dot products (``dotpImpl = "fabric"``, below);
+wider layers take the DSP slices if both operands have at least 4 bits, else
+``DotProd_hls`` with ``resType = "lut"``. Otherwise, e.g. for XNOR popcounts,
+unsigned weights or ``internal_embedded``, it chooses ``DotProd_hls`` as well.
+With ``preferred_impl_style = "rtl"``, ``DotProd_rtl`` takes operands from 2
+bits on the DSP slices unless ``dotpImpl`` says otherwise; a request that
+cannot be fulfilled falls back to HLS with a warning. See
+:ref:`specialization_rules`.
+
+**Fabric dot products.** With ``dotpImpl = "fabric"``, ``dotp_axi``
+instantiates ``compress_dotp`` (``finn-rtllib/arith``) instead of the DSP
+cores: one compressor tree per output sums the bit products of all SIMD
+multiplications, computing each bit product inside the full-adder LUT of its
+first stage (radix-4 Booth partial products instead for signed x signed
+operands with weights of 6 bits or more), and accumulates until ``last``. The
+sign correction is not added per beat: the accumulator restarts from it, the
+correction of the K products of a dot product. The schedules are computed by
+``finn.util.compressor_dotp`` and read by the VHDL elaboration from the
+project cache (``WriteCompressorCache``, an index of its own beside the
+``add_multi`` one); ``compressorSim`` selects behavioral multiplications or
+the trees in rtlsim. On UltraScale+ and Versal the trees need no internal
+pipeline registers at 100 MHz; on 7-series a register layer follows every
+compression stage. Neither tiling (TH > 1) nor ``pumpedCompute`` is supported
+on the fabric.
 
 The HLS backend has neither tiling nor pixel lanes, the RTL backend has no
 embedded weights.

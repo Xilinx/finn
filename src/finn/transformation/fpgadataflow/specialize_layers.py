@@ -64,6 +64,8 @@ def _determine_impl_style(node, fpgapart, model):
             if optype == "DotProd":
                 # below 4 bits, LUT multipliers in HLS beat the DSPs of dotp_axi
                 # (re-evaluate with a compressor-based fabric dot product)
+                if _dotprod_fabric(node, fpgapart):
+                    return "rtl"
                 if _dotprod_low_precision(node) or not _dotprod_rtl_possible(node, fpgapart):
                     return "hls"
                 return "rtl"
@@ -215,6 +217,18 @@ def _dotprod_low_precision(n):
     return min(node_inst.get_input_datatype(i).bitwidth() for i in (0, 1)) < 4
 
 
+def _dotprod_fabric(n, fpgapart):
+    """Whether a DotProd layer takes fabric dot products (DotProd_rtl with
+    dotpImpl fabric, compressor trees absorbing the bit products): operands of
+    w * a <= 16 bits, which dotp_axi supports. They need 0.37-0.66 x the LUTs
+    of HLS LUT multipliers at every width, and beat the DSP cores (12-28 LUTs
+    per MAC besides the DSPs) up to 4 x 4 bits (profiling 2026-12-04)."""
+    node_inst = getCustomOp(n)
+    w = node_inst.get_input_datatype(1).bitwidth()
+    a = node_inst.get_input_datatype(0).bitwidth()
+    return w * a <= 16 and _dotprod_rtl_possible(n, fpgapart)
+
+
 def _dotprod_rtl_possible(n, fpgapart):
     """Whether dotp_axi supports the operands and the mem_mode of a DotProd
     layer (signed weights, no embedded weights, nonzero padding only in HLS)."""
@@ -342,6 +356,12 @@ class SpecializeLayers(Transformation):
                 continue
             node_ind += 1
             impl_style = _determine_impl_style(node, self.fpgapart, model)
+            # the automatic choice also picks the fabric dot products
+            fabric = (
+                node.op_type == "DotProd"
+                and getCustomOp(node).get_nodeattr("preferred_impl_style") == ""
+                and _dotprod_fabric(node, self.fpgapart)
+            )
             optype = node.op_type + "_" + impl_style
 
             new_node = helper.make_node(
@@ -361,6 +381,8 @@ class SpecializeLayers(Transformation):
                 new_inst.set_nodeattr("dsp_block", get_dsp_block(self.fpgapart))
             if optype == "DotProd_hls" and _dotprod_low_precision(new_node):
                 new_inst.set_nodeattr("resType", "lut")
+            if optype == "DotProd_rtl" and fabric:
+                new_inst.set_nodeattr("dotpImpl", "fabric")
             graph.node.insert(node_ind, new_node)
             # remove old nodes
             graph.node.remove(node)
