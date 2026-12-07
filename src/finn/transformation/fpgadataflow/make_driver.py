@@ -77,6 +77,20 @@ def _extract_license_header(source_module: ModuleType) -> str:
     return "\n".join(header).rstrip()
 
 
+# Import blocks of the trimmed qonnx.util.basic and finn.util.data_packing copies
+# in the generated PYNQ driver: the names their copied functions use at run time
+MINIMAL_BASIC_IMPORTS = (
+    "import numpy as np\n"
+    "from typing import cast\n\n"
+    "from qonnx.core.datatype import BaseDataType, DataType, FixedPointType"
+)
+MINIMAL_DATA_PACKING_IMPORTS = (
+    "import numpy as np\n\n"
+    "from qonnx.core.datatype import DataType, FixedPointType\n"
+    "from qonnx.util.basic import roundup_to_integer_multiple"
+)
+
+
 def _generate_minimal_module(
     target_file: str,
     source_module: ModuleType,
@@ -102,11 +116,13 @@ def _generate_minimal_module(
         "# {0} in the original source tree for the complete implementation."
     ).format(orig_module)
     bodies = "\n\n\n".join(inspect.getsource(fn) for fn in functions)
+    # annotations stay unevaluated: the trimmed import block does not import
+    # the typing-only names (NDArray, BaseDataType, ...) the functions use
     content = (
         license_header
         + "\n\n"
         + note
-        + "\n\n"
+        + "\n\nfrom __future__ import annotations\n\n"
         + import_block.strip()
         + "\n\n\n"
         + bodies.rstrip()
@@ -468,9 +484,7 @@ class MakePYNQDriver(Transformation):
                 qonnx.util.basic.roundup_to_integer_multiple,
                 qonnx.util.basic.gen_finn_dt_tensor,
             ],
-            "import numpy as np\n"
-            "from typing import cast\n\n"
-            "from qonnx.core.datatype import BaseDataType, DataType, FixedPointType",
+            MINIMAL_BASIC_IMPORTS,
         )
         dp = finn.util.data_packing
         _generate_minimal_module(
@@ -493,9 +507,7 @@ class MakePYNQDriver(Transformation):
                 dp.data_prepared_to_finnpy_int,
                 dp.packed_bytearray_to_finnpy_float,
             ],
-            "import numpy as np\n\n"
-            "from qonnx.core.datatype import DataType\n"
-            "from qonnx.util.basic import roundup_to_integer_multiple",
+            MINIMAL_DATA_PACKING_IMPORTS,
         )
 
         driver_shapes: Dict = get_driver_shapes(model)
