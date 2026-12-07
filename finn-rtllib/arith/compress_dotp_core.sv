@@ -19,6 +19,9 @@
  *	schedule, the sign correction of the dot product. `zero` beats contribute
  *	nothing; the result of a dot product is valid PIPE cycles after `last`.
  *
+ *	BIPOLAR: the products are the XNORs of 1-bit BIPOLAR operands (bit 1 for +1),
+ *	the result their popcount.
+ *
  *	FORCE_BEHAVIORAL replaces the trees by multiplications of the same
  *	latency for simulation.
  ***************************************************************************/
@@ -32,6 +35,7 @@ module compress_dotp_core import compressor_pkg::*; #(
 	bit  SA,	// signed activations
 	int unsigned  ACCU_WIDTH,
 	bit  BOOTH,
+	bit  BIPOLAR = 0,	// XNOR popcount of 1-bit BIPOLAR operands
 	int unsigned  TARGET,	// 1 = Versal, 0 = 7-series and UltraScale
 
 	// Schedule and its metadata (compress_dotp.vhdl)
@@ -123,7 +127,8 @@ module compress_dotp_core import compressor_pkg::*; #(
 		);
 			dotp = '0;
 			for(int unsigned  i = 0; i < SIMD; i++)
-				dotp += $signed({SW && ww[i][WW-1], ww[i]}) * $signed({SA && aa[i][AW-1], aa[i]});
+				if(BIPOLAR)  dotp += (ww[i][0] == aa[i][0]);	// self-determined: XNOR of the bits
+				else      dotp += $signed({SW && ww[i][WW-1], ww[i]}) * $signed({SA && aa[i][AW-1], aa[i]});
 		endfunction : dotp
 
 		for(genvar  pe = 0; pe < PE; pe++) begin : genPE

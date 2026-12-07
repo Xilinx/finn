@@ -14,6 +14,7 @@ import json
 import numpy as np
 import os
 import re
+from qonnx.core.datatype import DataType
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.general import GiveUniqueNodeNames
 from qonnx.util.basic import gen_finn_dt_tensor
@@ -26,6 +27,7 @@ from finn.custom_op.fpgadataflow.rtl.dotprod_rtl import (
     FABRIC_FILES,
     FAMILY_CODES,
 )
+from finn.transformation.bipolar_to_xnor import ConvertBipolarToXnorPopcount
 from finn.transformation.fpgadataflow.create_stitched_ip import CreateStitchedIP
 from finn.transformation.fpgadataflow.hlssynth_ip import HLSSynthIP
 from finn.transformation.fpgadataflow.infer_dotprod import InferDotProd
@@ -53,6 +55,9 @@ LAYERS = {
         lambda: conv([1, 4, 6, 6], 4, 3, "INT3", "INT2", group=4, pads=[1] * 4),
         (3, 2, 2),
     ),
+    # XNOR popcounts of BIPOLAR operands
+    "fc_xnor": (lambda: fc([2, 16], 8, "BIPOLAR", "BIPOLAR"), (8, 4, 1)),
+    "conv_xnor": (lambda: conv([1, 8, 5, 5], 4, 3, "BIPOLAR", "BIPOLAR"), (8, 2, 1)),
 }
 
 CASES = [
@@ -64,6 +69,9 @@ CASES = [
     ("fc_ss_booth", PART),
     ("conv_su", PART),
     ("depthwise_lanes", PART_DSP58),
+    ("fc_xnor", PART),
+    ("fc_xnor", PART_7SERIES),
+    ("conv_xnor", PART_DSP58),
 ]
 
 
@@ -73,6 +81,9 @@ def _fabric_layer(name: str, part: str, impl: str = "rtl"):
     idt = model.get_tensor_datatype("inp")
     x = gen_finn_dt_tensor(idt, model.get_tensor_shape("inp"))
     y = oxe.execute_onnx(model, {"inp": x})["out"]
+    if idt == DataType["BIPOLAR"]:
+        model = model.transform(ConvertBipolarToXnorPopcount())
+        x = (x + 1) / 2  # the graph input switched to BINARY
     model = model.transform(InferDotProd())
     inst = getCustomOp(model.get_nodes_by_op_type("DotProd")[0])
     for k, v in dict(
@@ -131,13 +142,18 @@ def test_dotprod_fabric_config_errors() -> None:
     assert any("dotpImpl fabric" in e for e in inst.get_config_errors())
 
 
-# (family, PE, SIMD, WW, AW, SW, SA, BOOTH): every family with the four sign
-# combinations at 1-3 bits, Booth for signed x signed wide weights
-TB_CASES = [
-    (fam, 2, 4, ww, aw, sw, sa, 0)
-    for fam in ("7series", "ultrascale", "versal")
-    for ww, aw, sw, sa in ((3, 3, 1, 0), (3, 3, 1, 1), (2, 2, 0, 0), (2, 3, 0, 1), (1, 1, 1, 1))
-] + [(fam, 1, 3, 6, 6, 1, 1, 1) for fam in ("ultrascale", "versal")]
+# (family, PE, SIMD, WW, AW, SW, SA, products): every family with the four sign
+# combinations at 1-3 bits and the XNOR popcount of BIPOLAR operands, Booth
+# for signed x signed wide weights (products 0 radix 2, 1 Booth, 2 XNOR)
+TB_CASES = (
+    [
+        (fam, 2, 4, ww, aw, sw, sa, 0)
+        for fam in ("7series", "ultrascale", "versal")
+        for ww, aw, sw, sa in ((3, 3, 1, 0), (3, 3, 1, 1), (2, 2, 0, 0), (2, 3, 0, 1), (1, 1, 1, 1))
+    ]
+    + [(fam, 1, 3, 6, 6, 1, 1, 1) for fam in ("ultrascale", "versal")]
+    + [(fam, 2, 13, 1, 1, 0, 0, 2) for fam in ("7series", "ultrascale", "versal")]
+)
 
 
 @pytest.mark.fpgadataflow
@@ -146,10 +162,11 @@ TB_CASES = [
 def test_compress_dotp_tb(case: tuple) -> None:
     """compress_dotp_tb: the compressor trees against the behavioral model,
     every operand pair of one lane, random bubbles and stalls."""
-    fam, pe, simd, ww, aw, sw, sa, booth = case
+    fam, pe, simd, ww, aw, sw, sa, products = case
+    booth, xnor = int(products == 1), products == 2
     sf = 3
     accu = ww + aw + (simd * sf).bit_length() + 1
-    corr = compressor_dotp.correction(ww, aw, bool(sw), bool(sa), bool(booth))
+    corr = compressor_dotp.correction(ww, aw, bool(sw), bool(sa), bool(booth), xnor)
     key = compressor_dotp.DotpKey(
         fam,
         simd,
@@ -163,6 +180,7 @@ def test_compress_dotp_tb(case: tuple) -> None:
         bool(booth),
         True,
         (sf * simd * corr) % (1 << accu),
+        xnor,
     )
     sim_dir = make_build_dir("compress_dotp_tb_")
     index = os.path.join(sim_dir, "dotp.idx")
@@ -186,6 +204,7 @@ def test_compress_dotp_tb(case: tuple) -> None:
         COMB_DEPTH=key.comb_depth,
         ACC_KIND=0,
         BOOTH=booth,
+        BIPOLAR=int(xnor),
         PRELOAD=key.preload,
         SF=sf,
         DOTS=max(64, -(-(1 << (ww + aw)) // sf)),

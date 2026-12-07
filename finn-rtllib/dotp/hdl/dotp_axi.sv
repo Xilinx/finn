@@ -77,6 +77,7 @@ module dotp_axi import dotp_pkg::*; #(
 	int unsigned  FABRIC_COMB_DEPTH = 0,
 	int unsigned  FABRIC_ACC_KIND = 0,
 	bit  FABRIC_BOOTH = 0,
+	bit  FABRIC_BIPOLAR = 0,	// XNOR popcount of 1-bit BIPOLAR operands (bit 1 for +1)
 	int unsigned  FABRIC_PRELOAD = 0,
 	string  FABRIC_CACHE = "",
 	bit  FORCE_BEHAVIORAL = 0,
@@ -157,6 +158,10 @@ module dotp_axi import dotp_pkg::*; #(
 		end
 		if(TH == 0) begin
 			$error("%m: TH must be non-zero.");
+			$finish;
+		end
+		if(FABRIC_BIPOLAR && (!FABRIC || (WEIGHT_WIDTH != 1) || (ACTIVATION_WIDTH != 1) || SIGNED_ACTIVATIONS)) begin
+			$error("%m: An XNOR popcount (FABRIC_BIPOLAR) takes 1-bit BIPOLAR operands on the fabric.");
 			$finish;
 		end
 		if(FABRIC && ((TH > 1) || PUMPED_COMPUTE)) begin
@@ -405,9 +410,9 @@ module dotp_axi import dotp_pkg::*; #(
 			if(ACTIVATION_BROADCASTING) begin : genDense
 				compress_dotp #(
 					.FAMILY(FABRIC_FAMILY), .PE(PE), .SIMD(DSP_SIMD),
-					.WW(WEIGHT_WIDTH), .AW(ACTIVATION_WIDTH), .SW(1), .SA(SIGNED_ACTIVATIONS),
+					.WW(WEIGHT_WIDTH), .AW(ACTIVATION_WIDTH), .SW(!FABRIC_BIPOLAR), .SA(SIGNED_ACTIVATIONS),
 					.ACCU_WIDTH(ACCU_WIDTH), .COMB_DEPTH(FABRIC_COMB_DEPTH), .ACC_KIND(FABRIC_ACC_KIND),
-					.BOOTH(FABRIC_BOOTH), .ENABLE(1), .PRELOAD(FABRIC_PRELOAD), .CACHE(FABRIC_CACHE),
+					.BOOTH(FABRIC_BOOTH), .BIPOLAR(FABRIC_BIPOLAR), .ENABLE(1), .PRELOAD(FABRIC_PRELOAD), .CACHE(FABRIC_CACHE),
 					.FORCE_BEHAVIORAL(FORCE_BEHAVIORAL || COMPRESSOR_BEHAVIORAL)
 				) core (
 					.clk(core_clk), .rst, .en(dsp_en),
@@ -428,9 +433,9 @@ module dotp_axi import dotp_pkg::*; #(
 					end : genLanes
 					compress_dotp #(
 						.FAMILY(FABRIC_FAMILY), .PE(LANES), .SIMD(DSP_SIMD),
-						.WW(ACTIVATION_WIDTH), .AW(WEIGHT_WIDTH), .SW(SIGNED_ACTIVATIONS), .SA(1),
+						.WW(ACTIVATION_WIDTH), .AW(WEIGHT_WIDTH), .SW(SIGNED_ACTIVATIONS), .SA(!FABRIC_BIPOLAR),
 						.ACCU_WIDTH(ACCU_WIDTH), .COMB_DEPTH(FABRIC_COMB_DEPTH), .ACC_KIND(FABRIC_ACC_KIND),
-						.BOOTH(FABRIC_BOOTH), .ENABLE(1), .PRELOAD(FABRIC_PRELOAD), .CACHE(FABRIC_CACHE),
+						.BOOTH(FABRIC_BOOTH), .BIPOLAR(FABRIC_BIPOLAR), .ENABLE(1), .PRELOAD(FABRIC_PRELOAD), .CACHE(FABRIC_CACHE),
 						.FORCE_BEHAVIORAL(FORCE_BEHAVIORAL || COMPRESSOR_BEHAVIORAL)
 					) core (
 						.clk(core_clk), .rst, .en(dsp_en),

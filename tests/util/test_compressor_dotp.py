@@ -378,3 +378,43 @@ def test_dotp_booth_heap(family, simd, ww, aw, preload):
         res = net.cycle([0] * s.input_width, [], rst=0, en_neg=1)  # a bubble
         mask = (1 << np_) - 1
         assert res & mask == total & mask
+
+
+@pytest.mark.util
+@pytest.mark.parametrize("family", list(FAMILIES))
+@pytest.mark.parametrize("simd", [1, 2, 3, 7, 16, 64])
+@pytest.mark.parametrize("comb_depth", [0, 1])
+def test_dotp_schedule_xnor(family, simd, comb_depth):
+    """XNOR popcounts of BIPOLAR operands (bit 1 for +1): every operand pattern
+    for small SIMD, random patterns beyond, over 3 beats."""
+    beats = 3
+    np_ = (simd * beats).bit_length() + 1
+    s = cd.schedule_dotp(family, simd, 1, 1, False, False, np_, comb_depth=comb_depth, xnor=True)
+    assert s.comp_width == s.input_width == simd
+    rng = random.Random(simd)
+    if simd <= 3:
+        pats = list(itertools.product(range(1 << simd), repeat=2))
+    else:
+        pats = [(rng.getrandbits(simd), rng.getrandbits(simd)) for _ in range(24)]
+    dots = []
+    for k, (wb, ab) in enumerate(pats):
+        dot = []
+        for b in range(beats):
+            wv = tuple(((wb >> i) ^ (b & k)) & 1 for i in range(simd))
+            av = tuple(((ab >> i) ^ (b >> 1)) & 1 for i in range(simd))
+            dot.append((wv, av))
+        dots.append(dot)
+    got = _run(s, simd, 1, 1, 0, 0, dots, beats)
+    exp = [sum(int(wv[i] == av[i]) for wv, av in d for i in range(simd)) for d in dots]
+    assert got == exp
+
+
+@pytest.mark.util
+def test_dotp_key_xnor_cache(tmp_path):
+    """The product kind of an XNOR key round-trips through the cache index."""
+    k = cd.DotpKey("versal", 8, 1, 1, False, False, 5, xnor=True)
+    assert k.fields()[8] == 2
+    cd.write_dotp_cache(tmp_path / "x.idx", [(k, cd.schedule_for(k))])
+    assert list(cd.read_dotp_cache(tmp_path / "x.idx")) == [k]
+    with pytest.raises(ValueError):
+        cd.DotpKey("versal", 8, 2, 1, False, False, 5, xnor=True)

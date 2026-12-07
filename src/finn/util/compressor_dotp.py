@@ -12,7 +12,8 @@ as wide as a slice):
 - **Heap.** Radix 2: the bit products of each multiplication in the
   ``mul_comp_map`` arrangement, two's-complement operands by inverted gates
   and a constant absolute term. Radix-4 Booth: the partial-product rows of
-  ``booth_comp_map``.
+  ``booth_comp_map``. XNOR popcount (BIPOLAR x BIPOLAR): one bit per
+  product, the XNOR of its operand bits, without a sign correction.
 - **Gate absorption** (radix 2). A first layer computes the bit products
   inside full-adder LUTs: a PredAdder takes two gates in each of up to four
   adjacent columns, a RippleSumPredAdder pairs gates within one column, a
@@ -66,6 +67,8 @@ __all__ = [
 _TAG_VERSAL_GATE_ABS = 4
 _TAG_RIPPLE_SUM_PRED_ADDER = 5
 _TAG_GATE_LUT2 = 18
+#: LUT code of the XNOR gate of two BIPOLAR bits, indexed {a, b}
+_XNOR = 0x9
 _TAG_REG = 22
 _TAG_BINARY_ADDER = 26
 _TAG_MUXCY_PRED_ADDER = 33
@@ -166,8 +169,11 @@ def booth_selected(ww: int, aw: int, sw: bool, sa: bool) -> bool:
     return sw and sa and ww >= 6 and aw >= 2
 
 
-def correction(ww: int, aw: int, sw: bool, sa: bool, booth: bool) -> int:
-    """Sign correction of one product, a two's-complement constant."""
+def correction(ww: int, aw: int, sw: bool, sa: bool, booth: bool, xnor: bool = False) -> int:
+    """Sign correction of one product, a two's-complement constant (none for
+    the XNOR of two BIPOLAR bits)."""
+    if xnor:
+        return 0
     if booth:
         return booth_abs_term(ww, aw, sw, sa)
     na, nb, s_a, s_b = (aw, ww, sa, sw) if aw > ww else (ww, aw, sw, sa)
@@ -191,6 +197,18 @@ class DotpKey:
     booth: bool = False
     enable: bool = True
     preload: int = 0  # modulo 2**accu_width
+    xnor: bool = False  # BIPOLAR x BIPOLAR: the popcount of the XNORs
+
+    def __post_init__(self) -> None:
+        if self.xnor and (self.ww, self.aw, self.booth) != (1, 1, False):
+            raise ValueError(
+                f"DotpKey: an XNOR popcount takes 1-bit operands without Booth: {self}"
+            )
+
+    @property
+    def products(self) -> int:
+        """The product kind of the index field: 0 radix 2, 1 Booth, 2 XNOR."""
+        return 2 if self.xnor else int(self.booth)
 
     def fields(self) -> tuple[int, ...]:
         """The integer fields of an index line after the family, compared by the VHDL reader."""
@@ -203,7 +221,7 @@ class DotpKey:
             self.accu_width,
             self.comb_depth,
             self.acc_kind,
-            int(self.booth),
+            self.products,
             int(self.enable),
             self.preload,
         )
@@ -532,6 +550,7 @@ def schedule_dotp(
     acc_kind: int = 0,
     preload: int | None = 0,
     compat_sv: bool = False,
+    xnor: bool = False,
 ) -> DotpSchedule:
     """Computes the compressor schedule of a dot product of `simd` products.
 
@@ -551,6 +570,10 @@ def schedule_dotp(
             correction into the heap instead (as the SV producer, also without
             accumulation).
         compat_sv: reproduce FinnLib's SV producer (validation only).
+        xnor: an XNOR popcount of BIPOLAR operands (1-bit, unsigned
+            encoding 1 for +1): each product is the XNOR gate (LUT code 0x9)
+            of its operand bits, absorbed into the first layer as the AND
+            gates of radix-2 products; the result is the count of matches.
     """
     if family not in FAMILIES:
         raise ValueError(f"schedule_dotp: unknown family '{family}'")
@@ -558,10 +581,16 @@ def schedule_dotp(
         raise ValueError(f"schedule_dotp: acc_kind {acc_kind} not supported")
     if preload is not None and not accumulate:
         raise ValueError("schedule_dotp: a preload needs the accumulator")
+    if xnor:
+        if (ww, aw) != (1, 1) or booth:
+            raise ValueError("schedule_dotp: an XNOR popcount takes 1-bit operands without Booth")
+        booth = False
     if booth is None:
         booth = booth_selected(ww, aw, sw, sa)
     np_ = accu_width
-    if booth:
+    if xnor:
+        ncols, h_in, gates = 1, [simd], [[_XNOR]]
+    elif booth:
         ncols = booth_columns(ww, aw, sw, sa)
         h_in = [simd * booth_height(c, ww, aw, sw, sa) for c in range(ncols)]
         gates = None
@@ -573,7 +602,7 @@ def schedule_dotp(
         for c in range(ncols):
             gates.append([mcm_gate(idx + r, na, nb, s_a, s_b) for r in range(h_in[c] // simd)])
             idx += h_in[c] // simd
-    cbit = (simd * correction(ww, aw, sw, sa, booth)) % (1 << np_) if preload is None else 0
+    cbit = (simd * correction(ww, aw, sw, sa, booth, xnor)) % (1 << np_) if preload is None else 0
     p = _DotpProducer(
         family,
         h_in,
@@ -618,6 +647,7 @@ def schedule_for(key: DotpKey) -> DotpSchedule:
         enable=key.enable,
         acc_kind=key.acc_kind,
         preload=key.preload,
+        xnor=key.xnor,
     )
 
 
@@ -626,7 +656,7 @@ def schedule_for(key: DotpKey) -> DotpSchedule:
 #
 #     line 1          "CSDOTP 1"
 #     line 2          K, the number of schedules
-#     lines 3..K+2    family simd ww aw sw sa accu comb acc_kind booth enable preload
+#     lines 3..K+2    family simd ww aw sw sa accu comb acc_kind products enable preload
 #                     words pool pipe rst_sig en_neg_sig input_width comp_width
 #                     lines len name
 #
@@ -697,9 +727,10 @@ def read_dotp_cache(path: str | Path) -> dict[DotpKey, DotpSchedule]:
             v[5],
             v[6],
             v[7],
-            bool(v[8]),
+            v[8] == 1,
             bool(v[9]),
             v[10],
+            v[8] == 2,
         )
         nwords, pool, pipe, rst, en_neg, in_w, comp_w, nlines, size = v[11:20]
         name = f[-1]

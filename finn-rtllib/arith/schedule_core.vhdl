@@ -235,8 +235,8 @@ package schedule_core is
 
 	-- Dot-product schedules of compress_dotp, read from their cache only
 	-- (finn.util.compressor_dotp, index "CSDOTP 1"). The key are the integer
-	-- fields after the family: simd ww aw sw sa accu comb acc_kind booth
-	-- enable preload.
+	-- fields after the family: simd ww aw sw sa accu comb acc_kind products
+	-- (0 radix 2, 1 Booth, 2 XNOR) enable preload.
 	type dotp_meta_t is record
 		found       : boolean;
 		len         : natural;

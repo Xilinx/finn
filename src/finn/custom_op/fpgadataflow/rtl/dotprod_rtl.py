@@ -114,10 +114,13 @@ def _colbuf_eligible(win: Window) -> bool:
     return (win.lanes, win.cf, win.dh, win.dw) == (1, 1, 1, 1)
 
 
-def dotprod_rtl_unsupported(inst: DotProd, fpgapart: str) -> str | None:
+def dotprod_rtl_unsupported(inst: DotProd, fpgapart: str, fabric: bool = False) -> str | None:
     """Why dotp_axi cannot compute the layer on the DSPs of fpgapart, None if
     it can: it multiplies signed weights of at least two bits with integer
-    activations of at least two bits, within the DSP datapath."""
+    activations of at least two bits, within the DSP datapath. The fabric dot
+    products (fabric) also take the XNOR popcount of BIPOLAR operands."""
+    if fabric and inst.is_xnor():
+        return None
     idt, wdt, odt = (
         inst.get_input_datatype(0),
         inst.get_input_datatype(1),
@@ -416,7 +419,8 @@ class DotProd_rtl(DotProd, RTLBackend):
             WEIGHT_WIDTH=wdt.bitwidth(),
             ACCU_WIDTH=odt.bitwidth(),
             NARROW_WEIGHTS=int(narrow),
-            SIGNED_ACTIVATIONS=int(idt.signed()),
+            # BIPOLAR activations of an XNOR popcount arrive as bits
+            SIGNED_ACTIVATIONS=int(idt.signed() and not self.is_xnor()),
             PUMPED_COMPUTE=int(self.get_nodeattr("pumpedCompute")),
             C=c,
             E=e,
@@ -482,6 +486,7 @@ class DotProd_rtl(DotProd, RTLBackend):
                 FABRIC_COMB_DEPTH=key.comb_depth,
                 FABRIC_ACC_KIND=key.acc_kind,
                 FABRIC_BOOTH=int(key.booth),
+                FABRIC_BIPOLAR=int(key.xnor),
                 FABRIC_PRELOAD=key.preload,
                 FABRIC_CACHE='"%s"' % self.get_nodeattr("compressor_dotp_cache"),
             )
@@ -529,11 +534,24 @@ class DotProd_rtl(DotProd, RTLBackend):
         """The compressor_dotp cache key of the fabric dot products, None on
         the DSPs. Mirrors the compress_dotp instantiation of dotp_axi.sv: per
         channel (pixel lanes), the activations take the place of the weights.
-        The preload is the sign correction of the dot product of K products."""
+        The preload is the sign correction of the dot product of K products;
+        an XNOR popcount (BIPOLAR x BIPOLAR) takes none."""
         if not self._fabric():
             return None
         ver = DSP_VERSIONS[resolve_dsp_block(self, fpgapart or None, record=False)]
         family = _FAMILY[ver]
+        if self.is_xnor():
+            return compressor_dotp.DotpKey(
+                family,
+                int(self.get_nodeattr("SIMD")),
+                1,
+                1,
+                False,
+                False,
+                self.get_output_datatype().bitwidth(),
+                comb_depth=FABRIC_COMB_DEPTH[family],
+                xnor=True,
+            )
         idt, wdt = self.get_input_datatype(0), self.get_input_datatype(1)
         a, w, sa = idt.bitwidth(), wdt.bitwidth(), idt.signed()
         if self.get_lowering().lanes:
@@ -717,7 +735,7 @@ class DotProd_rtl(DotProd, RTLBackend):
 
     def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
         errs = self.get_config_errors()
-        reason = dotprod_rtl_unsupported(self, fpgapart)
+        reason = dotprod_rtl_unsupported(self, fpgapart, self._fabric())
         if reason is not None:
             errs.append(reason)
         if errs:

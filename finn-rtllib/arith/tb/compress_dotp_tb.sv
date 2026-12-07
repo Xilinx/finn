@@ -24,6 +24,7 @@ module compress_dotp_tb #(
 	int unsigned  COMB_DEPTH = 0,
 	int unsigned  ACC_KIND = 0,
 	bit  BOOTH = 0,
+	bit  BIPOLAR = 0,	// XNOR popcount of 1-bit BIPOLAR operands
 	int unsigned  PRELOAD = 0,
 	int unsigned  SF = 3,	// beats per dot product
 	int unsigned  DOTS = 64,
@@ -47,7 +48,7 @@ module compress_dotp_tb #(
 	for(genvar  m = 0; m < 2; m++) begin : genDut
 		compress_dotp #(
 			.FAMILY(FAMILY), .PE(PE), .SIMD(SIMD), .WW(WW), .AW(AW), .SW(SW), .SA(SA),
-			.ACCU_WIDTH(ACCU_WIDTH), .COMB_DEPTH(COMB_DEPTH), .ACC_KIND(ACC_KIND), .BOOTH(BOOTH),
+			.ACCU_WIDTH(ACCU_WIDTH), .COMB_DEPTH(COMB_DEPTH), .ACC_KIND(ACC_KIND), .BOOTH(BOOTH), .BIPOLAR(BIPOLAR),
 			.ENABLE(1), .PRELOAD(PRELOAD), .CACHE(CACHE), .FORCE_BEHAVIORAL(m)
 		) dut (
 			.clk, .rst, .en, .last, .zero, .w, .a,

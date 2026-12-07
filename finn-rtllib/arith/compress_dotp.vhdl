@@ -11,7 +11,8 @@
 --	dot-product cache CACHE (finn.util.compressor_dotp, "CSDOTP 1") at
 --	elaboration; a key missing from it fails the elaboration. PRELOAD is the
 --	accumulator's restart value, the dot product's sign correction modulo
---	2**ACCU_WIDTH, and part of the key.
+--	2**ACCU_WIDTH, and part of the key. BIPOLAR makes the products the XNORs
+--	of 1-bit BIPOLAR operands (bit 1 for +1), the result their popcount.
 -------------------------------------------------------------------------------
 library ieee;
 use ieee.std_logic_1164.all;
@@ -30,6 +31,7 @@ entity compress_dotp is
 		COMB_DEPTH  : natural := 0;     -- compression stages between register layers
 		ACC_KIND    : natural := 0;     -- 0 fused, 1 split accumulator
 		BOOTH       : boolean := false; -- radix-4 Booth instead of absorbed bit products
+		BIPOLAR     : boolean := false; -- XNOR popcount of BIPOLAR operands (WW = AW = 1)
 		ENABLE      : boolean := true;  -- registers gated by en
 		PRELOAD     : natural := 0;
 		CACHE       : string;
@@ -58,8 +60,17 @@ architecture rtl of compress_dotp is
 		return 0;
 	end function;
 
+	-- the product kind: 0 radix 2, 1 Booth, 2 XNOR
+	function products return natural is
+	begin
+		if BIPOLAR then
+			return 2;
+		end if;
+		return b2i(BOOTH);
+	end function;
+
 	constant KEY : integer_vector := (
-		SIMD, WW, AW, b2i(SW), b2i(SA), ACCU_WIDTH, COMB_DEPTH, ACC_KIND, b2i(BOOTH), b2i(ENABLE), PRELOAD
+		SIMD, WW, AW, b2i(SW), b2i(SA), ACCU_WIDTH, COMB_DEPTH, ACC_KIND, products, b2i(ENABLE), PRELOAD
 	);
 	constant SCHED : dotp_schedule_t := schedule_dotp(CACHE, FAMILY, KEY);
 
@@ -92,6 +103,7 @@ architecture rtl of compress_dotp is
 			SA               : std_logic;
 			ACCU_WIDTH       : natural;
 			BOOTH            : std_logic;
+			BIPOLAR          : std_logic;
 			TARGET           : natural;
 			SCHEDULE_LEN     : natural;
 			SCHEDULE_CAP     : natural;
@@ -149,6 +161,7 @@ begin
 			SA               => sl(SA),
 			ACCU_WIDTH       => ACCU_WIDTH,
 			BOOTH            => sl(BOOTH),
+			BIPOLAR          => sl(BIPOLAR),
 			TARGET           => family_target(FAMILY),
 			SCHEDULE_LEN     => LEN,
 			SCHEDULE_CAP     => CAP,

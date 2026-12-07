@@ -128,7 +128,10 @@ def _determine_impl_style(node, fpgapart, model):
             )
     elif impl_style == "rtl":
         if optype == "DotProd":
-            if _dotprod_rtl_possible(node, fpgapart):
+            # on the DSP cores, else on the fabric (the XNOR popcount)
+            if _dotprod_rtl_possible(node, fpgapart) or _dotprod_rtl_possible(
+                node, fpgapart, fabric=True
+            ):
                 return "rtl"
             warnings.warn(
                 "%s: DotProd_rtl cannot implement this layer, falling back to DotProd_hls"
@@ -226,16 +229,17 @@ def _dotprod_fabric(n, fpgapart):
     node_inst = getCustomOp(n)
     w = node_inst.get_input_datatype(1).bitwidth()
     a = node_inst.get_input_datatype(0).bitwidth()
-    return w * a <= 16 and _dotprod_rtl_possible(n, fpgapart)
+    return w * a <= 16 and _dotprod_rtl_possible(n, fpgapart, fabric=True)
 
 
-def _dotprod_rtl_possible(n, fpgapart):
+def _dotprod_rtl_possible(n, fpgapart, fabric=False):
     """Whether dotp_axi supports the operands and the mem_mode of a DotProd
-    layer (signed weights, no embedded weights, nonzero padding only in HLS)."""
+    layer (signed weights, no embedded weights, nonzero padding only in HLS;
+    on the fabric also the XNOR popcount of BIPOLAR operands)."""
     node_inst = getCustomOp(n)
     if node_inst.get_nodeattr("mem_mode") == "internal_embedded":
         return False
-    return dotprod_rtl_unsupported(node_inst, fpgapart) is None
+    return dotprod_rtl_unsupported(node_inst, fpgapart, fabric) is None
 
 
 def _elementwise_rtl_possible(n, fpgapart):
@@ -356,12 +360,14 @@ class SpecializeLayers(Transformation):
                 continue
             node_ind += 1
             impl_style = _determine_impl_style(node, self.fpgapart, model)
-            # the automatic choice also picks the fabric dot products
-            fabric = (
-                node.op_type == "DotProd"
-                and getCustomOp(node).get_nodeattr("preferred_impl_style") == ""
-                and _dotprod_fabric(node, self.fpgapart)
-            )
+            # the automatic choice also picks the fabric dot products, an
+            # explicit RTL choice where only the fabric can compute the layer
+            fabric = False
+            if node.op_type == "DotProd" and impl_style == "rtl":
+                if getCustomOp(node).get_nodeattr("preferred_impl_style") == "":
+                    fabric = _dotprod_fabric(node, self.fpgapart)
+                else:
+                    fabric = not _dotprod_rtl_possible(node, self.fpgapart)
             optype = node.op_type + "_" + impl_style
 
             new_node = helper.make_node(
