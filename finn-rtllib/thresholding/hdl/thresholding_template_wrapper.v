@@ -39,8 +39,7 @@ module $MODULE_NAME_AXI_WRAPPER$ #(
 	parameter  C = $C$,	// Channels
 	parameter  PE = $PE$,	// Processing Parallelism, requires C = k*PE
 
-	parameter  SIGNED = $SIGNED$,	// signed inputs
-	parameter  FPARG  = $FPARG$,	// floating-point inputs: [sign] | exponent | mantissa
+	parameter  CMP = "$CMP$",	// comparison policy, a class of thresholding_pkg
 	parameter  BIAS   = $BIAS$,		// offsetting the output [0, 2^N-1] -> [BIAS, 2^N-1 + BIAS]
 
 	parameter  SETS = $SETS$,  // Number of independent threshold sets
@@ -53,7 +52,7 @@ module $MODULE_NAME_AXI_WRAPPER$ #(
 	parameter  DEPTH_TRIGGER_BRAM = $DEPTH_TRIGGER_BRAM$,	// if non-zero, local mems of this depth or more go into BRAM
 	parameter  DEEP_PIPELINE = $DEEP_PIPELINE$,	// [bit] extra pipeline stages for easier timing closure
 
-	parameter  O_BITS = $O_BITS$
+	parameter  O_BITS = $O_BITS$	// output width, at least the minimum needed for N and BIAS
 )(
 	// Global Control
 	(* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axilite:in0_V:in1_V:out0_V, ASSOCIATED_RESET ap_rst_n" *)
@@ -106,15 +105,15 @@ module $MODULE_NAME_AXI_WRAPPER$ #(
 
 	thresholding_axi #(
 		.N(N), .WI(WI), .WT(WT), .C(C), .PE(PE),
-		.SIGNED(SIGNED),
-		.FPARG(FPARG),
+		.CMP(CMP),
 		.BIAS(BIAS),
 		.SETS(SETS),
 		.THRESHOLDS_PATH(THRESHOLDS_PATH),
 		.USE_AXILITE(USE_AXILITE),
 		.DEPTH_TRIGGER_URAM(DEPTH_TRIGGER_URAM),
 		.DEPTH_TRIGGER_BRAM(DEPTH_TRIGGER_BRAM),
-		.DEEP_PIPELINE(DEEP_PIPELINE)
+		.DEEP_PIPELINE(DEEP_PIPELINE),
+		.O_BITS(O_BITS)
 	) core (
 		.ap_clk(ap_clk), .ap_rst_n(ap_rst_n),
 

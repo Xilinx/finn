@@ -245,7 +245,7 @@ class VVAU_hls(VVAU, HLSBackend):
                     runtime_writeable == 1
                 ), """Layer with URAM weights must have runtime_writeable_weights=1
                     if Ultrascale device is targeted."""
-            self.generate_hdl_memstream(fpgapart)
+            self.generate_hdl_memstream(fpgapart, clk)
 
     def global_includes(self):
         self.code_gen_dict["$GLOBALS$"] = ['#include "activations.hpp"', '#include "vvau.hpp"']
@@ -366,20 +366,6 @@ class VVAU_hls(VVAU, HLSBackend):
                 currently no other parameter value is supported!"""
             )
 
-    def dataoutstrm(self):
-        code_gen_dir = self.get_nodeattr("code_gen_dir_cppsim")
-        npy_type = "float"
-        npy_out = "%s/output_0.npy" % code_gen_dir
-        shape = self.get_folded_output_shape()
-        shape_cpp_str = str(shape).replace("(", "{").replace(")", "}")
-
-        self.code_gen_dict["$DATAOUTSTREAM$"] = [
-            'tensorstream2npy<%s>(strm0, %s, "%s");' % (npy_type, shape_cpp_str, npy_out)
-        ]
-
-    def save_as_npy(self):
-        self.code_gen_dict["$SAVEASCNPY$"] = []
-
     def blackboxfunction(self):
         mem_mode = self.get_nodeattr("mem_mode")
         pe = self.get_nodeattr("PE")
@@ -436,14 +422,10 @@ class VVAU_hls(VVAU, HLSBackend):
                 currently no other parameter value is supported!"""
             )
 
-        if self.calc_tmem() != 0:
+        tmem = self.calc_tmem()
+        if tmem != 0:
             # TODO find a better way of checking for no pregenerated thresholds
-            self.code_gen_dict["$PRAGMAS$"].append(
-                ("#pragma HLS ARRAY_PARTITION variable=threshs.m_thresholds " "complete dim=1")
-            )
-            self.code_gen_dict["$PRAGMAS$"].append(
-                ("#pragma HLS ARRAY_PARTITION variable=threshs.m_thresholds " "complete dim=3")
-            )
+            self.code_gen_dict["$PRAGMAS$"] += self.threshold_memory_pragmas(tmem)
 
     def minimize_weight_bit_width(self, model, datatype_only=False):
         """Minimize weight and threshold datatypes, with HLS-specific adjustments.

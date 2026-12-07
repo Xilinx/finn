@@ -29,7 +29,6 @@
 
 import multiprocessing as mp
 import os
-import subprocess
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
@@ -56,8 +55,9 @@ from finn.util.basic import (
     pynq_golden_files,
     pynq_native_port_width,
     pynq_part_map,
-    resolve_xilinx_tool,
 )
+from finn.util.fpgadataflow import find_clk2x_nodes
+from finn.util.launcher import run_tool
 
 from . import templates
 
@@ -74,7 +74,7 @@ def collect_ip_dirs(model, ipstitch_path):
         ), """The directory that should
         contain the generated ip blocks doesn't exist."""
         ip_dirs += [ip_dir_value]
-        if node.op_type.startswith("MVAU") or node.op_type == "Thresholding_hls":
+        if node.op_type.startswith("MVAU"):
             if node_inst.get_nodeattr("mem_mode") == "internal_decoupled":
                 need_memstreamer = True
         if node.op_type == "FINNLoop":
@@ -91,6 +91,43 @@ def collect_ip_dirs(model, ipstitch_path):
     return ip_dirs
 
 
+def check_versal_shell_clk2x(model: ModelWrapper, platform: str | None):
+    """Reject double-pumped designs for the Versal (golden reference) shell.
+
+    That shell clocks the whole overlay from pl0_ref_clk and has no phase-aligned
+    2x clock for ap_clk2x. The internal clock generator of the stitched IP
+    (CreateStitchedIP clk2x_gen) is the intended path, but has not been verified
+    with this shell.
+    """
+    clk2x_nodes = find_clk2x_nodes(model)
+    if clk2x_nodes:
+        raise Exception(
+            "The Versal shell for %s does not support double-pumped kernels yet (a "
+            "kernel-internal ap_clk2x generator is the intended path, but unverified), "
+            "but these nodes need ap_clk2x (pumpedCompute/pumpedMemory): %s. Disable "
+            "clock pumping for this board." % (platform, ", ".join(clk2x_nodes))
+        )
+
+
+# Maximum number of AXI-Lite interfaces of the kernels, that is master interfaces
+# (NUM_MI) of the control interconnect of each shell. The Zynq shell uses an AXI
+# Interconnect, whose NUM_MI ranges up to 64 (PG059; Vivado rejects 65). The Versal
+# shell template allows 16 on its SmartConnect.
+ZYNQ_SHELL_MAX_AXILITE = 64
+VERSAL_SHELL_MAX_AXILITE = 16
+
+
+def check_shell_axilite_count(num_axilite: int, versal: bool, platform: str):
+    """Raise a ValueError if the shell cannot connect num_axilite AXI-Lite interfaces."""
+    max_axilite = VERSAL_SHELL_MAX_AXILITE if versal else ZYNQ_SHELL_MAX_AXILITE
+    if num_axilite > max_axilite:
+        raise ValueError(
+            f"The shell for {platform} connects at most {max_axilite} AXI-Lite interfaces, "
+            f"but the design has {num_axilite} (IODMAs and runtime-writable layers). "
+            "Reduce the number of runtime-writable layers or of dataflow partitions."
+        )
+
+
 class MakePYNQProject(Transformation):
     """Create a Vivado overlay project (including the shell infrastructure)
     from the already-stitched IP block for this graph.
@@ -99,6 +136,10 @@ class MakePYNQProject(Transformation):
     the graph. For Zynq this creates a fully custom block design. For Versal
     it builds on the PYNQ golden reference (requires FINN_VCK190_GOLDEN=1).
     However, this transform requires DMAs in the accelerator design.
+
+    The shells provide no double-speed clock ap_clk2x: kernels with
+    double-pumped nodes must derive it internally (CreateStitchedIP clk2x_gen).
+    The Versal shell rejects double-pumped designs altogether.
 
     Outcome if successful: sets the vivado_pynq_proj attribute in the ONNX
     ModelProto's metadata_props field, with the created project dir as the
@@ -127,6 +168,7 @@ class MakePYNQProject(Transformation):
                     "Golden reference files missing from %s: %s." % (golden_dir, ", ".join(missing))
                 )
             template = templates.custom_versal_shell_template
+            check_versal_shell_clk2x(model, self.platform)
         else:
             clk_pin = "smartconnect_0/aclk"
             rst_pin = "smartconnect_0/aresetn"
@@ -166,6 +208,11 @@ class MakePYNQProject(Transformation):
             config.append("update_ip_catalog -rebuild -scan_changes")
 
             ifnames = eval(kernel_model.get_metadata_prop("vivado_stitch_ifnames"))
+            if ifnames.get("clk2x"):
+                raise Exception(
+                    "Kernel %s has an ap_clk2x input, which the shell cannot drive: "
+                    "stitch it with the internal clock generator (clk2x_gen)." % node.name
+                )
 
             # gather info on connectivity
             # assume each node connected to outputs/inputs is DMA:
@@ -260,6 +307,8 @@ class MakePYNQProject(Transformation):
                             )
                         )
 
+        check_shell_axilite_count(axilite_idx, versal, self.platform)
+
         # create a temporary folder for the project
         vivado_pynq_proj_dir = make_build_dir(prefix="vivado_pynq_proj_")
         model.set_metadata_prop("vivado_pynq_proj", vivado_pynq_proj_dir)
@@ -290,20 +339,12 @@ class MakePYNQProject(Transformation):
         with open(ipcfg, "w") as f:
             f.write(template)
 
-        # create a shell script to launch the synthesis
-        synth_project_sh = vivado_pynq_proj_dir + "/synth_project.sh"
-        working_dir = os.environ["PWD"]
-        vivado_cmd = resolve_xilinx_tool("vivado")
-        with open(synth_project_sh, "w") as f:
-            f.write("#!/bin/bash \n")
-            f.write("cd {}\n".format(vivado_pynq_proj_dir))
-            f.write("%s -mode batch -source %s\n" % (vivado_cmd, ipcfg))
-            f.write("cd {}\n".format(working_dir))
-
-        # call the synthesis script
-        bash_command = ["bash", synth_project_sh]
-        process_compile = subprocess.Popen(bash_command, stdout=subprocess.PIPE)
-        process_compile.communicate()
+        # launch the synthesis; synth_project.sh repeats the run by hand
+        run_tool(
+            ["vivado", "-mode", "batch", "-source", ipcfg],
+            cwd=vivado_pynq_proj_dir,
+            replay=vivado_pynq_proj_dir + "/synth_project.sh",
+        )
         deliverables = [
             vivado_pynq_proj_dir + "/finn_link/finn_link.runs/impl_1/finn_link_wrapper.bit",
             vivado_pynq_proj_dir + "/finn_link/finn_link.runs/impl_1/finn_link_wrapper_pld.pdi",
@@ -346,8 +387,9 @@ class MakePYNQProject(Transformation):
 
 class PYNQBuild(Transformation):
     """Best-effort attempt at building the accelerator for Pynq.
-    It assumes the model has only fpgadataflow nodes
-
+    It assumes the model has only fpgadataflow nodes. Kernels with double-pumped
+    nodes derive their ap_clk2x from the PL clock by an internal clock generator
+    (CreateStitchedIP clk2x_gen); the Versal shell rejects them.
     """
 
     def __init__(
@@ -366,6 +408,8 @@ class PYNQBuild(Transformation):
         self.partition_model_dir = partition_model_dir
 
     def apply(self, model):
+        if is_versal(self.fpga_part):
+            check_versal_shell_clk2x(model, self.platform)
         # first infer layouts
         model = model.transform(InferDataLayouts())
         # prepare at global level, then break up into kernels
@@ -394,7 +438,9 @@ class PYNQBuild(Transformation):
             kernel_model = kernel_model.transform(PrepareIP(self.fpga_part, self.period_ns))
             kernel_model = kernel_model.transform(HLSSynthIP())
             kernel_model = kernel_model.transform(
-                CreateStitchedIP(self.fpga_part, self.period_ns, sdp_node.onnx_node.name)
+                CreateStitchedIP(
+                    self.fpga_part, self.period_ns, sdp_node.onnx_node.name, clk2x_gen=True
+                )
             )
             kernel_model.set_metadata_prop("platform", "pynq-iodma")
             kernel_model.save(dataflow_model_filename)

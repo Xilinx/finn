@@ -11,6 +11,7 @@
 ###################################################################################
 
 import copy
+import logging
 import numpy as np
 import onnx
 import onnxscript
@@ -26,6 +27,39 @@ from typing import List, Tuple
 
 from finn.util import onnxscript_helpers as osh
 from finn.util.basic import make_build_dir
+
+log = logging.getLogger(__name__)
+
+
+def make_upstream_lazy(model_wrapper, loop_node):
+    """Set Eager=0 on every op that has the Eager attribute and is upstream of
+    the given loop node, i.e. every op from which a dataflow path leads into
+    the loop. Ops declare the attribute if they can emit output before their
+    input arrives (today FMPadding, Pad1D and Pool, with their backends).
+
+    Why: an eager padding op emits its leading padding without waiting for any
+    input. The FINNLoop selects between its external input (first iteration)
+    and its feedback path (all further iterations) with an input mux. If an
+    eager op upstream of the loop pushes padding data into that stream on its
+    own, it can occupy the mux input and deadlock it. A lazy op only produces
+    output once its first input of a frame has arrived, so it never injects
+    data the loop is not ready to consume.
+
+    Only ops upstream of the loop are affected. Ops on side branches that never
+    reach the loop, and ops behind the loop, keep their configured Eager value.
+    """
+    seen = set()
+    todo = list(loop_node.input)
+    while todo:
+        producer = model_wrapper.find_producer(todo.pop())
+        if producer is None or producer.name in seen:
+            continue
+        seen.add(producer.name)
+        if is_custom_op(producer.domain):
+            inst = getCustomOp(producer)
+            if "Eager" in inst.get_nodeattr_types():
+                inst.set_nodeattr("Eager", 0)
+        todo.extend(producer.input)
 
 
 def get_constant_from_value(value):
@@ -70,17 +104,10 @@ def build_loop_replace_pattern(graph, LoopBody):
             g_shape = nodes[0].inputs[i].shape
             for node in nodes:
                 if node.inputs[i].shape != g_shape:
-                    print(
-                        (
-                            f"LoopRolling: Index {i} expected shape {g_shape}, "
-                            f"got {node.inputs[i].shape}."
-                        )
-                    )
                     raise Exception(
-                        (
-                            "LoopRolling: all loop-body initializers of the same index "
-                            "must have the same shape."
-                        )
+                        "LoopRolling: all loop-body initializers of the same index "
+                        f"must have the same shape; index {i} expected {g_shape}, "
+                        f"got {node.inputs[i].shape}."
                     )
 
             # Build Concat Node
@@ -230,7 +257,7 @@ class LoopExtraction(Transformation):
             template_dir = make_build_dir("loop_body_template_")
             loop_body_template_path = os.path.join(template_dir, "loop-body-template.onnx")
         self.loop_body_template_path = os.fspath(loop_body_template_path)
-        self.loop_body_template = None
+        self.loop_body_template: LoopBodyTemplate | None = None
 
     def apply(self, model: ModelWrapper) -> Tuple[ModelWrapper, bool]:
         # Apply the loop extraction transformation
@@ -257,8 +284,9 @@ class LoopExtraction(Transformation):
             elif len(succs) > 0:
                 mnode = succs[0]
             else:
-                print("error: could not find metadata for node")
-                exit(1)
+                raise RuntimeError(
+                    f"LoopRolling: no neighbour to take metadata from for {node.name}"
+                )
 
             node.metadata_props["pkg.torch.onnx.name_scopes"] = mnode.metadata_props.get(
                 "pkg.torch.onnx.name_scopes", ""
@@ -571,7 +599,7 @@ class LoopRolling(Transformation):
         change_function_calls_to_loop = pattern.RewriteRule(LoopMatchPattern, loop_replace_pattern)
         rewrite_set = pattern.RewriteRuleSet([change_function_calls_to_loop])
         count = rewrite_set.apply_to_model(model_ir, verbose=None)
-        print(f"Rolled {count} function calls into a loop operator")
+        log.info(f"Rolled {count} function calls into a loop operator")
 
         for node in model_ir.graph._nodes:
             if node.op_type == "FINNLoop":
@@ -587,6 +615,8 @@ class LoopRolling(Transformation):
         # This must be done after serialization so we can work with protobuf nodes
 
         for loop_node in model_wrapper.get_nodes_by_op_type("FINNLoop"):
+            make_upstream_lazy(model_wrapper, loop_node)
+
             loop_body = getCustomOp(loop_node).get_nodeattr("body")
             for node in loop_body.graph.node:
                 if not is_custom_op(node.domain):

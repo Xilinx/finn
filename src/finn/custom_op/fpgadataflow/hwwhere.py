@@ -4,6 +4,7 @@
 import math
 import numpy as np
 import warnings
+from collections.abc import Sequence
 from qonnx.core.datatype import DataType
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
@@ -85,7 +86,7 @@ class HWWhere(HWCustomOp):
             return 1
         return self.get_nodeattr("PE")
 
-    def _folded_shape(self, shape, stream_pe):
+    def _folded_shape(self, shape: Sequence[int], stream_pe: int) -> tuple[int, ...]:
         rtl_shape = self._rtl_shape(shape)
         *outer, channels = rtl_shape
         assert channels % stream_pe == 0, "Stream PE must divide the innermost dimension"
@@ -190,6 +191,16 @@ class HWWhere(HWCustomOp):
         input_cycles = max(int(np.prod(self.get_folded_input_shape(ind)[:-1])) for ind in range(3))
         output_cycles = self.get_number_output_values()
         return input_cycles + output_cycles + 4
+
+    def get_tav_io_dict(self):
+        # rtlsim has to feed every input: the selection waits on all three
+        return {
+            "inputs": {
+                "in%d" % i: [0] * int(np.prod(self.get_folded_input_shape(i)[:-1]))
+                for i in range(3)
+            },
+            "outputs": {"out0": []},
+        }
 
     def execute_node(self, context, graph):
         node = self.onnx_node

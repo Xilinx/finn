@@ -62,9 +62,9 @@ from finn.custom_op.fpgadataflow.fmpadding import FMPadding
 from finn.custom_op.fpgadataflow.fmpadding_pixel import FMPadding_Pixel
 from finn.custom_op.fpgadataflow.globalaccpool import GlobalAccPool
 from finn.custom_op.fpgadataflow.hwsoftmax import HWSoftmax
+from finn.custom_op.fpgadataflow.hwtopk import HWTopK
 from finn.custom_op.fpgadataflow.hwwhere import HWWhere
 from finn.custom_op.fpgadataflow.inner_shuffle import InnerShuffle
-from finn.custom_op.fpgadataflow.labelselect import LabelSelect
 from finn.custom_op.fpgadataflow.layernorm import LayerNorm
 from finn.custom_op.fpgadataflow.lookup import Lookup
 from finn.custom_op.fpgadataflow.matrixvectoractivation import MVAU
@@ -83,6 +83,7 @@ from finn.custom_op.fpgadataflow.streamingdatawidthconverter import (
     StreamingDataWidthConverter,
 )
 from finn.custom_op.fpgadataflow.streamingfifo import StreamingFIFO
+from finn.custom_op.fpgadataflow.streamingreshape import StreamingReshape
 from finn.custom_op.fpgadataflow.thresholding import Thresholding
 from finn.custom_op.fpgadataflow.upsampler import UpsampleNearestNeighbour
 from finn.custom_op.fpgadataflow.vectorvectoractivation import VVAU
@@ -91,6 +92,7 @@ from finn.custom_op.fpgadataflow.vectorvectoractivation import VVAU
 # registered and plug in correctly into the infrastructure
 custom_op["MVAU"] = MVAU
 custom_op["StreamingFIFO"] = StreamingFIFO
+custom_op["StreamingReshape"] = StreamingReshape
 custom_op["Thresholding"] = Thresholding
 custom_op["VVAU"] = VVAU
 custom_op["StreamingDataflowPartition"] = StreamingDataflowPartition
@@ -102,7 +104,6 @@ custom_op["FMPadding"] = FMPadding
 custom_op["FMPadding_Pixel"] = FMPadding_Pixel
 custom_op["GlobalAccPool"] = GlobalAccPool
 custom_op["InnerShuffle"] = InnerShuffle
-custom_op["LabelSelect"] = LabelSelect
 custom_op["LayerNorm"] = LayerNorm
 custom_op["Lookup"] = Lookup
 custom_op["OuterShuffle"] = OuterShuffle
@@ -115,6 +116,7 @@ custom_op["StreamingSplit"] = StreamingSplit
 custom_op["StreamingDataWidthConverter"] = StreamingDataWidthConverter
 custom_op["UpsampleNearestNeighbour"] = UpsampleNearestNeighbour
 custom_op["HWSoftmax"] = HWSoftmax
+custom_op["HWTopK"] = HWTopK
 custom_op["Requant"] = Requant
 custom_op["HWWhere"] = HWWhere
 custom_op["SelectToken"] = SelectToken

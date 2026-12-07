@@ -26,26 +26,44 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+import fcntl
 import glob
 import numpy as np
 import os
-import re
-import subprocess
 import warnings
 from abc import ABC, abstractmethod
 from qonnx.core.datatype import DataType
 
 from finn import xsi
 from finn.custom_op.fpgadataflow import templates
-from finn.util.basic import CppBuilder, make_build_dir
+from finn.util.basic import CppBuilder, get_vivado_version, make_build_dir
 from finn.util.data_packing import (
     hls_datatype_str,
     npy_to_rtlsim_input,
     rtlsim_output_to_npy,
 )
 from finn.util.hls import CallHLS
+from finn.util.launcher import run_tool
 
 finnxsi = xsi if xsi.is_available() else None
+
+
+def _get_cnpy_object(hls_path: str) -> str:
+    """Return the object file of cnpy.cpp, the npy I/O library of the cppsim
+    executables, compiled once per FINN_BUILD_DIR rather than once per node."""
+    obj_dir = os.path.join(os.environ["FINN_BUILD_DIR"], "cppsim_cnpy")
+    os.makedirs(obj_dir, exist_ok=True)
+    builder = CppBuilder()
+    builder.append_sources("$FINN_ROOT/src/finn/qnn-data/cpp/cnpy.cpp")
+    builder.append_includes(["-c", "-I", "$FINN_ROOT/src/finn/qnn-data/cpp"])
+    builder.append_includes(["-I", os.path.join(hls_path, "include")])
+    builder.append_includes(["--std=c++17", "-O3", "-fno-builtin", "-fno-inline"])
+    builder.set_executable_path(os.path.join(obj_dir, "cnpy.o"))
+    # CompileCppSim compiles nodes in parallel processes
+    with open(os.path.join(obj_dir, "cnpy.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        builder.build_if_changed(obj_dir)
+    return os.fspath(builder.executable_path)
 
 
 class HLSBackend(ABC):
@@ -224,11 +242,7 @@ class HLSBackend(ABC):
         self.docompute()
         self.dataoutstrm()
         self.save_as_npy()
-
-        self.timeout_value()
-        self.timeout_condition()
-        self.timeout_read_stream()
-        template = templates.docompute_template_timeout
+        template = self.get_cppsim_template()
 
         for key in self.code_gen_dict:
             # transform list into long string separated by '\n'
@@ -240,6 +254,17 @@ class HLSBackend(ABC):
         f.close()
         self.code_gen_dict.clear()
 
+    def get_cppsim_template(self):
+        """The C++ template of the cppsim executable. The default runs the
+        free-running layer function until its output stays empty for a timeout,
+        and fills the timeout entries of code_gen_dict it needs. Ops whose layer
+        function terminates by itself can return the blocking
+        templates.docompute_template instead."""
+        self.timeout_value()
+        self.timeout_condition()
+        self.timeout_read_stream()
+        return templates.docompute_template_timeout
+
     def code_generation_ipi(self):
         """Constructs and returns the TCL for node instantiation in Vivado IPI."""
         vlnv = self.get_nodeattr("ip_vlnv")
@@ -247,13 +272,12 @@ class HLSBackend(ABC):
         return cmd
 
     def compile_singlenode_code(self):
-        """Builds the bash script for compilation using the CppBuilder from
-        finn.util.basic and executes the script to produce the executable."""
+        """Compile the cppsim executable, retaining a replay and transcripts.
+        An executable built from the same command line, sources and headers is kept."""
         code_gen_dir = self.get_nodeattr("code_gen_dir_cppsim")
-        # Determine HLS include path — prefer VITIS_PATH (2024.2+), fall back to HLS_PATH
-        vivado_path = os.environ.get("XILINX_VIVADO", "")
-        match = re.search(r"\b(20\d{2})\.(1|2)\b", vivado_path)
-        if match and (int(match.group(1)), int(match.group(2))) < (2024, 2):
+        # From 2024.2, the HLS headers are in the Vitis installation (VITIS_PATH).
+        vivado_version = get_vivado_version()
+        if vivado_version is not None and vivado_version < (2024, 2):
             hls_path = os.environ["HLS_PATH"]
         elif "VITIS_PATH" in os.environ:
             hls_path = os.environ["VITIS_PATH"]
@@ -262,23 +286,23 @@ class HLSBackend(ABC):
         builder = CppBuilder()
         # to enable additional debug features please uncommand the next line
         # builder.append_includes("-DDEBUG")
-        builder.append_includes("-I$FINN_ROOT/src/finn/qnn-data/cpp")
-        builder.append_includes("-I$FINN_ROOT/deps/finn-hlslib")
-        builder.append_includes("-I$FINN_ROOT/custom_hls")
-        builder.append_includes(f"-I{hls_path}/include")
+        builder.append_includes(["-I", "$FINN_ROOT/src/finn/qnn-data/cpp"])
+        builder.append_includes(["-I", "$FINN_ROOT/deps/finn-hlslib"])
+        builder.append_includes(["-I", "$FINN_ROOT/custom_hls"])
+        builder.append_includes(["-I", os.path.join(hls_path, "include")])
         builder.append_includes("--std=c++17")
         builder.append_includes("-O3")
         builder.append_sources(code_gen_dir + "/*.cpp")
-        builder.append_sources("$FINN_ROOT/src/finn/qnn-data/cpp/cnpy.cpp")
+        builder.append_sources(_get_cnpy_object(hls_path))
         builder.append_includes("-lz")
-        builder.append_includes("-fno-builtin -fno-inline")
-        builder.append_includes(f'-Wl,-rpath,"{hls_path}/lnx64/lib/csim"')
-        builder.append_includes(f"-L{hls_path}/lnx64/lib/csim -lhlsmc++-GCC46")
-        builder.append_includes(f'-Wl,-rpath,"{hls_path}/lnx64/tools/fpo_v7_1"')
-        builder.append_includes(f"-L{hls_path}/lnx64/tools/fpo_v7_1 -lgmp -lmpfr")
+        builder.append_includes(["-fno-builtin", "-fno-inline"])
+        builder.append_includes([f"-Wl,-rpath,{hls_path}/lnx64/lib/csim"])
+        builder.append_includes(["-L", f"{hls_path}/lnx64/lib/csim", "-lhlsmc++-GCC46"])
+        builder.append_includes([f"-Wl,-rpath,{hls_path}/lnx64/tools/fpo_v7_1"])
+        builder.append_includes(["-L", f"{hls_path}/lnx64/tools/fpo_v7_1", "-lgmp", "-lmpfr"])
         builder.append_includes("-lIp_floating_point_v7_1_bitacc_cmodel")
         builder.set_executable_path(code_gen_dir + "/node_model")
-        builder.build(code_gen_dir)
+        builder.build_if_changed(code_gen_dir)
         self.set_nodeattr("executable_path", builder.executable_path)
 
     def npy_to_dynamic_output(self, context):
@@ -301,8 +325,11 @@ Found no executable for this node, did you run the codegen and
 compilation transformations?
             """
             )
-        process_execute = subprocess.Popen(executable_path, stdout=subprocess.PIPE)
-        process_execute.communicate()
+        run_tool(
+            [executable_path],
+            cwd=os.getcwd(),
+            replay=os.path.join(self.get_nodeattr("code_gen_dir_cppsim"), "execute.sh"),
+        )
 
     def fold_input_for_npy(self, inp_val, ind):
         """Lay an input tensor out into the folded shape written to the npy that
@@ -520,6 +547,43 @@ compilation transformations?
         self.code_gen_dict["$PRAGMAS$"].append("#pragma HLS INTERFACE axis port=out0_V")
         self.code_gen_dict["$PRAGMAS$"].append("#pragma HLS INTERFACE ap_ctrl_none port=return")
         self.code_gen_dict["$PRAGMAS$"].append("#pragma HLS DATAFLOW disable_start_propagation")
+
+    def threshold_memory_pragmas(self, tmem: int, ram_style: str = "auto") -> list[str]:
+        """Return the pragmas for the embedded threshold memory threshs.m_thresholds.
+
+        The array is TA [PE][TMEM][N_THRES] and is read at a dynamic TMEM index.
+        Each PE gets its own ROM (dim 1 partitioned), TMEM deep with all N_THRES
+        thresholds of a channel packed into one word (dim 3 reshaped), mirroring
+        the embedded weight memory. Do not partition dim 3 completely instead:
+        Vitis HLS then expands every dynamically indexed access over all
+        PE*N_THRES partitions, so instruction count and front-end memory grow
+        with (PE*N_THRES)**2 (issue #1214: >40 GB for PE=80, N_THRES=127).
+
+        ram_style selects the memory implementation: "distributed" (LUTRAM),
+        "block" (BRAM), "ultra" (URAM, initialized only on Versal) or "auto". HLS
+        left to itself maps the wide reshaped words to BRAM even when TMEM is
+        tiny, so "auto" binds LUTRAM up to a depth of 64 (one LUT per bit) and
+        leaves deeper memories to HLS. A memory of depth 1 is not bound: HLS
+        keeps its single word in registers.
+        """
+        pragmas = [
+            "#pragma HLS array_partition variable=threshs.m_thresholds complete dim=1",
+            "#pragma HLS array_reshape variable=threshs.m_thresholds complete dim=3",
+        ]
+        if tmem <= 1:
+            return pragmas
+        # ram_style values are restricted by the node attribute definitions
+        storage = {
+            "distributed": ("rom_1p", "lutram"),
+            "block": ("rom_1p", "bram"),
+            "ultra": ("ram_s2p", "uram"),
+            "auto": ("rom_1p", "lutram") if tmem <= 64 else None,
+        }[ram_style]
+        if storage is not None:
+            pragmas.append(
+                "#pragma HLS bind_storage variable=threshs.m_thresholds type=%s impl=%s" % storage
+            )
+        return pragmas
 
     def get_ap_int_max_w(self):
         """Return the maximum width of any ap_int used in this module. Used to set the

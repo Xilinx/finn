@@ -37,7 +37,6 @@ import finn.custom_op.fpgadataflow.elementwise_binary as elementwise_binary
 from finn.custom_op.fpgadataflow.elementwise_binary import ElementwiseBinaryOperation
 from finn.custom_op.fpgadataflow.hls import register_custom_op
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
-from finn.transformation.fpgadataflow.loop_rolling import LoopBodyInputType
 from finn.util.basic import get_vivado_version, is_versal
 from finn.util.data_packing import (
     hls_datatype_str,
@@ -46,6 +45,7 @@ from finn.util.data_packing import (
     pack_innermost_dim_as_hex_string,
     rtlsim_output_to_npy,
 )
+from finn.util.mlo import mlo_set_select_bits
 
 # Mapping of memory resource attributes to the corresponding C++ HLS
 # pragma directives
@@ -77,26 +77,6 @@ class ElementwiseBinaryOperation_hls(
         o_bits_max = self.get_outstream_width(ind=0)
         # Find the biggest of the inputs/outputs
         return max([i_bits_max, o_bits_max])
-
-    def adapt_for_loop_body(self, input_types):
-        """
-        Adapt elementwise binary operator for loop body execution.
-
-        When an elementwise operator is placed inside a loop, parameters that
-        are indexed per iteration (PARAMETER type) need to be received as
-        streaming inputs rather than embedded constants. This method changes
-        the lhs_style/rhs_style attributes from "const" to "input" as needed.
-        """
-        # If rhs (input[1]) is a PARAMETER (streamed per iteration),
-        # change its style to "input"
-        if len(input_types) > 1 and input_types[1] == LoopBodyInputType.PARAMETER:
-            if self.rhs_style == "const":
-                self.set_nodeattr("rhs_style", "input")
-
-        # Similarly for lhs if needed
-        if len(input_types) > 0 and input_types[0] == LoopBodyInputType.PARAMETER:
-            if self.lhs_style == "const":
-                self.set_nodeattr("lhs_style", "input")
 
     def _has_embedded_initializer(self, model):
         mem_mode = self.get_nodeattr("mem_mode")
@@ -139,7 +119,7 @@ class ElementwiseBinaryOperation_hls(
         super().code_generation_ipgen(model, fpgapart, clk)
         mem_mode = self.get_nodeattr("mem_mode")
         if mem_mode == "internal_decoupled" or self.get_nodeattr("mlo_max_iter"):
-            self.generate_hdl_memstream(fpgapart)
+            self.generate_hdl_memstream(fpgapart, clk)
 
     # Generates list of C++ includes to be placed at the top of the generated
     # code
@@ -150,7 +130,7 @@ class ElementwiseBinaryOperation_hls(
         ]
 
     # Generates C++ parameters file, i.e., constant initializer inputs
-    def generate_params(self, model: ModelWrapper, path: str):
+    def generate_params(self, model: ModelWrapper, path: str, fpgapart: str | None = None):
         # The code generation directory is specified as an argument, so this
         # will work for both RTL and C++ simulation
         code_gen_dir = path
@@ -459,8 +439,13 @@ class ElementwiseBinaryOperation_hls(
 
         # Generate code for unpacking elements read from the stream into the PE-
         # parallel buffer according to broadcasting semantics
-        def unpack_buffer(shape):
-            if shape[-1] == 1 and self.pe != self.out_shape[-1]:
+        def unpack_buffer(ind):
+            # A broadcast last axis holds a single element per stream word,
+            # replicated across the PE lanes here. Decided by the unfolded
+            # shape: the folded one also ends in 1 for any operand whose last
+            # axis is covered by PE in a single beat.
+            shape = self.get_normal_input_shape(ind)
+            if len(shape) == 0 or shape[-1] == 1:
                 return "buffer[0]"
             return "buffer[pe]"
 
@@ -528,7 +513,7 @@ if({lhs_read_cond}) {{
     const auto buffer = in0_V.read();
     for(std::size_t pe = 0; pe < {self.pe}; ++pe) {{
     #pragma HLS unroll
-        lhs{lhs_index}[pe] = {unpack_buffer(lhs_shape)};
+        lhs{lhs_index}[pe] = {unpack_buffer(0)};
     }}
 }}
 """
@@ -540,7 +525,7 @@ if({rhs_read_cond}) {{
     const auto buffer = in1_V.read();
     for(std::size_t pe = 0; pe < {self.pe}; ++pe) {{
     #pragma HLS unroll
-        rhs{rhs_index}[pe] = {unpack_buffer(rhs_shape)};
+        rhs{rhs_index}[pe] = {unpack_buffer(1)};
     }}
 }}
 """
@@ -643,12 +628,18 @@ out0_V.write(out_t);
         # need to be inserted
         if self.lhs_style == "input":
             intf_names["s_axis"] += [("in0_V", self.get_instream_width_padded(ind=0))]
-            if self.rhs_style == "const" and self.get_nodeattr("mlo_max_iter"):
-                intf_names["s_axis"] += [("in1_V", self.get_instream_width_padded(ind=0))]
         # If the right-hand-side is provided as runtime input interface names
         # need to be inserted
         if self.rhs_style == "input":
-            intf_names["s_axis"] += [("in1_V", self.get_instream_width_padded(ind=1))]
+            mlo_max_iter = self.get_nodeattr("mlo_max_iter")
+            if mlo_max_iter:
+                # In a loop body, the per-iteration rhs comes from the memstream
+                # inside the node's hierarchy (see code_generation_ipi); its in1_V
+                # is the set-select stream of the FINNLoop stream tap.
+                in1_width = mlo_set_select_bits(mlo_max_iter)
+            else:
+                in1_width = self.get_instream_width_padded(ind=1)
+            intf_names["s_axis"] += [("in1_V", in1_width)]
         # AXI stream output interfaces
         intf_names["m_axis"] = [("out0_V", self.get_outstream_width_padded(ind=0))]
         # No AXI-MM, AXI-Lite or protocol-less interfaces
@@ -767,12 +758,24 @@ out0_V.write(out_t);
             return super().code_generation_ipi()
         return cmd
 
+    def get_instream_width(self, ind=0):
+        # A runtime input with a broadcast last axis delivers one element per
+        # beat, as its folded shape and its producer have it; the kernel
+        # replicates it across the PE lanes. Operands fed by the memstream
+        # inside the node keep their PE-wide words: an internal_decoupled
+        # const, and the per-iteration rhs in a loop body (see
+        # code_generation_ipi).
+        style = [self.lhs_style, self.rhs_style][ind]
+        memstream_fed = ind == 1 and self.get_nodeattr("mlo_max_iter")
+        if style == "input" and not memstream_fed and self.get_normal_input_shape(ind)[-1] == 1:
+            return self.get_input_datatype(ind).bitwidth()
+        return super().get_instream_width(ind)
+
     def fold_input_for_npy(self, inp_val, ind):
-        # A broadcast operand's folded inner axis is 1 but its stream word is PE
-        # wide, so the cppsim feeder over-reads the scalar npy. Widen it to the
-        # stream word, but only for an npy-fed operand (runtime input or
-        # internal_decoupled const). An embedded const is read from params, not
-        # the npy, so there is nothing to widen.
+        # A broadcast internal_decoupled const has a folded inner axis of 1 but
+        # PE-wide stream words, so the cppsim feeder over-reads the scalar npy.
+        # Widen it to the stream word. Runtime inputs carry one element per
+        # beat, and an embedded const is read from params, not the npy.
         folded = super().fold_input_for_npy(inp_val, ind)
         style = [self.lhs_style, self.rhs_style][ind]
         stream_fed = style == "input" or (
@@ -800,10 +803,10 @@ out0_V.write(out_t);
             lhs = context[node.input[0]]
             rhs = context[node.input[1]]
             # Validate the shape of the inputs
-            assert list(lhs.shape) == self.get_normal_input_shape(
+            assert lhs.shape == self.get_normal_input_shape(
                 ind=0
             ), f"Input shape mismatch for {node.input[0]}"
-            assert list(rhs.shape) == self.get_normal_input_shape(
+            assert rhs.shape == self.get_normal_input_shape(
                 ind=1
             ), f"Input shape mismatch for {node.input[1]} {rhs.shape=}"
             # Reshape the inputs into folded form
@@ -839,7 +842,7 @@ out0_V.write(out_t);
                 # Convert inputs to RTL simulation format
                 io_dict["inputs"]["in1"] = npy_to_rtlsim_input(rhs_filename, rhs_dtype, rhs_width)
 
-            # Setup PyVerilator simulation of the node
+            # Set up the RTL simulation of the node
             sim = self.get_rtlsim()
             # Reset the RTL simulation; finnxsi toggles the clock
             super().reset_rtlsim(sim)

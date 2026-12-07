@@ -48,6 +48,15 @@ def _determine_impl_style(node, fpgapart, model):
     node_inst = getCustomOp(node)
     impl_style = node_inst.get_nodeattr("preferred_impl_style")
 
+    # MLO threshold set selection (in1_V) is implemented in RTL only
+    if optype == "Thresholding" and node_inst.get_nodeattr("mlo_max_iter"):
+        if impl_style == "hls":
+            warnings.warn(
+                "Thresholding_hls does not support MLO (mlo_max_iter > 0). "
+                "Node %s will automatically be set to RTL variant." % node.name
+            )
+        return "rtl"
+
     # if impl_style not set, for "simple" layers always try
     # to use rtl variant if available
     if impl_style == "":
@@ -431,6 +440,11 @@ class SpecializeLayers(Transformation):
             for attribute in node.attribute:
                 if attribute.name != "preferred_impl_style":
                     new_node.attribute.append(attribute)
+            # layers whose arithmetic depends on the DSP generation record it here,
+            # where the target part is known (e.g. Requant_rtl's operand widths)
+            new_inst = getCustomOp(new_node)
+            if "dsp_block" in new_inst.get_nodeattr_types():
+                new_inst.set_nodeattr("dsp_block", get_dsp_block(self.fpgapart))
             graph.node.insert(node_ind, new_node)
             # remove old nodes
             graph.node.remove(node)

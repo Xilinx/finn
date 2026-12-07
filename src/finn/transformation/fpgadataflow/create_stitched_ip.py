@@ -30,18 +30,20 @@
 import json
 import multiprocessing as mp
 import os
-import subprocess
 import warnings
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
 from qonnx.util.basic import get_num_default_workers
-from shutil import copytree
+from shutil import copyfile, copytree
 
+from finn.analysis.fpgadataflow.stream_compatibility import stream_compatibility
 from finn.transformation.fpgadataflow.replace_verilog_relpaths import (
     ReplaceVerilogRelPaths,
 )
-from finn.util.basic import make_build_dir, resolve_xilinx_tool
+from finn.util.basic import make_build_dir
 from finn.util.fpgadataflow import is_hls_node, is_rtl_node
+from finn.util.launcher import run_tool
 
 
 def is_external_input(model, node, i):
@@ -72,6 +74,31 @@ def is_external_output(model, node, i):
     return False
 
 
+def collect_xdc_files(model: ModelWrapper) -> dict[str, str]:
+    """The module-specific implementation constraints of the nodes of model (see
+    HWCustomOp.get_xdc_files) as a dict from module name to XDC file. Several
+    nodes may name the same file for a module; different files for one module
+    raise a ValueError."""
+    xdc_files: dict[str, str] = {}
+    for node in model.graph.node:
+        for xdc, module in getCustomOp(node).get_xdc_files():
+            add_xdc_file(xdc_files, xdc, module, node.name)
+    return xdc_files
+
+
+def add_xdc_file(xdc_files: dict[str, str], xdc: str, module: str, origin: str) -> None:
+    """Add the XDC file xdc for the module to xdc_files (see collect_xdc_files),
+    origin naming its source for the error message."""
+    xdc = os.path.realpath(xdc)
+    if not os.path.isfile(xdc):
+        raise ValueError(f"{origin}: XDC file {xdc} for module {module} not found")
+    if xdc_files.setdefault(module, xdc) != xdc:
+        raise ValueError(
+            f"{origin}: XDC file {xdc} for module {module}, which already has "
+            f"{xdc_files[module]}: one file per module"
+        )
+
+
 class CreateStitchedIP(Transformation):
     """Create a Vivado IP Block Design project from all the generated IPs of a
     graph. All nodes in the graph must have the fpgadataflow backend attribute,
@@ -84,10 +111,40 @@ class CreateStitchedIP(Transformation):
     value. A make_project.tcl script is also placed under the same folder,
     which is called to instantiate the per-layer IPs and stitch them together.
     The packaged block design IP can be found under the ip subdirectory.
+
+    The module-specific implementation constraints of the nodes (see
+    HWCustomOp.get_xdc_files) and of the clock generator (see below) are copied
+    to constrs/<module>.xdc. The IP carries them in its implementation file group,
+    scoped to their module (SCOPED_TO_REF) and for implementation only (USED_IN
+    implementation), and run_pnr reads them likewise (read_xdc -ref). The
+    vivado_stitch_xdc metadata property lists them as JSON pairs [file, module].
+
+    Nodes with a "clk2x" interface (double-pumped nodes) need the phase-aligned
+    double-speed clock ap_clk2x. By default, the stitched IP gets an ap_clk2x
+    input for it, which the integrating system must drive. With clk2x_gen, the
+    stitched IP derives ap_clk2x from ap_clk itself by a clock generator (MMCM,
+    see finn-rtllib/clk2x_gen) configured for an ap_clk of 1000/clk_ns MHz and
+    exposes no ap_clk2x input. Its design logic then runs on the generator's
+    phase-aligned 1x clock and leaves reset after the generator has locked.
+    Meanwhile, the handshakes of all external AXI interfaces are blocked. Use
+    clk2x_gen for the outermost IP, which becomes a shell kernel or is
+    delivered, but not for inner IPs (FINNLoop bodies, IPs stitched for FIFO
+    sizing or simulation), which get their ap_clk2x from the enclosing IP.
     """
 
+    # cells of the clock generator (clk2x_gen)
+    CLK2X_GEN = "clk2x_gen"
+    CLK2X_DOMAIN = "clk2x_domain"
+
     def __init__(
-        self, fpgapart, clk_ns, ip_name="finn_design", run_synth=False, run_pnr=False, signature=[]
+        self,
+        fpgapart,
+        clk_ns,
+        ip_name="finn_design",
+        run_synth=False,
+        run_pnr=False,
+        signature=[],
+        clk2x_gen=False,
     ):
         super().__init__()
         self.fpgapart = fpgapart
@@ -100,6 +157,9 @@ class CreateStitchedIP(Transformation):
         if self.run_pnr and not self.run_synth:
             self.run_synth = True
         self.signature = signature
+        self.clk2x_gen = clk2x_gen
+        # whether this IP has a clock generator: clk2x_gen and some node needs ap_clk2x
+        self.clk2x_gen_active = False
         self.has_aximm = False
         self.aximm_weight_files = {}
         self.aximm_idx = 0
@@ -124,19 +184,86 @@ class CreateStitchedIP(Transformation):
         }
 
     def is_double_pumped(self, node):
-        if node.op_type.startswith("MVAU"):
-            inst = getCustomOp(node)
-            try:
-                pumped_compute = inst.get_nodeattr("pumpedCompute")
-            except AttributeError:
-                pumped_compute = 0
-            return pumped_compute or inst.get_nodeattr("pumpedMemory")
+        """Whether the node's IP has a double-speed clock input ap_clk2x to drive.
+
+        The criterion is the node's interface, not its op type: any IP that lists a
+        "clk2x" entry gets the stitched IP's ap_clk2x port. This covers pumped
+        MVAUs as well as composite IPs (FINNLoop) whose inner stitched IP exposes
+        a 2x clock."""
+        return bool(getCustomOp(node).get_verilog_top_module_intf_names().get("clk2x"))
+
+    def clk_src(self):
+        "The block design object driving the (1x) clock of the design logic."
+        if self.clk2x_gen_active:
+            return "[get_bd_pins %s/clk]" % self.CLK2X_DOMAIN
+        return "[get_bd_ports ap_clk]"
+
+    def rst_src(self):
+        "The block design object driving the (active-low) reset of the design logic."
+        if self.clk2x_gen_active:
+            return "[get_bd_pins %s/rst_n]" % self.CLK2X_DOMAIN
+        return "[get_bd_ports ap_rst_n]"
+
+    def create_clk2x_gen(self):
+        """Instantiate the clock generator: the ports ap_clk and ap_rst_n and
+        clk2x_domain, whose MMCM primitive derives the 1x and 2x clocks from
+        ap_clk and which provides them and the design reset (see
+        finn-rtllib/clk2x_gen/clk2x_gen.tcl)."""
+        rtllib = "$::env(FINN_ROOT)/finn-rtllib/clk2x_gen"
+        self.create_cmds += [
+            "add_files -norecurse %s/hdl/clk2x_domain.v" % rtllib,
+            "source %s/clk2x_gen.tcl" % rtllib,
+            "clk2x_gen_create %r %s/clk2x_gen.json" % (1000.0 / self.clk_ns, self.proj_dir),
+        ]
+        self.clock_reset_are_external = True
+        self.intf_names["clk"] = ["ap_clk"]
+        self.intf_names["rst"] = ["ap_rst_n"]
+
+    def make_intf_external(self, inst_name, intf_name, port_name):
+        """Make the interface pin intf_name of a cell external as port_name.
+
+        With the clock generator, the interface passes a gate that blocks its
+        handshakes while the design is in reset (see clk2x_gate in
+        finn-rtllib/clk2x_gen/clk2x_gen.tcl)."""
+        if self.clk2x_gen_active:
+            self.connect_cmds.append(
+                "clk2x_gate [get_bd_intf_pins %s/%s] %s %s"
+                % (inst_name, intf_name, port_name, self.proj_dir)
+            )
+            return
+        self.connect_cmds.append(
+            "make_bd_intf_pins_external [get_bd_intf_pins %s/%s]" % (inst_name, intf_name)
+        )
+        # the external port is auto-named <pin>_0
+        if port_name != intf_name + "_0":
+            self.connect_cmds.append(
+                "set_property name %s [get_bd_intf_ports %s_0]" % (port_name, intf_name)
+            )
 
     def connect_clk_rst(self, node):
         inst_name = node.name
         node_inst = getCustomOp(node)
         clock_intf_name = node_inst.get_verilog_top_module_intf_names()["clk"][0]
         reset_intf_name = node_inst.get_verilog_top_module_intf_names()["rst"][0]
+        if self.clk2x_gen_active:
+            self.connect_cmds.append(
+                "connect_bd_net %s [get_bd_pins %s/%s]"
+                % (self.clk_src(), inst_name, clock_intf_name)
+            )
+            self.connect_cmds.append(
+                "connect_bd_net %s [get_bd_pins %s/%s]"
+                % (self.rst_src(), inst_name, reset_intf_name)
+            )
+            if self.is_double_pumped(node):
+                self.connect_cmds.append(
+                    "connect_bd_net [get_bd_pins %s/clk2x] [get_bd_pins %s/%s]"
+                    % (
+                        self.CLK2X_DOMAIN,
+                        inst_name,
+                        node_inst.get_verilog_top_module_intf_names()["clk2x"][0],
+                    )
+                )
+            return
         # make clock and reset external, if they aren't already
         if not self.clock_reset_are_external:
             self.connect_cmds.append(
@@ -172,11 +299,10 @@ class CreateStitchedIP(Transformation):
                 self.intf_names["clk2x"] = ["ap_clk2x"]
             # otherwise connect clk2x
             else:
-                if self.is_double_pumped(node):
-                    self.connect_cmds.append(
-                        "connect_bd_net [get_bd_ports ap_clk2x] [get_bd_pins %s/%s]"
-                        % (inst_name, clock2x_intf_name)
-                    )
+                self.connect_cmds.append(
+                    "connect_bd_net [get_bd_ports ap_clk2x] [get_bd_pins %s/%s]"
+                    % (inst_name, clock2x_intf_name)
+                )
 
     def connect_axi(self, node, model):
         inst_name = node.name
@@ -185,34 +311,27 @@ class CreateStitchedIP(Transformation):
         axilite_intf_name = node_inst.get_verilog_top_module_intf_names()["axilite"]
         aximm_intf_name = node_inst.get_verilog_top_module_intf_names()["aximm"]
         if len(axilite_intf_name) != 0:
-            self.connect_cmds.append(
-                "make_bd_intf_pins_external "
-                "[get_bd_intf_pins %s/%s]" % (inst_name, axilite_intf_name[0])
-            )
+            # the name Vivado gives the external port of the n-th pin of this name
             ext_if_name = "%s_%d" % (
                 axilite_intf_name[0],
                 len(self.intf_names["axilite"]),
             )
+            if self.clk2x_gen_active:
+                self.make_intf_external(inst_name, axilite_intf_name[0], ext_if_name)
+            else:
+                self.connect_cmds.append(
+                    "make_bd_intf_pins_external "
+                    "[get_bd_intf_pins %s/%s]" % (inst_name, axilite_intf_name[0])
+                )
             self.intf_names["axilite"].append(ext_if_name)
 
-        is_mlo = node_inst.get_nodeattr("mlo_max_iter")
-        if is_mlo:
-            self.is_mlo = True
-
         for mm_intf_name in aximm_intf_name:
-            self.connect_cmds.append(
-                "make_bd_intf_pins_external [get_bd_intf_pins %s/%s]" % (inst_name, mm_intf_name[0])
-            )
-
             # Address range for the external segment; overridden per interface below.
             addr_range = "256M"
 
             # Determine external interface name and address segment path
             if node.op_type == "FINNLoop":
                 ext_if_name = mm_intf_name[0]
-                self.connect_cmds.append(
-                    "set_property name %s [get_bd_intf_ports %s_0]" % (ext_if_name, ext_if_name)
-                )
                 seg_name = "%s/%s/SEG_%s_Reg" % (inst_name, ext_if_name, ext_if_name)
             elif mm_intf_name[0] == "axi_mm":
                 # MVAU with external weights: the per-node fetch_weights unit
@@ -224,9 +343,6 @@ class CreateStitchedIP(Transformation):
                     ext_if_name = f"m_axi_MVAU_id_{idx}"
                 else:
                     ext_if_name = f"m_axi_{inst_name}_{self.aximm_idx}"
-                self.connect_cmds.append(
-                    "set_property name %s [get_bd_intf_ports axi_mm_0]" % (ext_if_name)
-                )
                 seg_name = "%s/%s_fetch_weights/axi_mm/SEG_%s_Reg" % (
                     inst_name,
                     inst_name,
@@ -243,11 +359,13 @@ class CreateStitchedIP(Transformation):
             else:
                 # Generic AXI-MM master accessing global memory (e.g. IODMA, Lookup).
                 ext_if_name = "m_axi_gmem%d" % (self.aximm_idx)
-                self.connect_cmds.append(
-                    "set_property name %s [get_bd_intf_ports m_axi_gmem_0]" % ext_if_name
-                )
                 seg_name = "%s/Data_m_axi_gmem/SEG_%s_Reg" % (inst_name, ext_if_name)
                 addr_range = "4G"
+
+            self.make_intf_external(inst_name, mm_intf_name[0], ext_if_name)
+            if self.clk2x_gen_active:
+                # the gate ends the address path: the external segment is the gate's
+                seg_name = "clk2x_gate_%s/outer/SEG_%s_Reg" % (ext_if_name, ext_if_name)
 
             self.connect_cmds.append("assign_bd_address")
             self.connect_cmds.append("set_property offset 0 [get_bd_addr_segs {%s}]" % (seg_name))
@@ -271,14 +389,7 @@ class CreateStitchedIP(Transformation):
                 if node.op_type != "FINNLoop":
                     continue
             output_intf_name = output_intf_names[i][0]
-            self.connect_cmds.append(
-                "make_bd_intf_pins_external [get_bd_intf_pins %s/%s]"
-                % (inst_name, output_intf_name)
-            )
-            self.connect_cmds.append(
-                "set_property name m_axis_%d [get_bd_intf_ports %s_0]"
-                % (self.m_axis_idx, output_intf_name)
-            )
+            self.make_intf_external(inst_name, output_intf_name, "m_axis_%d" % self.m_axis_idx)
             self.has_m_axis = True
             self.intf_names["m_axis"].append(
                 ("m_axis_%d" % self.m_axis_idx, output_intf_names[i][1])
@@ -296,13 +407,7 @@ class CreateStitchedIP(Transformation):
                 if node.op_type != "FINNLoop":
                     continue
             input_intf_name = input_intf_names[i][0]
-            self.connect_cmds.append(
-                "make_bd_intf_pins_external [get_bd_intf_pins %s/%s]" % (inst_name, input_intf_name)
-            )
-            self.connect_cmds.append(
-                "set_property name s_axis_%d [get_bd_intf_ports %s_0]"
-                % (self.s_axis_idx, input_intf_name)
-            )
+            self.make_intf_external(inst_name, input_intf_name, "s_axis_%d" % self.s_axis_idx)
             self.has_s_axis = True
             self.intf_names["s_axis"].append(
                 ("s_axis_%d" % self.s_axis_idx, input_intf_names[i][1])
@@ -366,10 +471,10 @@ class CreateStitchedIP(Transformation):
         )
         # set clk and reset
         self.connect_cmds.append(
-            "connect_bd_net [get_bd_ports ap_clk] [get_bd_pins %s/ap_clk]" % signature_name
+            "connect_bd_net %s [get_bd_pins %s/ap_clk]" % (self.clk_src(), signature_name)
         )
         self.connect_cmds.append(
-            "connect_bd_net [get_bd_ports ap_rst_n] [get_bd_pins %s/ap_rst_n]" % signature_name
+            "connect_bd_net %s [get_bd_pins %s/ap_rst_n]" % (self.rst_src(), signature_name)
         )
         fclk_mhz = 1 / (self.clk_ns * 0.001)
         fclk_hz = fclk_mhz * 1000000
@@ -384,10 +489,7 @@ class CreateStitchedIP(Transformation):
             )
         )
         # make axilite interface external
-        self.connect_cmds.append(
-            "make_bd_intf_pins_external [get_bd_intf_pins %s/s_axi]" % signature_name
-        )
-        self.connect_cmds.append("set_property name s_axilite_info [get_bd_intf_ports s_axi_0]")
+        self.make_intf_external(signature_name, "s_axi", "s_axilite_info")
         self.connect_cmds.append("assign_bd_address")
 
     def insert_sim_ctrl(self):
@@ -398,7 +500,7 @@ class CreateStitchedIP(Transformation):
             "create_bd_cell -type module -reference sim_ctrl %s" % sim_ctrl_name
         )
         self.connect_cmds.append(
-            "connect_bd_net [get_bd_ports ap_clk] [get_bd_pins %s/ap_clk]" % sim_ctrl_name
+            "connect_bd_net %s [get_bd_pins %s/ap_clk]" % (self.clk_src(), sim_ctrl_name)
         )
         self.connect_cmds.append(
             "make_bd_pins_external [get_bd_pins %s/sim_finish]" % sim_ctrl_name
@@ -406,6 +508,14 @@ class CreateStitchedIP(Transformation):
         self.connect_cmds.append("set_property name sim_finish [get_bd_ports sim_finish_0]")
 
     def apply(self, model):
+        # Vivado connects streams of different widths with a critical warning at most,
+        # and the design silently truncates or pads the data
+        mismatches = model.analysis(stream_compatibility)["mismatches"]
+        if mismatches:
+            raise ValueError(
+                "CreateStitchedIP: incompatible stream widths or datatypes between "
+                "connected nodes:\n  " + "\n  ".join(mismatches)
+            )
         # ensure non-relative readmemh .dat files
         model = model.transform(ReplaceVerilogRelPaths())
         ip_dirs = ["list"]
@@ -422,6 +532,33 @@ class CreateStitchedIP(Transformation):
                 behavior. It is strongly recommended to insert FIFOs prior to
                 calling CreateStitchedIP."""
             )
+        # create a temporary folder for the project
+        prjname = "finn_vivado_stitch_proj"
+        vivado_stitch_proj_dir = make_build_dir(prefix="vivado_stitch_proj_")
+        self.proj_dir = vivado_stitch_proj_dir
+        model.set_metadata_prop("vivado_stitch_proj", vivado_stitch_proj_dir)
+        self.is_mlo = any(
+            getCustomOp(node).get_nodeattr("mlo_max_iter") for node in model.graph.node
+        )
+        block_name = self.ip_name + "_mlo" if self.is_mlo else self.ip_name
+        self.clk2x_gen_active = self.clk2x_gen and any(
+            self.is_double_pumped(node) for node in model.graph.node
+        )
+        if self.clk2x_gen_active:
+            self.create_clk2x_gen()
+        # module constraints, copied into the project to package them from there
+        xdc_files = collect_xdc_files(model)
+        if self.clk2x_gen_active:
+            clk2x_xdc = os.environ["FINN_ROOT"] + "/finn-rtllib/clk2x_gen/hdl/clk2x_domain.xdc"
+            add_xdc_file(xdc_files, clk2x_xdc, self.CLK2X_DOMAIN, "clk2x_gen")
+        xdc_copies = []
+        if xdc_files:
+            os.makedirs(vivado_stitch_proj_dir + "/constrs")
+        for module, xdc in sorted(xdc_files.items()):
+            xdc_copy = "%s/constrs/%s.xdc" % (vivado_stitch_proj_dir, module)
+            copyfile(xdc, xdc_copy)
+            xdc_copies.append((xdc_copy, module))
+        model.set_metadata_prop("vivado_stitch_xdc", json.dumps(xdc_copies))
         for node in model.graph.node:
             # ensure that all nodes are fpgadataflow, and that IPs are generated
             assert is_hls_node(node) or is_rtl_node(
@@ -479,10 +616,6 @@ class CreateStitchedIP(Transformation):
 
         self.insert_sim_ctrl()
 
-        # create a temporary folder for the project
-        prjname = "finn_vivado_stitch_proj"
-        vivado_stitch_proj_dir = make_build_dir(prefix="vivado_stitch_proj_")
-        model.set_metadata_prop("vivado_stitch_proj", vivado_stitch_proj_dir)
         # start building the tcl script
         tcl = []
         # create vivado project
@@ -496,16 +629,24 @@ class CreateStitchedIP(Transformation):
         tcl.append("set_property ip_repo_paths [%s] [current_project]" % ip_dirs_str)
         tcl.append("update_ip_catalog")
         # create block design and instantiate all layers
-        if self.is_mlo:
-            block_name = self.ip_name + "_mlo"
-        else:
-            block_name = self.ip_name
         tcl.append('create_bd_design "%s"' % block_name)
         tcl.extend(self.create_cmds)
         tcl.extend(self.connect_cmds)
         fclk_mhz = 1 / (self.clk_ns * 0.001)
         fclk_hz = fclk_mhz * 1000000
         tcl.append("set_property CONFIG.FREQ_HZ %d [get_bd_ports /ap_clk]" % round(fclk_hz))
+        if self.clk2x_gen_active:
+            # The external interfaces are clocked by the generator's 1x clock, which
+            # reproduces ap_clk (same frequency and phase): associate them with ap_clk.
+            tcl.append(
+                "foreach p [get_bd_intf_ports] { set_property CONFIG.FREQ_HZ %d $p }"
+                % round(fclk_hz)
+            )
+            tcl.append(
+                "set_property CONFIG.ASSOCIATED_BUSIF [join [get_property NAME "
+                "[get_bd_intf_ports]] :] [get_bd_ports /ap_clk]"
+            )
+            tcl.append("set_property CONFIG.ASSOCIATED_RESET ap_rst_n [get_bd_ports /ap_clk]")
         if self.clock2x_is_external:
             tcl.append(
                 "set_property CONFIG.FREQ_HZ %d [get_bd_ports /ap_clk2x]" % round(2 * fclk_hz)
@@ -543,7 +684,6 @@ class CreateStitchedIP(Transformation):
             tcl.append("open_run synth_1 -name synth_1")
             tcl.append("write_verilog -force -mode synth_stub %s.v" % block_name)
             tcl.append("write_checkpoint %s.dcp" % block_name)
-            tcl.append("write_xdc %s.xdc" % block_name)
             tcl.append(
                 "report_utilization -hierarchical -hierarchical_depth 5 "
                 "-file %s_partition_util.rpt" % block_name
@@ -553,6 +693,16 @@ class CreateStitchedIP(Transformation):
             tcl.append("")
             tcl.append("# --- Place and Route for OOC Metrics ---")
             tcl.append("create_clock -period %f [get_ports ap_clk]" % self.clk_ns)
+            # The module constraints, scoped as in the IP. They are not in constrs_1:
+            # the packager carries those scoped to a module reference of the block
+            # design (clk2x_domain) into the IP on its own, unscoped for use and, with
+            # run_synth, from sources that are deleted.
+            for xdc, module in xdc_copies:
+                tcl.append("read_xdc -ref %s %s" % (module, xdc))
+            if self.clock2x_is_external:
+                # a phase-aligned 2x clock: both clocks rise at t=0, so Vivado times
+                # the ap_clk <-> ap_clk2x crossings as synchronous paths
+                tcl.append("create_clock -period %f [get_ports ap_clk2x]" % (self.clk_ns / 2))
             tcl.append("opt_design")
             tcl.append("place_design")
             tcl.append("route_design")
@@ -580,6 +730,9 @@ class CreateStitchedIP(Transformation):
         block_vlnv = "%s:%s:%s:1.0" % (block_vendor, block_library, block_name)
         model.set_metadata_prop("vivado_stitch_vlnv", block_vlnv)
         model.set_metadata_prop("vivado_stitch_ifnames", json.dumps(self.intf_names))
+        if self.clk2x_gen_active:
+            # the ap_clk frequency the clock generator is configured for
+            model.set_metadata_prop("clk2x_gen_freq_mhz", repr(1000.0 / self.clk_ns))
         if self.aximm_weight_files:
             model.set_metadata_prop(
                 "vivado_stitch_aximm_weights", json.dumps(self.aximm_weight_files)
@@ -593,6 +746,15 @@ class CreateStitchedIP(Transformation):
         )
         # Allow user to customize clock in deployment of stitched IP
         tcl.append("set_property ipi_drc {ignore_freq_hz true} [ipx::current_core]")
+        if self.clock2x_is_external:
+            # ap_rst_n belongs to ap_clk only: shell automation (e.g. the Vitis linker)
+            # would otherwise drive it once per associated clock. The packager may
+            # prefix the interface name (CLK.AP_CLK2X).
+            tcl.append(
+                "foreach b [ipx::get_bus_interfaces -of_objects [ipx::current_core]] "
+                "{ if {[string match -nocase {*ap_clk2x} [get_property NAME $b]]} "
+                "{ ipx::remove_bus_parameter -quiet ASSOCIATED_RESET $b } }"
+            )
         # in some cases, the IP packager seems to infer an aperture of 64K or 4G,
         # preventing address assignment of the DDR_LOW and/or DDR_HIGH segments
         # the following is a hotfix to remove this aperture during IODMA packaging
@@ -624,7 +786,7 @@ class CreateStitchedIP(Transformation):
                 "[ipx::find_open_core %s]" % block_vlnv
             )
             # remove all files from synthesis and sim groups
-            # we'll replace with DCP, stub, and xdc
+            # we'll replace with DCP and stub
             tcl.append(
                 "ipx::remove_all_file "
                 "[ipx::get_file_groups xilinx_anylanguagebehavioralsimulation]"
@@ -638,21 +800,14 @@ class CreateStitchedIP(Transformation):
             # remove sim and src folders
             tcl.append("file delete -force %s/ip/sim" % vivado_stitch_proj_dir)
             tcl.append("file delete -force %s/ip/src" % vivado_stitch_proj_dir)
-            # copy and add DCP, stub, and xdc
+            # copy and add DCP and stub. The constraints of the synthesized design
+            # are not exported (write_xdc) for the IP: Vivado scopes an IP's XDC
+            # without SCOPED_TO_REF to the cell "inst" in the IP instance, which an
+            # IP delivered as checkpoint lacks ("[Designutils 20-1275] Could not find
+            # cell 'inst'"), and it ignores the constraints in the checkpoint. The
+            # module constraints, scoped to their modules, apply instead (below).
             tcl.append("file mkdir %s/ip/dcp" % vivado_stitch_proj_dir)
-            tcl.append("file mkdir %s/ip/impl" % vivado_stitch_proj_dir)
             tcl.append("file copy -force %s.dcp %s/ip/dcp" % (block_name, vivado_stitch_proj_dir))
-            tcl.append("file copy -force %s.xdc %s/ip/impl" % (block_name, vivado_stitch_proj_dir))
-            tcl.append("ipx::add_file_group xilinx_implementation [ipx::current_core]")
-            tcl.append(
-                "ipx::add_file impl/%s.xdc [ipx::get_file_groups xilinx_implementation]"
-                % block_name
-            )
-            tcl.append(
-                "set_property used_in [list implementation] "
-                "[ipx::get_files impl/%s.xdc "
-                "-of_objects [ipx::get_file_groups xilinx_implementation]]" % block_name
-            )
             tcl.append("ipx::add_file_group " "xilinx_synthesischeckpoint [ipx::current_core]")
             tcl.append(
                 "ipx::add_file dcp/%s.dcp "
@@ -663,6 +818,23 @@ class CreateStitchedIP(Transformation):
                 "ipx::add_file dcp/%s.dcp "
                 "[ipx::get_file_groups xilinx_simulationcheckpoint]" % block_name
             )
+        # package the module constraints for implementation, scoped to their modules
+        if xdc_copies:
+            tcl.append("file mkdir ip/constrs")
+            tcl.append(
+                "set xdc_group [ipx::get_file_groups -quiet xilinx_implementation "
+                "-of_objects [ipx::current_core]]"
+            )
+            tcl.append(
+                'if {$xdc_group eq ""} '
+                "{ set xdc_group [ipx::add_file_group xilinx_implementation [ipx::current_core]] }"
+            )
+        for xdc, module in xdc_copies:
+            tcl.append("file copy -force %s ip/constrs/%s.xdc" % (xdc, module))
+            tcl.append("set f [ipx::add_file constrs/%s.xdc $xdc_group]" % module)
+            tcl.append("set_property type xdc $f")
+            tcl.append("set_property SCOPED_TO_REF %s $f" % module)
+            tcl.append("set_property USED_IN implementation $f")
         # add a rudimentary driver mdd to get correct ranges in xparameters.h later on
         example_data_dir = os.environ["FINN_ROOT"] + "/src/finn/qnn-data/mdd-data"
         copytree(example_data_dir, vivado_stitch_proj_dir + "/data")
@@ -760,18 +932,12 @@ close $ofile
         tcl_string = "\n".join(tcl) + "\n"
         with open(vivado_stitch_proj_dir + "/make_project.tcl", "w") as f:
             f.write(tcl_string)
-        # create a shell script and call Vivado
-        make_project_sh = vivado_stitch_proj_dir + "/make_project.sh"
-        working_dir = os.environ["PWD"]
-        vivado_cmd = resolve_xilinx_tool("vivado")
-        with open(make_project_sh, "w") as f:
-            f.write("#!/bin/bash \n")
-            f.write("cd {}\n".format(vivado_stitch_proj_dir))
-            f.write("{} -mode batch -source make_project.tcl\n".format(vivado_cmd))
-            f.write("cd {}\n".format(working_dir))
-        bash_command = ["bash", make_project_sh]
-        process_compile = subprocess.Popen(bash_command, stdout=subprocess.PIPE)
-        process_compile.communicate()
+        # call Vivado; make_project.sh repeats the run by hand
+        run_tool(
+            ["vivado", "-mode", "batch", "-source", "make_project.tcl"],
+            cwd=vivado_stitch_proj_dir,
+            replay=vivado_stitch_proj_dir + "/make_project.sh",
+        )
         # wrapper may be created in different location depending on Vivado version
         if not os.path.isfile(wrapper_filename):
             # check in alternative location (.gen instead of .srcs)
@@ -795,6 +961,7 @@ close $ofile
         self.s_axis_idx = 0
         self.clock_reset_are_external = False
         self.clock2x_is_external = False
+        self.clk2x_gen_active = False
         self.create_cmds = []
         self.connect_cmds = []
         self.intf_names = {

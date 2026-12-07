@@ -26,7 +26,6 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-import math
 import numpy as np
 import os
 from qonnx.core.datatype import DataType
@@ -34,7 +33,6 @@ from qonnx.util.basic import roundup_to_integer_multiple
 
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
 from finn.custom_op.fpgadataflow.thresholding import Thresholding
-from finn.util.basic import get_memutil_alternatives, mem_primitives_versal
 from finn.util.data_packing import (
     npy_to_rtlsim_input,
     pack_innermost_dim_as_hex_string,
@@ -50,9 +48,6 @@ class Thresholding_rtl(Thresholding, RTLBackend):
 
     def get_nodeattr_types(self):
         my_attrs = {
-            # memory depth triggers for threshold storage
-            "depth_trigger_uram": ("i", False, 0),
-            "depth_trigger_bram": ("i", False, 0),
             # enable uniform thres optimization
             # doesn't actually do anything yet, only
             # for resource estimations
@@ -66,115 +61,20 @@ class Thresholding_rtl(Thresholding, RTLBackend):
         return my_attrs
 
     def get_pe_mem_geometries(self):
-        """return a list of (bitwidth, depth) for PE memory configurations to be used
-        in resource estimation
-
-        for each bitwidth, the depth is calculated as the
-        number of thresholds that can be stored in a single
-        memory block
-        the bitwidth is the bitwidth of the threshold values
-        the depth is the number of thresholds that can be stored
-        in a single memory block
-        the number of memory blocks is calculated as the number
-        of thresholds divided by the depth
-        the number of memory blocks is then multiplied by the
-        number of PEs to get the total number of memory blocks
-        required for the entire layer
-        """
-        pe = self.get_nodeattr("PE")
-        wdt = self.get_input_datatype(1)
-        wdt_bits = wdt.bitwidth()
-        odt = self.get_output_datatype()
-        odt_bits = odt.bitwidth()
-        t_channels = self.get_nodeattr("NumChannels")
-        cf = t_channels / pe
-        # For MLO, multiply depth by number of sets (iterations)
-        mlo_sets = max(1, self.get_nodeattr("mlo_max_iter"))
-        is_uniform = self.get_nodeattr("uniform_thres")
-        if is_uniform:
-            ret = [(odt_bits - x, cf * (2**x) * mlo_sets) for x in range(1, odt_bits)]
-        else:
-            ret = [(wdt_bits, cf * (2**x) * mlo_sets) for x in range(odt_bits)]
-        return ret
-
-    def _get_memory_estimate_details(self):
-        """return resource count, used bits and allocated capacity by memory type"""
-        res_dict = {}
-        used_bits = {}
-        capacity_bits = {}
-        depth_trigger_bram = self.get_nodeattr("depth_trigger_bram")
-        depth_trigger_uram = self.get_nodeattr("depth_trigger_uram")
-        pe = self.get_nodeattr("PE")
-        ret = self.get_pe_mem_geometries()
-        for mem_cfg in ret:
-            (width, depth) = mem_cfg
-            primitives = mem_primitives_versal
-            if depth_trigger_bram != 0 or depth_trigger_uram != 0:
-                if depth >= depth_trigger_bram and depth < depth_trigger_uram:
-                    primitives = {k: v for (k, v) in mem_primitives_versal.items() if "BRAM" in k}
-                elif depth >= depth_trigger_uram:
-                    primitives = {k: v for (k, v) in mem_primitives_versal.items() if "URAM" in k}
-            alts = get_memutil_alternatives(mem_cfg, primitives)
-            primary_alt = alts[0]
-            primitive_name = primary_alt[0]
-            if primitive_name.startswith("BRAM"):
-                res_type = "BRAM"
-            else:
-                res_type = primitive_name.split("_")[0]
-            res_count, eff, waste = primary_alt[1]
-            primitive_width, primitive_depth = mem_primitives_versal[primitive_name]
-            res_dict[res_type] = res_dict.get(res_type, 0) + pe * res_count
-            used_bits[res_type] = used_bits.get(res_type, 0) + pe * width * depth
-            capacity_bits[res_type] = capacity_bits.get(res_type, 0) + (
-                pe * res_count * primitive_width * primitive_depth
-            )
-        return res_dict, used_bits, capacity_bits
-
-    def get_memory_estimate(self):
-        """return the memory estimate for this node"""
-        res_dict, _, _ = self._get_memory_estimate_details()
-        return res_dict
-
-    def bram_estimation(self, fpgapart):
-        """return the number of BRAMs required for this node"""
-        res_dict = self.get_memory_estimate()
-        return res_dict.get("BRAM", 0)
-
-    def uram_estimation(self, fpgapart):
-        """return the number of URAMs required for this node"""
-        res_dict = self.get_memory_estimate()
-        return res_dict.get("URAM", 0)
-
-    def lut_estimation(self, fpgapart):
-        """return the number of LUTs required for this node"""
-        res_dict = self.get_memory_estimate()
-        return res_dict.get("LUTRAM", 0)
-
-    def bram_efficiency_estimation(self, fpgapart):
-        """return BRAM parameter storage efficiency for this node"""
-        _, used_bits, capacity_bits = self._get_memory_estimate_details()
-        if capacity_bits.get("BRAM", 0) == 0:
-            return 1
-        return used_bits["BRAM"] / capacity_bits["BRAM"]
-
-    def uram_efficiency_estimation(self, fpgapart):
-        """return URAM parameter storage efficiency for this node."""
-        # TODO: Versal URAM supports flexible bit widths (9/18/36/72) unlike
-        # UltraScale+ which only supports 72-bit. This could improve efficiency
-        # for narrow data types on Versal devices.
-        _, used_bits, capacity_bits = self._get_memory_estimate_details()
-        if capacity_bits.get("URAM", 0) == 0:
-            return 1
-        return used_bits["URAM"] / capacity_bits["URAM"]
+        """Return (bitwidth, depth) per stage memory of a PE, see Thresholding;
+        with uniform_thres, a stage needs only as many bits as stages remain."""
+        if not self.get_nodeattr("uniform_thres"):
+            return super().get_pe_mem_geometries()
+        stages = self.get_search_stages()
+        cf = self.get_mem_rows()
+        return [(stages - x, cf * (2**x)) for x in range(1, stages)]
 
     def get_all_meminit_filenames(self, abspath=False):
         "Return a list of all .dat memory initializer files used for this node"
         dat_files = []
         t_path = self.get_nodeattr("code_gen_dir_ipgen") if abspath else "."
         pe = self.get_nodeattr("PE")
-        output_data_type = self.get_nodeattr("outputDataType")  # output precision
-        o_bitwidth = DataType[output_data_type].bitwidth()
-        for stage in range(o_bitwidth):
+        for stage in range(self.get_search_stages()):
             for pe_value in range(pe):
                 thresh_file = t_path + "/%s_threshs_%s_%s.dat" % (
                     self.onnx_node.name,
@@ -254,26 +154,17 @@ class Thresholding_rtl(Thresholding, RTLBackend):
         else:
             code_gen_dict["$SETS$"] = [str(1)]
 
-        # Is the input datatype signed or unsigned?
-        # The thresholding core needs to know this when comparing weights to inputs
-        if self.get_input_datatype(0).signed():
-            code_gen_dict["$SIGNED$"] = [str(1)]
-        else:
-            code_gen_dict["$SIGNED$"] = [str(0)]
+        # comparison policy of the RTL kernel, by the input datatype
+        code_gen_dict["$CMP$"] = [self.get_comparison_policy()]
 
-        # Is the input datatype floating-point?
-        if self.get_input_datatype(0) in ["FLOAT32", "FLOAT16"]:
-            code_gen_dict["$FPARG$"] = [str(1)]
-        else:
-            code_gen_dict["$FPARG$"] = [str(0)]
-
-        if bias >= 0:
-            o_bits = math.ceil(math.log2(n_thres_steps + bias + 1))
-        else:
-            o_bits = 1 + math.ceil(
-                math.log2(-bias if -bias >= (n_thres_steps + 1) / 2 else n_thres_steps + bias + 1)
-            )
-        code_gen_dict["$O_BITS$"] = [str(int(o_bits))]
+        # The output carries the biased result in the full width of the output
+        # datatype, which may exceed the minimum the RTL needs.
+        o_bits = self.get_output_datatype().bitwidth()
+        assert o_bits >= self.get_min_output_bits(), (
+            f"{self.onnx_node.name}: outputDataType {self.get_output_datatype().name} is too "
+            f"narrow for {n_thres_steps} thresholds with ActVal {bias}."
+        )
+        code_gen_dict["$O_BITS$"] = [str(o_bits)]
 
         rt_weights = self.get_nodeattr("runtime_writeable_weights")
         code_gen_dict["$USE_AXILITE$"] = [str(rt_weights)]
@@ -285,6 +176,33 @@ class Thresholding_rtl(Thresholding, RTLBackend):
         code_gen_dict["$DEPTH_TRIGGER_BRAM$"] = [str(depth_trigger_bram)]
         code_gen_dict["$DEEP_PIPELINE$"] = [str(deep_pipeline)]
         return code_gen_dict
+
+    def get_comparison_policy(self):
+        """Return the class name of the comparison policy of thresholding_pkg
+        (finn-rtllib) for the input datatype: the order key of the IEEE format
+        for floating-point inputs, two's complement or unsigned comparison for
+        integer and fixed-point inputs. Floating-point thresholds must have the
+        type of the input."""
+        idt = self.get_input_datatype(0)
+        if not (idt.is_integer() or idt.is_fixed_point()):
+            if self.get_input_datatype(1) != idt:
+                raise ValueError(
+                    f"{self.onnx_node.name}: floating-point thresholds must have the input "
+                    f"type {idt.name}, not {self.get_input_datatype(1).name}."
+                )
+            return "cmp_float_t"
+        return "cmp_sfixed_t" if idt.signed() else "cmp_ufixed_t"
+
+    def get_xdc_files(self) -> list[tuple[str, str]]:
+        """The placement constraint of the stage pointer registers (see
+        thresholding.xdc). These registers exist if there are several stages
+        (numSteps > 1): the first stage's result travels on in the pointer of the
+        next. A single stage has one only with deep_pipeline (Pf); otherwise, its
+        result leaves combinationally and its pointer register is optimized away."""
+        if self.get_nodeattr("numSteps") < 2 and not self.get_nodeattr("deep_pipeline"):
+            return []
+        xdc = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/thresholding/hdl/thresholding.xdc")
+        return [(xdc, "thresholding")]
 
     def get_rtl_file_list(self, abspath=False):
         """Thresholding binary search RTL file list"""
@@ -299,6 +217,7 @@ class Thresholding_rtl(Thresholding, RTLBackend):
 
         verilog_files = [
             axi_dir + "axilite.sv",
+            rtllib_dir + "thresholding_pkg.sv",
             rtllib_dir + "thresholding.sv",
             rtllib_dir + "thresholding_axi.sv",
             code_gen_dir + self.get_nodeattr("gen_top_module") + ".v",
@@ -423,13 +342,6 @@ class Thresholding_rtl(Thresholding, RTLBackend):
 
         return cmd
 
-    def get_verilog_top_module_intf_names(self):
-        intf_names = super().get_verilog_top_module_intf_names()
-        if self.get_nodeattr("runtime_writeable_weights") == 1:
-            intf_names["axilite"] = ["s_axilite"]
-
-        return intf_names
-
     def generate_params(self, model, path):
         thresholds = model.get_initializer(self.onnx_node.input[1])
 
@@ -456,147 +368,29 @@ class Thresholding_rtl(Thresholding, RTLBackend):
         Arguments:
 
         * weights : numpy array with weights to be put into the file
+        * weight_file_mode : "decoupled_runtime" for the AXI-lite word layout,
+          "internal_embedded" for the per-stage memory initializers
         * weight_file_name : filename for the weight file to be generated
 
         """
-        path = os.path.dirname(weight_file_name)
-        if not path:
-            path = os.getcwd()
-        thresholds = weights
-        pe = self.get_nodeattr("PE")
-        num_channels = self.get_nodeattr("NumChannels")  # number of channels
-        output_data_type = self.get_nodeattr("outputDataType")  # output precision
-        o_bitwidth = DataType[output_data_type].bitwidth()
-        expected_thresholds = 2**o_bitwidth - 1
-        n_thres_steps = self.get_nodeattr("numSteps")
-        wdt = self.get_input_datatype(1)
-        if expected_thresholds > n_thres_steps:
-            thresholds = np.pad(
-                thresholds,
-                ((0, 0), (0, expected_thresholds - n_thres_steps)),
-                mode="constant",
-                constant_values=(0, 0),
-            )
-
         if weight_file_mode == "decoupled_runtime":
-            # If a single threshold value is found, broadcast the value
-            if thresholds.shape[0] == 1:
-                thresholds = np.broadcast_to(thresholds, (pe, expected_thresholds))
-                num_channels = pe
-            # Calculate width_padded to match RTL AXI address space allocation.
-            # RTL uses $clog2(N) bits for threshold addressing in the AXI interface,
-            # so the address space per channel is 2^clog2(n_thres_steps).
-            # For N=1, clog2(1)=0, so only 1 slot per channel.
-            width_padded = 1 << max(0, math.ceil(math.log2(n_thres_steps)))
-            thresh_padded = np.zeros((thresholds.shape[0], width_padded))
-            thresh_padded[: thresholds.shape[0], :n_thres_steps] = thresholds[:, :n_thres_steps]
-            thresh_stream = []
-            bw_hexdigit = roundup_to_integer_multiple(wdt.bitwidth(), 32)
-            padding = np.zeros(width_padded, dtype=np.int32)
-
-            chan_ind = 0
-            cf = num_channels // pe
-            for fold in range(cf):
-                for c in range(2 ** (pe - 1).bit_length()):
-                    if (c == 0 or c % pe != 0) and c < pe:
-                        for t in thresh_padded[chan_ind]:
-                            t_packed = pack_innermost_dim_as_hex_string(
-                                [t], wdt, bw_hexdigit, prefix=""
-                            ).item()
-                            thresh_stream.append(t_packed)
-                        chan_ind += 1
-                    else:
-                        for z in padding:
-                            t_packed = pack_innermost_dim_as_hex_string(
-                                [z], wdt, bw_hexdigit, prefix=""
-                            ).item()
-                            thresh_stream.append(t_packed)
-            with open(weight_file_name, "w") as f:
-                for val in thresh_stream:
-                    f.write(val + "\n")
+            self.make_runtime_weight_file(weights, weight_file_name)
         elif weight_file_mode == "internal_embedded":
-            # add dummy dimension as final dimension (that's what gets packed with next call)
-            t_expand = np.expand_dims(thresholds, axis=-1)
+            path = os.path.dirname(weight_file_name) or os.getcwd()
+            wdt = self.get_input_datatype(1)
             bw_hexdigit = roundup_to_integer_multiple(wdt.bitwidth(), 4)
-            t_packed = pack_innermost_dim_as_hex_string(
-                t_expand,
-                wdt,
-                bw_hexdigit,
-                prefix="",
-            )
-            # If a single threshold value is found, broadcast the value
-            if t_packed.shape[0] == 1:
-                t_packed = np.broadcast_to(t_packed, (pe, expected_thresholds))
-                num_channels = pe
-            channel_fold = int(num_channels / pe)
-
-            for stage in range(o_bitwidth):
-                sn = o_bitwidth - stage - 1
-                for pe_value in range(pe):
+            for stage, threshs in enumerate(self.get_stage_thresholds(weights)):
+                packed = pack_innermost_dim_as_hex_string(
+                    np.expand_dims(threshs, axis=-1), wdt, bw_hexdigit, prefix=""
+                )
+                for pe_value in range(packed.shape[0]):
                     thresh_file = path + "/%s_threshs_%s_%s.dat" % (
                         self.onnx_node.name,
                         pe_value,
                         stage,
                     )
-                    threshs = np.zeros([channel_fold * (2**stage)], dtype="object")
-                    for ch in range(channel_fold):
-                        for i in range(2**stage):
-                            threshs[(ch << stage) + i] = t_packed[ch * pe + pe_value][
-                                (i << (o_bitwidth - stage)) + 2**sn - 1
-                            ]
                     with open(thresh_file, "w") as f:
-                        for val in threshs:
+                        for val in packed[pe_value]:
                             f.write(val + "\n")
-
-    def minimize_weight_bit_width(self, model, datatype_only=False):
-        """Minimize threshold datatype, with RTL-specific adjustments.
-
-        The RTL implementation saturates inputs to the threshold datatype range
-        when the threshold datatype is narrower than the input datatype. To ensure
-        correct comparisons at saturation boundaries, the threshold datatype must
-        be able to represent [min_threshold - 1 : max_threshold].
-
-        Parameters
-        ----------
-        datatype_only : bool
-            If True, skip value-based minimization. See base class.
-        """
-        tdt = super().minimize_weight_bit_width(model, datatype_only=datatype_only)
-
-        # Check if we need RTL-specific adjustments
-        idt = self.get_input_datatype(0)
-        if not idt.is_integer() or not tdt.is_integer():
-            return tdt
-
-        # If threshold datatype is smaller than input datatype, we need to ensure
-        # it can represent min_threshold - 1 to handle RTL saturation correctly
-        if tdt.bitwidth() < idt.bitwidth():
-            thresholds = model.get_initializer(self.onnx_node.input[1])
-            min_threshold = np.float64(thresholds.min())
-            max_threshold = np.float64(thresholds.max())
-            min_required = min_threshold - 1
-            max_required = max_threshold
-
-            # Compute the new datatype that can represent the extended range
-            if min_required < 0:
-                if abs(min_required) > max_required:
-                    new_tdt = DataType.get_smallest_possible(min_required)
-                else:
-                    new_tdt = DataType.get_smallest_possible(-max_required - 1)
-            else:
-                if idt.signed():
-                    new_tdt = DataType.get_smallest_possible(-max_required - 1)
-                else:
-                    new_tdt = DataType.get_smallest_possible(max_required)
-
-            # Only update if the new datatype is wider
-            if new_tdt.bitwidth() > tdt.bitwidth():
-                threshold_tensor = self.get_hw_compatible_threshold_tensor(thresholds)
-                assert np.vectorize(new_tdt.allowed)(
-                    threshold_tensor
-                ).all(), "Thresholds can't be expressed with type %s" % str(new_tdt)
-                self.set_nodeattr("weightDataType", new_tdt.name)
-                model.set_tensor_datatype(self.onnx_node.input[1], new_tdt)
-                return new_tdt
-
-        return tdt
+        else:
+            raise Exception("Unknown weight_file_mode")

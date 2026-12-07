@@ -31,6 +31,7 @@ import pytest
 
 import copy
 import importlib_resources as importlib
+import json
 import numpy as np
 import onnx
 import onnx.numpy_helper as nph
@@ -40,20 +41,29 @@ import torchvision.transforms.functional as torchvision_util
 import warnings
 import xml.etree.ElementTree as ET
 from brevitas_examples import bnn_pynq, imagenet_classification
+from numpy.typing import NDArray
+from onnx import TensorProto, helper
+from PIL.Image import Image as PILImage
 from pkgutil import get_data
+from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.general import GiveUniqueNodeNames
+from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
+from typing import Any
 
 from finn.core.onnx_exec import execute_onnx
 from finn.transformation.fpgadataflow.alveo_build import VitisLink, VitisOptStrategy
 from finn.transformation.fpgadataflow.annotate_cycles import AnnotateCycles
+from finn.transformation.fpgadataflow.compile_cppsim import CompileCppSim
 from finn.transformation.fpgadataflow.derive_characteristic import (
     DeriveTokenAccessVectors,
     JustInTimeSynthesize,
 )
 from finn.transformation.fpgadataflow.fifo_sizing.tav import load_tav_npy
 from finn.transformation.fpgadataflow.make_pynq_proj import PYNQBuild
+from finn.transformation.fpgadataflow.prepare_cppsim import PrepareCppSim
+from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.util.basic import (
     make_build_dir,
@@ -80,7 +90,7 @@ example_map = {
 }
 
 
-def get_test_model(netname, wbits, abits, pretrained):
+def get_test_model(netname: str, wbits: int, abits: int, pretrained: bool) -> Any:
     """Returns the model specified by input arguments from the Brevitas BNN-PYNQ
     test networks. Pretrained weights loaded if pretrained is True."""
     model_cfg = (netname, wbits, abits)
@@ -89,31 +99,31 @@ def get_test_model(netname, wbits, abits, pretrained):
     return fc.eval()
 
 
-def get_test_model_trained(netname, wbits, abits):
+def get_test_model_trained(netname: str, wbits: int, abits: int) -> Any:
     "get_test_model with pretrained=True"
     return get_test_model(netname, wbits, abits, pretrained=True)
 
 
-def get_test_model_untrained(netname, wbits, abits):
+def get_test_model_untrained(netname: str, wbits: int, abits: int) -> Any:
     "get_test_model with pretrained=False"
     return get_test_model(netname, wbits, abits, pretrained=False)
 
 
-def get_topk(vec, k):
+def get_topk(vec: NDArray[Any], k: int) -> NDArray[Any]:
     "Return indices of the top-k values in given array vec (treated as 1D)."
     return np.flip(vec.flatten().argsort())[:k]
 
 
-def soft_verify_topk(invec, idxvec, k):
+def soft_verify_topk(invec: NDArray[Any], idxvec: NDArray[Any], k: int) -> bool:
     """Check that the topK indices provided actually point to the topK largest
     values in the input vector"""
     np_topk = np.flip(invec.flatten().argsort())[:k]
     soft_expected = invec.flatten()[np_topk.astype(np.int_).flatten()]
     soft_produced = invec.flatten()[idxvec.astype(np.int_).flatten()]
-    return (soft_expected == soft_produced).all()
+    return bool((soft_expected == soft_produced).all())
 
 
-def load_test_checkpoint_or_skip(filename):
+def load_test_checkpoint_or_skip(filename: str) -> ModelWrapper:
     "Try to load given .onnx and return ModelWrapper, else skip current test."
     if os.path.isfile(filename):
         model = ModelWrapper(filename)
@@ -146,11 +156,11 @@ def make_runtime_weight_stream(op_inst, weights):
     return weight_stream
 
 
-def get_build_env(board, target_clk_ns):
+def get_build_env(board: str, target_clk_ns: float) -> dict[str, Any]:
     """Get board-related build environment for testing. Only relevant for bnn_pynq tests
     - board = any from pynq_part_map, vitis_part_map
     """
-    ret = {}
+    ret: dict[str, Any] = {}
     if board in pynq_part_map:
         ret["toolchain"] = "pynq"
         ret["part"] = pynq_part_map[board]
@@ -167,11 +177,12 @@ def get_build_env(board, target_clk_ns):
     return ret
 
 
-def get_example_input(topology):
+def get_example_input(topology: str) -> NDArray[Any]:
     "Get example numpy input tensor for given topology."
 
     if "fc" in topology:
         raw_i = get_data("qonnx.data", "onnx/mnist-conv/test_data_set_0/input_0.pb")
+        assert raw_i is not None, "Could not load test data"
         onnx_tensor = onnx.load_tensor_from_string(raw_i)
         return nph.to_array(onnx_tensor)
     elif topology == "cnv":
@@ -183,7 +194,9 @@ def get_example_input(topology):
         raise Exception("Unknown topology, can't return example input")
 
 
-def get_trained_network_and_ishape(topology, wbits, abits):
+def get_trained_network_and_ishape(
+    topology: str, wbits: int, abits: int
+) -> tuple[Any, tuple[int, int, int, int]]:
     "Return (trained_model, shape) for given BNN-PYNQ test config."
 
     topology_to_ishape = {
@@ -196,22 +209,81 @@ def get_trained_network_and_ishape(topology, wbits, abits):
     return (model, ishape)
 
 
-def execute_parent(parent_path, child_path, input_tensor_npy, return_full_ctx=False):
-    """Execute parent model containing a single StreamingDataflowPartition by
-    replacing it with the model at child_path and return result."""
+def execute_parent(
+    parent_path: str,
+    child_path: str,
+    input_tensor_npy: NDArray[Any],
+    return_full_ctx: bool = False,
+    batch_child: bool = False,
+) -> NDArray[Any] | dict[str, Any] | list[dict[str, Any]]:
+    """Execute a parent model containing one StreamingDataflowPartition.
+
+    With ``batch_child=True``, parent processing keeps its compiled batch-one
+    shapes while the partition child receives all preprocessed frames at once.
+    A full-context batched call returns one parent context per frame as a list.
+    """
 
     parent_model = load_test_checkpoint_or_skip(parent_path)
     iname = parent_model.get_first_global_in()
     oname = parent_model.get_first_global_out()
     sdp_node = parent_model.get_nodes_by_op_type("StreamingDataflowPartition")[0]
-    sdp_node = getCustomOp(sdp_node)
-    sdp_node.set_nodeattr("model", child_path)
-    sdp_node.set_nodeattr("return_full_exec_context", 1 if return_full_ctx else 0)
-    ret = execute_onnx(parent_model, {iname: input_tensor_npy}, True)
+    sdp_inst = getCustomOp(sdp_node)
+    sdp_inst.set_nodeattr("model", child_path)
+    sdp_inst.set_nodeattr("return_full_exec_context", 1 if return_full_ctx else 0)
+
+    batch_size = input_tensor_npy.shape[0]
+    if not batch_child or batch_size == 1:
+        ret = execute_onnx(parent_model, {iname: input_tensor_npy}, True)
+        if return_full_ctx:
+            return ret
+        else:
+            return ret[oname]
+
+    sdp_index = parent_model.get_node_index(sdp_node)
+    frame_contexts = []
+    for batch_index in range(batch_size):
+        frame_input = input_tensor_npy[batch_index : batch_index + 1]
+        if sdp_index == 0:
+            frame_context = parent_model.make_empty_exec_context()
+            frame_context[iname] = frame_input
+        else:
+            frame_context = execute_onnx(
+                parent_model,
+                {iname: frame_input},
+                True,
+                end_node=parent_model.graph.node[sdp_index - 1],
+            )
+        frame_contexts.append(frame_context)
+
+    # The partition only reads its declared inputs, so it does not need the full
+    # parent execution contexts.
+    partition_context = {
+        name: np.concatenate([context[name] for context in frame_contexts], axis=0)
+        for name in sdp_node.input
+    }
+    sdp_inst.execute_node(partition_context, parent_model.graph)
+
+    for output_name in sdp_node.output:
+        batched_output = partition_context[output_name]
+        for batch_index, frame_context in enumerate(frame_contexts):
+            frame_context[output_name] = batched_output[batch_index : batch_index + 1]
+
+    if sdp_index + 1 < len(parent_model.graph.node):
+        suffix_start = parent_model.graph.node[sdp_index + 1]
+        for batch_index, frame_context in enumerate(frame_contexts):
+            resume_context = {
+                name: value for name, value in frame_context.items() if value is not None
+            }
+            frame_contexts[batch_index] = execute_onnx(
+                parent_model,
+                resume_context,
+                True,
+                start_node=suffix_start,
+            )
+
     if return_full_ctx:
-        return ret
-    else:
-        return ret[oname]
+        return frame_contexts
+    return np.concatenate([context[oname] for context in frame_contexts], axis=0)
 
 
 def stage_hw_deployment(deploy_dir, board, model_title, input_npy, reference_npy):
@@ -235,13 +307,13 @@ def stage_hw_deployment(deploy_dir, board, model_title, input_npy, reference_npy
     return deployment_dir
 
 
-def resize_smaller_side(target_pixels, img):
+def resize_smaller_side(target_pixels: int, img: PILImage) -> PILImage:
     """Resizes smallest side of image to target pixels and resizes larger side with
     same ratio. Expects a PIL image."""
     return torchvision_util.resize(img, target_pixels)
 
 
-def crop_center(size, img):
+def crop_center(size: int, img: PILImage) -> PILImage:
     """Crop central size*size window out of a PIL image."""
     return torchvision_util.center_crop(img, size)
 
@@ -497,3 +569,165 @@ def tree_model_test_up_to_rotation(
         length_const,
     )
     return ok
+
+
+def make_mvau_node(name, inputs, output, impl, mw, mh, idt, wdt, odt, **attrs):
+    """MVAU_hls/MVAU_rtl node (`impl`) on a 1x3x3 input with the given shapes and types."""
+    return helper.make_node(
+        "MVAU_" + impl,
+        inputs,
+        [output],
+        name=name,
+        domain="finn.custom_op.fpgadataflow." + impl,
+        backend="fpgadataflow",
+        MW=mw,
+        MH=mh,
+        inputDataType=idt.name,
+        weightDataType=wdt.name,
+        outputDataType=odt.name,
+        numInputVectors=[1, 3, 3],
+        **attrs,
+    )
+
+
+def make_pumped_chain_model(mw=16, mh=16, pe=4, simd=4):
+    """MVAU chain with all pumping variants next to non-pumped nodes:
+    MVAU_rtl (pumpedCompute) -> Thresholding_rtl (not pumped) -> MVAU_hls
+    (pumpedMemory, fused activation) -> MVAU_rtl (pumpedCompute and pumpedMemory).
+    All weights are internal_decoupled (on-chip memstream)."""
+    idt = wdt = adt = DataType["INT4"]
+    acc = DataType["INT32"]
+    n_steps = adt.get_num_possible_values() - 1
+    shape_in = [1, 3, 3, mw]
+    shape_out = [1, 3, 3, mh]
+    common = {"PE": pe, "SIMD": simd, "mem_mode": "internal_decoupled"}
+    nodes = [
+        make_mvau_node(
+            "mvau0",
+            ["inp", "w0"],
+            "mm0",
+            "rtl",
+            mw,
+            mh,
+            idt,
+            wdt,
+            acc,
+            noActivation=1,
+            pumpedCompute=1,
+            **common,
+        ),
+        helper.make_node(
+            "Thresholding_rtl",
+            ["mm0", "thr0"],
+            ["act0"],
+            name="thr0",
+            domain="finn.custom_op.fpgadataflow.rtl",
+            backend="fpgadataflow",
+            NumChannels=mh,
+            PE=pe,
+            inputDataType=acc.name,
+            weightDataType="INT33",
+            outputDataType=adt.name,
+            ActVal=int(adt.min()),
+            numSteps=n_steps,
+            numInputVectors=[1, 3, 3],
+        ),
+        make_mvau_node(
+            "mvau1",
+            ["act0", "w1", "thr1"],
+            "act1",
+            "hls",
+            mh,
+            mh,
+            adt,
+            wdt,
+            adt,
+            noActivation=0,
+            ActVal=int(adt.min()),
+            pumpedMemory=1,
+            **common,
+        ),
+        make_mvau_node(
+            "mvau2",
+            ["act1", "w2"],
+            "outp",
+            "rtl",
+            mh,
+            mh,
+            adt,
+            wdt,
+            acc,
+            noActivation=1,
+            pumpedCompute=1,
+            pumpedMemory=1,
+            **common,
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes=nodes,
+        name="pumped_chain",
+        inputs=[helper.make_tensor_value_info("inp", TensorProto.FLOAT, shape_in)],
+        outputs=[helper.make_tensor_value_info("outp", TensorProto.FLOAT, shape_out)],
+        value_info=[
+            helper.make_tensor_value_info(t, TensorProto.FLOAT, shape_out)
+            for t in ["mm0", "act0", "act1"]
+        ],
+    )
+    model = ModelWrapper(qonnx_make_model(graph, producer_name="pumped-chain"))
+    model.set_initializer("w0", gen_finn_dt_tensor(wdt, (mw, mh)))
+    model.set_initializer("w1", gen_finn_dt_tensor(wdt, (mh, mh)))
+    model.set_initializer("w2", gen_finn_dt_tensor(wdt, (mh, mh)))
+    # thresholds within the accumulator range, so that the activations vary
+    acc_max = mw * 64
+    thr0 = np.sort(np.random.randint(-acc_max // 4, acc_max // 4, (1, n_steps)), axis=1)
+    thr1 = np.sort(np.random.randint(-acc_max // 4, acc_max // 4, (mh, n_steps)), axis=1)
+    model.set_initializer("thr0", thr0.astype(np.float32))
+    model.set_initializer("thr1", thr1.astype(np.float32))
+    for t, dt in [
+        ("inp", idt),
+        ("w0", wdt),
+        ("w1", wdt),
+        ("w2", wdt),
+        ("mm0", acc),
+        ("thr0", acc),
+        ("act0", adt),
+        ("thr1", acc),
+        ("act1", adt),
+        ("outp", acc),
+    ]:
+        model.set_tensor_datatype(t, dt)
+    return model
+
+
+def cppsim_reference(model, x):
+    """Output of the (single-input, single-output) model in cppsim."""
+    model = model.transform(SetExecMode("cppsim"))
+    model = model.transform(PrepareCppSim())
+    model = model.transform(CompileCppSim())
+    return execute_onnx(model, {model.graph.input[0].name: x})[model.graph.output[0].name]
+
+
+def bd_nets(bd_file):
+    """Map each net of a block design file to the set of pins/ports it connects."""
+    with open(bd_file) as f:
+        design = json.load(f)["design"]
+    return {name: set(net["ports"]) for name, net in design.get("nets", {}).items()}
+
+
+def assert_memory_inferred(util: dict, ram_style: str, bits: int) -> None:
+    """Asserts that synthesis mapped a memory of ``bits`` bits to memory
+    primitives: the requested kind is present ("block": BRAM, "ultra": URAM,
+    "distributed": LUTRAM, "auto": any of them), and fewer than ``bits // 2``
+    flip-flops are used, so the memory was not built from registers.
+
+    ``util`` is a resource count as returned by
+    ``finn.util.vivado.synth_ooc_utilization``.
+    """
+    counts = {
+        "block": util.get("BRAM_18K", 0) + util.get("BRAM_36K", 0),
+        "ultra": util.get("URAM", 0),
+        "distributed": util.get("LUTRAM", 0),
+    }
+    present = sum(counts.values()) if ram_style == "auto" else counts[ram_style]
+    assert present > 0, f"no {ram_style} memory inferred: {util}"
+    assert util.get("FF", 0) < bits // 2, f"memory of {bits} bits built from registers: {util}"

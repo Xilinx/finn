@@ -27,6 +27,7 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
+import logging
 import numpy as np
 import qonnx.core.data_layout as DataLayout
 import warnings
@@ -46,6 +47,9 @@ from qonnx.util.onnx import nchw_to_nhwc
 # Module containing specializations of elementwise binary operations
 import finn.custom_op.fpgadataflow.elementwise_binary as elementwise_binary
 from finn.util.basic import resolve_resize_param_input
+from finn.util.fpgadataflow import is_fpgadataflow_node
+
+log = logging.getLogger(__name__)
 
 
 class InferConvInpGen(Transformation):
@@ -233,6 +237,13 @@ class InferThresholdingLayer(Transformation):
                     thl_output = nchw_to_nhwc(thl_output, model, node_ind, reverse=True)
                     node_ind += 1
 
+                # The binary search of Thresholding_rtl needs non-decreasing thresholds
+                # per channel. Sorting never changes the result as the count of
+                # thresholds below an input is invariant under their permutation.
+                thresholds = model.get_initializer(thl_threshold)
+                if thresholds is not None and (np.diff(thresholds, axis=-1) < 0).any():
+                    model.set_initializer(thl_threshold, np.sort(thresholds, axis=-1))
+
                 # now safe to assume number of channels is in last dimension
                 ifc = int(thl_in_shape[-1])
                 # create node with no parallelization first
@@ -304,10 +315,51 @@ class InferPWPolyFLayer(Transformation):
         return init.size == 1 and abs(float(init.flat[0]) - value) < tol
 
     def _match_erf_gelu(self, model, erf_node):
-        """Match Erf-based GELU: Div(x,sqrt(2))→Erf→Add(_,1)→Mul(0.5,_)→Mul(x,_).
-        Returns (pwp_input, pwp_output, nodes_to_remove) or None."""
+        """Match Erf-based GELU: Div(x,sqrt(2))→Erf→Add(_,1)→Mul(0.5,_)→Mul(x,_),
+        or with the final multiplications swapped: …→Add(_,1)→Mul(x,_)→Mul(0.5,_).
+
+        Also the Streamline leaves:
+        Mul(x,1/sqrt(2))→Erf→Mul(_,0.5)→Add(_,0.5)→Mul(x,_).
+        Returns (pwp_input, pwp_output, nodes_to_remove) or None.
+        """
+        prod = model.find_producer(erf_node.input[0])
+        # the match removes the producer of the Erf input, so the Erf must be its only consumer
+        if prod is not None and len(model.find_consumers(prod.output[0])) != 1:
+            return None
+        # ConvertDivToMul + MoveAddPastMul: Mul(x, 1/sqrt(2)) → Erf → Mul(_, 0.5) → Add(_, 0.5)
+        if prod is not None and prod.op_type == "Mul":
+            inv_sqrt2 = 1.0 / 1.4142135
+            if self._is_const_scalar(model, prod.input[1], inv_sqrt2):
+                gelu_input = prod.input[0]
+            elif self._is_const_scalar(model, prod.input[0], inv_sqrt2):
+                gelu_input = prod.input[1]
+            else:
+                return None
+            erf_consumers = model.find_consumers(erf_node.output[0])
+            if len(erf_consumers) != 1 or erf_consumers[0].op_type != "Mul":
+                return None
+            mul_half = erf_consumers[0]
+            other_mul_half = [i for i in mul_half.input if i != erf_node.output[0]]
+            if len(other_mul_half) != 1 or not self._is_const_scalar(model, other_mul_half[0], 0.5):
+                return None
+            half_consumers = model.find_consumers(mul_half.output[0])
+            if len(half_consumers) != 1 or half_consumers[0].op_type != "Add":
+                return None
+            add_node = half_consumers[0]
+            other_add = [i for i in add_node.input if i != mul_half.output[0]]
+            if len(other_add) != 1 or not self._is_const_scalar(model, other_add[0], 0.5):
+                return None
+            add_consumers = model.find_consumers(add_node.output[0])
+            if len(add_consumers) != 1 or add_consumers[0].op_type != "Mul":
+                return None
+            mul_x = add_consumers[0]
+            other_mul_x = [i for i in mul_x.input if i != add_node.output[0]]
+            if len(other_mul_x) != 1 or other_mul_x[0] != gelu_input:
+                return None
+            return (gelu_input, mul_x.output[0], [prod, erf_node, mul_half, add_node, mul_x])
+
         # backward: Erf input must come from Div(x, sqrt(2))
-        div_node = model.find_producer(erf_node.input[0])
+        div_node = prod
         if div_node is None or div_node.op_type != "Div":
             return None
         if self._is_const_scalar(model, div_node.input[1], 1.4142135):
@@ -326,26 +378,38 @@ class InferPWPolyFLayer(Transformation):
         if len(other_add) != 1 or not self._is_const_scalar(model, other_add[0], 1.0):
             return None
 
-        # Add → Mul(0.5, _)
+        # Multiplication is associative, and both export orders occur in practice.
         add_consumers = model.find_consumers(add_node.output[0])
         if len(add_consumers) != 1 or add_consumers[0].op_type != "Mul":
             return None
-        mul_half = add_consumers[0]
-        other_mul_half = [i for i in mul_half.input if i != add_node.output[0]]
-        if len(other_mul_half) != 1 or not self._is_const_scalar(model, other_mul_half[0], 0.5):
+        first_mul = add_consumers[0]
+        other_first_mul = [i for i in first_mul.input if i != add_node.output[0]]
+        if len(other_first_mul) != 1:
+            return None
+        other_first_mul = other_first_mul[0]
+
+        first_mul_consumers = model.find_consumers(first_mul.output[0])
+        if len(first_mul_consumers) != 1 or first_mul_consumers[0].op_type != "Mul":
+            return None
+        second_mul = first_mul_consumers[0]
+        other_second_mul = [i for i in second_mul.input if i != first_mul.output[0]]
+        if len(other_second_mul) != 1:
+            return None
+        other_second_mul = other_second_mul[0]
+
+        # Variant A: Add → Mul(0.5, _) → Mul(x, _)
+        if self._is_const_scalar(model, other_first_mul, 0.5):
+            if other_second_mul != gelu_input:
+                return None
+        # Variant B: Add → Mul(x, _) → Mul(0.5, _)
+        elif other_first_mul == gelu_input:
+            if not self._is_const_scalar(model, other_second_mul, 0.5):
+                return None
+        else:
             return None
 
-        # Mul(0.5,_) → Mul(x, _)
-        half_consumers = model.find_consumers(mul_half.output[0])
-        if len(half_consumers) != 1 or half_consumers[0].op_type != "Mul":
-            return None
-        mul_x = half_consumers[0]
-        other_mul_x = [i for i in mul_x.input if i != mul_half.output[0]]
-        if len(other_mul_x) != 1 or other_mul_x[0] != gelu_input:
-            return None
-
-        nodes_to_remove = [div_node, erf_node, add_node, mul_half, mul_x]
-        return (gelu_input, mul_x.output[0], nodes_to_remove)
+        nodes_to_remove = [div_node, erf_node, add_node, first_mul, second_mul]
+        return (gelu_input, second_mul.output[0], nodes_to_remove)
 
     @staticmethod
     def _make_pwpolyf_node(pwp_input, pwp_output, func, in_shape, idt, name, K=3, degree=2):
@@ -466,8 +530,8 @@ class InferPWPolyFLayer(Transformation):
                     graph.node.remove(nd)
                 graph_modified = True
 
-            # Case 4: Erf-based GELU (dynamo=True / opset < 20)
-            # Div(x, sqrt(2)) → Erf → Add(_, 1) → Mul(0.5, _) → Mul(x, _)
+            # Case 4: Erf-based GELU (dynamo=True / opset < 20), in export form
+            # or the fixed point Streamline leaves behind.
             elif node.op_type == "Erf":
                 match = self._match_erf_gelu(model, node)
                 if match is None:
@@ -496,15 +560,24 @@ class InferPWPolyFLayer(Transformation):
         return (model, graph_modified)
 
 
-def _check_uniform_thresholds(thresholds, rtol=1e-2):
+def _check_uniform_thresholds(thresholds, ulp_tol=4):
     """Check if thresholds have uniform (equal) step sizes per channel.
 
     For requant conversion, thresholds must be uniform (equal step sizes)
     within each channel. Different channels may have different step sizes.
+    A channel is uniform if all its thresholds lie within ``ulp_tol`` float32
+    ulp of their least-squares line and that line rises by more than this
+    tolerance over the channel; equal thresholds have no step to derive a
+    scale from.
+
+    The check expects the float thresholds of streamlining: the builder runs
+    InferRequantLayer before RoundAndClipThresholds. Thresholds already rounded
+    to integers are only recognised if the step itself is an integer.
 
     Args:
         thresholds: numpy array of shape (num_channels, num_thresholds)
-        rtol: relative tolerance for comparing step sizes (default 1%)
+        ulp_tol: largest distance from the least-squares line, in float32 ulp
+            of the largest threshold (default 4)
 
     Returns:
         tuple: (is_uniform, step_sizes, first_thresholds) where:
@@ -522,22 +595,21 @@ def _check_uniform_thresholds(thresholds, rtol=1e-2):
     step_sizes = []
     first_thresholds = []
     is_uniform = True
+    idx = np.arange(num_thresholds)
 
     for ch in range(num_channels):
-        ch_thresholds = np.sort(thresholds[ch])
-        diffs = np.diff(ch_thresholds)
-
-        if len(diffs) > 0:
-            step_size = diffs[0]
-            step_sizes.append(step_size)
-            first_thresholds.append(ch_thresholds[0])
-
-            # Check if all steps are equal (within tolerance)
-            if not np.allclose(diffs, step_size, rtol=rtol):
-                is_uniform = False
-        else:
-            step_sizes.append(1.0)
-            first_thresholds.append(ch_thresholds[0])
+        ch_thresholds = np.sort(thresholds[ch]).astype(np.float64)
+        # least-squares line through all thresholds: the first gap alone carries the
+        # float32 rounding of two thresholds, which drifts over many steps
+        step_size, first_threshold = np.polyfit(idx, ch_thresholds, 1)
+        step_sizes.append(step_size)
+        first_thresholds.append(first_threshold)
+        residual = np.abs(ch_thresholds - (first_threshold + idx * step_size))
+        tol = ulp_tol * np.spacing(np.float32(np.abs(ch_thresholds).max()))
+        # the rise over the channel must exceed the noise, or the step is rounding
+        # noise of equal thresholds (np.polyfit does not return exactly 0 for them)
+        if step_size * (num_thresholds - 1) <= tol or residual.max() > tol:
+            is_uniform = False
 
     return is_uniform, np.array(step_sizes), np.array(first_thresholds)
 
@@ -636,6 +708,11 @@ class InferRequantLayer(Transformation):
 
                 if not is_uniform:
                     # Thresholds are not uniform, cannot use requant
+                    log.info(
+                        "%s: thresholds not uniform within float32 tolerance, "
+                        "kept for Thresholding instead of Requant",
+                        node.name,
+                    )
                     continue
 
                 # Check MultiThreshold out_scale and out_bias
@@ -872,8 +949,6 @@ class InferUpsample(Transformation):
                     inputDataType=inputDataType,
                     batchSize=batchSize,
                     name="UpsampleNearestNeighbour_" + n.name,
-                    cpp_interface="hls_vector",
-                    hls_style="freerunning",
                 )
 
                 # Remove the old node
@@ -951,8 +1026,6 @@ class InferDuplicateStreamsLayer(Transformation):
                 NumOutputStreams=n_outputs,
                 outFIFODepths=[2] * n_outputs,
                 name="DuplicateStreams_" + output_tensor,
-                cpp_interface="hls_vector",
-                hls_style="freerunning",
             )
 
             graph.node.insert(0, dup_node)
@@ -1020,8 +1093,6 @@ class InferDuplicateStreamsLayer(Transformation):
                         NumOutputStreams=n_outputs,
                         outFIFODepths=[2] * n_outputs,
                         name="DuplicateStreams_" + node.name,
-                        cpp_interface="hls_vector",
-                        hls_style="freerunning",
                     )
 
                     graph.node.insert(node_ind, dup_node)
@@ -1078,8 +1149,8 @@ class InferChannelwiseLinearLayer(Transformation):
         return InferElementwiseBinaryOperation().apply(model)
 
 
-class InferLabelSelectLayer(Transformation):
-    """Convert any TopK into a LabelSelect HW layer."""
+class InferTopKLayer(Transformation):
+    """Convert any TopK into an HWTopK layer (indices output only)."""
 
     def apply(self, model):
         graph = model.graph
@@ -1111,9 +1182,9 @@ class InferLabelSelectLayer(Transformation):
 
                 k = model.get_initializer(k_input)[0]
 
-                # create and insert new LabelSelect node
+                # create and insert new HWTopK node
                 new_node = helper.make_node(
-                    "LabelSelect",
+                    "HWTopK",
                     [fc_input],
                     [idx_output],
                     domain="finn.custom_op.fpgadataflow",
@@ -1123,7 +1194,7 @@ class InferLabelSelectLayer(Transformation):
                     K=k,
                     inputDataType=idt.name,
                     numInputVectors=num_inp_vecs,
-                    name="LabelSelect_" + node.name,
+                    name="HWTopK_" + node.name,
                 )
                 graph.node.insert(node_ind, new_node)
                 # remove old node
@@ -1365,7 +1436,6 @@ class InferPool(Transformation):
                     AccumBits=accum_bits,
                     Size=pool_size_param,
                     BatchSize=1,
-                    cpp_interface="hls_vector",
                     name="Pool_" + node.name,
                 )
 
@@ -1493,8 +1563,6 @@ class InferConcatLayer(Transformation):
                     inputDataTypes=[model.get_tensor_datatype(x).name for x in node.input],
                     numInputVectors=inp_vec,
                     inFIFODepths=[2] * len(node.input),
-                    cpp_interface="hls_vector",
-                    hls_style="freerunning",
                 )
                 graph.node.insert(node_ind, new_node)
                 # remove old node
@@ -1558,8 +1626,6 @@ class InferSplitLayer(Transformation):
                     backend="fpgadataflow",
                     name="StreamingSplit_" + node.name,
                     SIMD=1,
-                    cpp_interface="hls_vector",
-                    hls_style="freerunning",
                     ChannelsPerStream=channels_per_stream,
                     inputDataType=model.get_tensor_datatype(node.input[0]).name,
                     numInputVectors=inp_vec,
@@ -1771,7 +1837,9 @@ class InferPad1DLayer(Transformation):
                 continue
 
             idt = model.get_tensor_datatype(stream_name)
-            if idt is None or not idt.is_integer():
+            if idt is None or (
+                not idt.is_integer() and idt not in [DataType["FLOAT16"], DataType["FLOAT32"]]
+            ):
                 continue
 
             const_dtypes_valid = True
@@ -2640,8 +2708,9 @@ class InferElementwiseBinaryOperation(Transformation):
                 break
         # Re-do shape and data type annotations after potential changes to the
         # model graph
-        model = model.transform(InferShapes())
-        model = model.transform(InferDataTypes())
+        if graph_modified:
+            model = model.transform(InferShapes())
+            model = model.transform(InferDataTypes())
         # Return the transformed model and indicate whether the graph actually
         # has been transformed
         return model, graph_modified
@@ -2731,8 +2800,9 @@ class InferReLUAsElementwiseMax(Transformation):
                 break
         # Re-do shape and data type annotations after potential changes to the
         # model graph
-        model = model.transform(InferShapes())
-        model = model.transform(InferDataTypes())
+        if graph_modified:
+            model = model.transform(InferShapes())
+            model = model.transform(InferDataTypes())
         # Return the transformed model and indicate whether the graph actually
         # has been transformed
         return model, graph_modified
@@ -2986,13 +3056,88 @@ class InferCrop(Transformation):
                     CropWest=crop_west,
                     CropSouth=crop_south,
                     numInputVectors=num_inp_vec,
-                    cpp_interface="hls_vector",
-                    hls_style="freerunning",
                 )
                 graph.node.insert(node_ind, new_node)
                 graph.node.remove(n)
                 graph_modified = True
 
+        if graph_modified:
+            model = model.transform(InferShapes())
+            model = model.transform(InferDataTypes())
+        return (model, graph_modified)
+
+
+class InferStreamingReshape(Transformation):
+    """Convert Reshape, Flatten, Squeeze and Unsqueeze between hardware layers
+    into StreamingReshape layers.
+
+    These operators keep the row-major order of a tensor's elements, which is
+    the order a FINN stream carries them in, so in hardware they are a wire. A
+    chain of consecutive shape operators becomes a single layer.
+
+    Only shape operators with static shapes are converted, and only if their
+    producer and all their consumers are hardware layers. Shape operators at the
+    edge of the dataflow region stay in software as before.
+    """
+
+    SHAPE_OPS = ("Reshape", "Flatten", "Squeeze", "Unsqueeze")
+
+    def _is_static_shape_op(self, model, node):
+        if node is None or node.op_type not in self.SHAPE_OPS or node.domain not in ("", "ai.onnx"):
+            return False
+        # the shape (Reshape) or axes (Squeeze/Unsqueeze from opset 13) input
+        if any(model.get_initializer(name) is None for name in node.input[1:] if name):
+            return False
+        ishape = model.get_tensor_shape(node.input[0])
+        oshape = model.get_tensor_shape(node.output[0])
+        if not ishape or not oshape:
+            return False
+        return np.prod(ishape) == np.prod(oshape)
+
+    def _single_consumer(self, model, tensor):
+        consumers = model.find_consumers(tensor)
+        return consumers[0] if consumers is not None and len(consumers) == 1 else None
+
+    def apply(self, model):
+        graph = model.graph
+        graph_outputs = {x.name for x in graph.output}
+        graph_modified = False
+        for node in list(graph.node):
+            if not self._is_static_shape_op(model, node):
+                continue
+            producer = model.find_producer(node.input[0])
+            # A later member of a chain is converted together with its head. Once
+            # converted, its input tensor has no producer any more.
+            if not is_fpgadataflow_node(producer):
+                continue
+            chain = [node]
+            while chain[-1].output[0] not in graph_outputs:
+                successor = self._single_consumer(model, chain[-1].output[0])
+                if not self._is_static_shape_op(model, successor):
+                    break
+                chain.append(successor)
+            out = chain[-1].output[0]
+            consumers = model.find_consumers(out)
+            if out in graph_outputs or not consumers:
+                continue
+            if not all(is_fpgadataflow_node(x) for x in consumers):
+                continue
+            inp = node.input[0]
+            new_node = helper.make_node(
+                "StreamingReshape",
+                [inp],
+                [out],
+                domain="finn.custom_op.fpgadataflow",
+                backend="fpgadataflow",
+                DataType=model.get_tensor_datatype(inp).name,
+                in_shape=[int(x) for x in model.get_tensor_shape(inp)],
+                out_shape=[int(x) for x in model.get_tensor_shape(out)],
+                name="StreamingReshape_" + node.name,
+            )
+            graph.node.insert(list(graph.node).index(node), new_node)
+            for x in chain:
+                graph.node.remove(x)
+            graph_modified = True
         if graph_modified:
             model = model.transform(InferShapes())
             model = model.transform(InferDataTypes())
