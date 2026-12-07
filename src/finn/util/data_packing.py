@@ -32,13 +32,13 @@ import numpy as np
 import os
 import sys
 from bitstring import BitArray
-from numpy.typing import ArrayLike
+from numpy.typing import ArrayLike, NDArray
 from qonnx.core.datatype import BaseDataType, DataType, FixedPointType
 from qonnx.util.basic import roundup_to_integer_multiple
 from typing import Any, Sequence
 
 
-def hls_datatype_str(dtype):
+def hls_datatype_str(dtype: BaseDataType) -> str:
     """Return the finn-hlslib element type name for FINN DataType dtype.
     BIPOLAR maps to the hlslib Bipolar class, which implements the XNOR
     multiply; all other types use the qonnx HLS datatype name.
@@ -394,7 +394,12 @@ def rtlsim_output_to_npy(
     return out_array
 
 
-def finnpy_to_packed_bytearray(ndarray, dtype, reverse_inner=False, reverse_endian=False):
+def finnpy_to_packed_bytearray(
+    ndarray: NDArray[Any],
+    dtype: BaseDataType,
+    reverse_inner: bool = False,
+    reverse_endian: bool = False,
+) -> NDArray[Any]:
     """Given a numpy ndarray with FINN DataType dtype, pack the innermost
     dimension and return the packed representation as an ndarray of uint8.
     The packed innermost dimension will be padded to the nearest multiple
@@ -423,7 +428,9 @@ def finnpy_to_packed_bytearray(ndarray, dtype, reverse_inner=False, reverse_endi
     return _pack_general(ndarray, dtype, reverse_inner, reverse_endian)
 
 
-def _pack_whole_byte_container(ndarray, dtype, reverse_inner, reverse_endian):
+def _pack_whole_byte_container(
+    ndarray: NDArray[Any], dtype: BaseDataType, reverse_inner: bool, reverse_endian: bool
+) -> NDArray[Any] | None:
     """Fast path for whole-byte dtypes whose container already holds the packed
     bit pattern (native ints, or matching-width floats). Packs with byte
     views/flips only, no bit-level work. Returns None if not applicable."""
@@ -456,7 +463,9 @@ def _pack_whole_byte_container(ndarray, dtype, reverse_inner, reverse_endian):
     return packed.reshape(*ndarray.shape[:-1], n * nbytes)  # flatten back
 
 
-def _pack_bit_double_reverse(ndarray, dtype, reverse_inner, reverse_endian):
+def _pack_bit_double_reverse(
+    ndarray: NDArray[Any], dtype: BaseDataType, reverse_inner: bool, reverse_endian: bool
+) -> NDArray[Any] | None:
     """Fast path for 1-bit dtypes with both reverses set and no padding (bits a
     multiple of 8): packs directly with np.packbits. Returns None otherwise."""
     if dtype.bitwidth() != 1 or not (reverse_inner and reverse_endian):
@@ -476,7 +485,9 @@ def _pack_bit_double_reverse(ndarray, dtype, reverse_inner, reverse_endian):
     return np.flip(packed_data, axis=-1)
 
 
-def _pack_general(ndarray, dtype, reverse_inner, reverse_endian):
+def _pack_general(
+    ndarray: NDArray[Any], dtype: BaseDataType, reverse_inner: bool, reverse_endian: bool
+) -> NDArray[Any]:
     """General fallback: convert to a float32 container, encode each value to its
     target_bits-wide bit pattern, then bit-pack. Handles any dtype/shape (incl.
     sub-byte widths and scalars) but is the slowest path."""
@@ -500,7 +511,7 @@ def _pack_general(ndarray, dtype, reverse_inner, reverse_endian):
     return ret
 
 
-def finnpy_to_int_array(ndarray, dtype):
+def finnpy_to_int_array(ndarray: NDArray[Any], dtype: BaseDataType) -> NDArray[Any]:
     """Encode a float32 container ndarray into an unsigned-integer ndarray whose
     values are the target_bits-wide bit pattern of each element. Container is the
     smallest uint that fits target_bits."""
@@ -528,7 +539,7 @@ def finnpy_to_int_array(ndarray, dtype):
     if dtype.name == "BIPOLAR":
         # bipolar {-1, +1} -> binary {0, 1}
         vals = (ndarray + 1) / 2
-    elif dtype.is_fixed_point():
+    elif isinstance(dtype, FixedPointType):
         # rescale to signed integer representation
         vals = ndarray / dtype.scale_factor()
     else:
@@ -541,7 +552,7 @@ def finnpy_to_int_array(ndarray, dtype):
     return ints.astype(target_dtype) & mask
 
 
-def int_array_to_packed_bytearray(int_array, target_bits):
+def int_array_to_packed_bytearray(int_array: NDArray[Any], target_bits: int) -> NDArray[Any]:
     """Pack the innermost dimension of an unsigned-integer ndarray into uint8
     bytes, MSB-first with value 0 occupying the most significant bits and the
     word left-padded to the nearest multiple of 8 bits."""
@@ -566,8 +577,12 @@ def int_array_to_packed_bytearray(int_array, target_bits):
 
 
 def packed_bytearray_to_finnpy(
-    packed_bytearray, dtype, output_shape, reverse_inner=False, reverse_endian=False
-):
+    packed_bytearray: NDArray[Any],
+    dtype: BaseDataType,
+    output_shape: Sequence[int],
+    reverse_inner: bool = False,
+    reverse_endian: bool = False,
+) -> NDArray[Any]:
     """
     Given a packed numpy uint8 ndarray, unpack it into a FINN array of
     given DataType.
@@ -601,7 +616,7 @@ def packed_bytearray_to_finnpy(
             packed_bytearray, dtype, output_shape, reverse_inner, reverse_endian
         )
         data_unpacked = data_prepared_to_finnpy_ternary(data_prepared)
-    elif dtype.name.startswith("FIXED"):
+    elif isinstance(dtype, FixedPointType):  # FIXED<...>
         data_prepared = prepare_values(
             packed_bytearray, dtype, output_shape, reverse_inner, reverse_endian
         )
@@ -620,12 +635,12 @@ def packed_bytearray_to_finnpy(
 
 
 def prepare_values(
-    packed_bytearray,
-    dtype,
-    output_shape,
-    reverse_inner,
-    reverse_endian,
-):
+    packed_bytearray: NDArray[Any],
+    dtype: BaseDataType,
+    output_shape: Sequence[int],
+    reverse_inner: bool,
+    reverse_endian: bool,
+) -> NDArray[Any]:
     target_bits = dtype.bitwidth()
 
     if reverse_endian:
@@ -678,7 +693,7 @@ def prepare_values(
     return int_packed_array
 
 
-def unsiged_array_to_signed(data_array, bitsize):
+def unsiged_array_to_signed(data_array: NDArray[Any], bitsize: int) -> NDArray[Any]:
     # Convert uint to int (do the sign extension)
     data_type_bits = np.dtype(data_array.dtype).itemsize * 8
     shift_sign_value = (2 ** (data_type_bits - bitsize) - 1) << bitsize
@@ -696,24 +711,28 @@ def unsiged_array_to_signed(data_array, bitsize):
     return data_array.astype(target_dtype)
 
 
-def packed_bytearray_to_finnpy_fast(packed_bytearray, dtype, output_shape):
+def packed_bytearray_to_finnpy_fast(
+    packed_bytearray: NDArray[Any], dtype: BaseDataType, output_shape: Sequence[int]
+) -> NDArray[Any]:
     as_np_type = packed_bytearray.view(dtype.to_numpy_dt())
     return as_np_type.reshape(output_shape).astype(np.float32)
 
 
-def data_prepared_to_finnpy_bipolar(data_prepared):
+def data_prepared_to_finnpy_bipolar(data_prepared: NDArray[Any]) -> NDArray[Any]:
     data_prepared_converted = data_prepared.astype(np.int32)
     data_prepared_bipolar = data_prepared_converted * 2 - 1
     return data_prepared_bipolar.astype(np.float32)
 
 
-def data_prepared_to_finnpy_ternary(data_prepared):
+def data_prepared_to_finnpy_ternary(data_prepared: NDArray[Any]) -> NDArray[Any]:
     data_prepared_converted = data_prepared.astype(np.int32)
     data_prepared = np.where(data_prepared_converted == 3, -1, data_prepared_converted)
     return data_prepared.astype(np.float32)
 
 
-def data_prepared_to_finnpy_fixed(data_prepared, dtype):
+def data_prepared_to_finnpy_fixed(
+    data_prepared: NDArray[Any], dtype: FixedPointType
+) -> NDArray[Any]:
     int_bits = dtype.int_bits()
     frac_bits = dtype.frac_bits()
     # Mask data
@@ -729,7 +748,7 @@ def data_prepared_to_finnpy_fixed(data_prepared, dtype):
     return combined_array
 
 
-def data_prepared_to_finnpy_int(data_prepared, dtype):
+def data_prepared_to_finnpy_int(data_prepared: NDArray[Any], dtype: BaseDataType) -> NDArray[Any]:
     target_bits = dtype.bitwidth()
     signed = True if dtype.name.startswith("INT") or dtype.name == "BIPOLAR" else False
     if signed:
@@ -740,8 +759,11 @@ def data_prepared_to_finnpy_int(data_prepared, dtype):
 
 
 def packed_bytearray_to_finnpy_float(
-    packed_bytearray, dtype, reverse_inner=False, reverse_endian=False
-):
+    packed_bytearray: NDArray[Any],
+    dtype: BaseDataType,
+    reverse_inner: bool = False,
+    reverse_endian: bool = False,
+) -> NDArray[Any]:
     target_bits = dtype.bitwidth()
     if reverse_endian:
         packed_bytearray = np.ascontiguousarray(np.flip(packed_bytearray, axis=-1))

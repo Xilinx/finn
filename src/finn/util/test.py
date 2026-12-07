@@ -43,11 +43,12 @@ import warnings
 import xml.etree.ElementTree as ET
 from brevitas_examples import bnn_pynq, imagenet_classification
 from numpy.typing import NDArray
-from onnx import TensorProto, helper
+from onnx import NodeProto, TensorProto, helper
 from PIL.Image import Image as PILImage
 from pkgutil import get_data
-from qonnx.core.datatype import DataType
+from qonnx.core.datatype import BaseDataType, DataType
 from qonnx.core.modelwrapper import ModelWrapper
+from qonnx.custom_op.base import CustomOp
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.general import GiveUniqueNodeNames
 from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
@@ -136,7 +137,7 @@ def load_test_checkpoint_or_skip(filename: str) -> ModelWrapper:
         raise AssertionError("unreachable")
 
 
-def get_hls_synth_intervals(op_inst) -> dict[str, int]:
+def get_hls_synth_intervals(op_inst: CustomOp) -> dict[str, int]:
     """The initiation intervals of an HLS node after synthesis by Vitis HLS, by
     function: every pipelined function's PipelineInitiationInterval, and the
     Interval-max of the top, which for a dataflow top is the interval of its
@@ -163,13 +164,13 @@ def get_hls_synth_intervals(op_inst) -> dict[str, int]:
     return intervals
 
 
-def get_hls_synth_interval(op_inst) -> int:
+def get_hls_synth_interval(op_inst: CustomOp) -> int:
     """The initiation interval of an HLS node after synthesis: the largest of
     get_hls_synth_intervals()."""
     return max(get_hls_synth_intervals(op_inst).values())
 
 
-def assert_hls_ii(op_inst, ii: int = 1) -> None:
+def assert_hls_ii(op_inst: CustomOp, ii: int = 1) -> None:
     """Asserts that every pipelined function of an HLS node and its top run at
     initiation interval ``ii`` after synthesis (free-running kernels: 1)."""
     intervals = get_hls_synth_intervals(op_inst)
@@ -177,7 +178,7 @@ def assert_hls_ii(op_inst, ii: int = 1) -> None:
     assert not slow, f"{op_inst.onnx_node.name}: II != {ii}: {slow}"
 
 
-def make_runtime_weight_stream(op_inst, weights):
+def make_runtime_weight_stream(op_inst: Any, weights: NDArray[Any]) -> list[int]:
     """Write runtime weights in FINN's standard format and return the parsed stream."""
     weight_dir = make_build_dir("test_runtime_weights_")
     weight_path = os.path.join(weight_dir, "weights.dat")
@@ -318,7 +319,13 @@ def execute_parent(
     return np.concatenate([context[oname] for context in frame_contexts], axis=0)
 
 
-def stage_hw_deployment(deploy_dir, board, model_title, input_npy, reference_npy):
+def stage_hw_deployment(
+    deploy_dir: str,
+    board: str,
+    model_title: str,
+    input_npy: NDArray[Any],
+    reference_npy: NDArray[Any],
+) -> str:
     """Stage a build_dataflow deployment package for the CI hardware pipeline.
 
     The CI build pipeline zips every hw_deployment_*/<board>/<model_title>
@@ -350,7 +357,7 @@ def crop_center(size: int, img: PILImage) -> PILImage:
     return torchvision_util.center_crop(img, size)
 
 
-def tav_tolerance(frac, scale, const):
+def tav_tolerance(frac: float, scale: float, const: float) -> float:
     """``const + frac * scale`` -- the two terms a TAV error actually has.
 
     The proportional term is the one that belongs in a budget: a period
@@ -370,13 +377,13 @@ def tav_tolerance(frac, scale, const):
 
 
 def compare_two_chr_funcs(
-    a,
-    b,
-    max_allowed_volume_frac,
-    max_allowed_length_frac,
-    volume_const=0,
-    length_const=0,
-):
+    a: NDArray[Any],
+    b: NDArray[Any],
+    max_allowed_volume_frac: float,
+    max_allowed_length_frac: float,
+    volume_const: float = 0,
+    length_const: float = 0,
+) -> bool:
     """Compare an analytical TAV ``a`` against the rtlsim ground truth ``b``.
 
     ``max_allowed_volume_frac`` is a fraction of the tokens the reference moves
@@ -422,7 +429,9 @@ def compare_two_chr_funcs(
     return True
 
 
-def get_characteristic_fnc(model, part, target_clk_ns, strategy):
+def get_characteristic_fnc(
+    model: ModelWrapper, part: str, target_clk_ns: float, strategy: str
+) -> CustomOp:
     """Characterize the single node of ``model`` with ``strategy`` ("tree_model"
     or "rtlsim") and return its custom op, for comparing the token access
     vectors of the two strategies. A node without a tree model falls back to
@@ -442,15 +451,15 @@ def get_characteristic_fnc(model, part, target_clk_ns, strategy):
 
 
 def tree_model_test(
-    model,
-    node_details,
-    part,
-    target_clk_ns,
-    max_allowed_volume_frac,
-    max_allowed_length_frac,
-    volume_const=0,
-    length_const=0,
-):
+    model: ModelWrapper,
+    node_details: Any,
+    part: str,
+    target_clk_ns: float,
+    max_allowed_volume_frac: float,
+    max_allowed_length_frac: float,
+    volume_const: float = 0,
+    length_const: float = 0,
+) -> bool:
     """Characterize ``model``'s single node both ways and compare the two TAVs.
 
     The tolerances are fractions -- of the tokens moved and of the frame length
@@ -493,15 +502,15 @@ def tree_model_test(
 
 
 def compare_chr_funcs_up_to_rotation(
-    chr_in,
-    chr_out,
-    rtlsim_in,
-    rtlsim_out,
-    max_allowed_volume_frac,
-    max_allowed_length_frac,
-    volume_const=0,
-    length_const=0,
-):
+    chr_in: NDArray[Any],
+    chr_out: NDArray[Any],
+    rtlsim_in: NDArray[Any],
+    rtlsim_out: NDArray[Any],
+    max_allowed_volume_frac: float,
+    max_allowed_length_frac: float,
+    volume_const: float = 0,
+    length_const: float = 0,
+) -> tuple[bool, int, Any, Any]:
     """Compare a tree model against rtlsim allowing one *shared* phase offset.
 
     Weaker than ``compare_two_chr_funcs`` in exactly one way and no other: the
@@ -535,7 +544,7 @@ def compare_chr_funcs_up_to_rotation(
         return False, 0, None, None
 
     # one period of per-cycle deltas, which is what a rotation acts on
-    def one_period(cum):
+    def one_period(cum: NDArray[Any]) -> NDArray[Any]:
         n = len(cum) // 2
         d = np.diff(np.concatenate(([0], np.asarray(cum, dtype=np.int64))))
         return d[:n]
@@ -553,11 +562,12 @@ def compare_chr_funcs_up_to_rotation(
     n = min(len(d_in), len(r_in))
     ref_in = np.cumsum(r_in[:n])
     ref_out = np.cumsum(r_out[:n])
-    best = None
+    best: tuple[int, int] | None = None
     for rot in range(len(d_in)):
         v = int(np.max(np.abs(np.cumsum(np.roll(d_in, rot)[:n]) - ref_in)))
         if best is None or v < best[0]:
             best = (v, rot)
+    assert best is not None, "empty token access vector"
     in_delta, rot = best
     out_delta = int(np.max(np.abs(np.cumsum(np.roll(d_out, rot)[:n]) - ref_out)))
     vol_allowed = tav_tolerance(
@@ -572,15 +582,15 @@ def compare_chr_funcs_up_to_rotation(
 
 
 def tree_model_test_up_to_rotation(
-    model,
-    node_details,
-    part,
-    target_clk_ns,
-    max_allowed_volume_frac,
-    max_allowed_length_frac,
-    volume_const=0,
-    length_const=0,
-):
+    model: ModelWrapper,
+    node_details: Any,
+    part: str,
+    target_clk_ns: float,
+    max_allowed_volume_frac: float,
+    max_allowed_length_frac: float,
+    volume_const: float = 0,
+    length_const: float = 0,
+) -> bool:
     """``tree_model_test`` with ``compare_chr_funcs_up_to_rotation`` as the check."""
     print("TAV comparison for", node_details)
     model_rtl = copy.deepcopy(model)
@@ -603,7 +613,18 @@ def tree_model_test_up_to_rotation(
     return ok
 
 
-def make_dotprod_node(name, inputs, output, impl, mw, mh, idt, wdt, odt, **attrs):
+def make_dotprod_node(
+    name: str,
+    inputs: list[str],
+    output: str,
+    impl: str,
+    mw: int,
+    mh: int,
+    idt: BaseDataType,
+    wdt: BaseDataType,
+    odt: BaseDataType,
+    **attrs: Any,
+) -> NodeProto:
     """DotProd_hls/DotProd_rtl node (`impl`) of an (mw x mh) matrix on a 1x3x3
     input of mw channels, with the given types."""
     return helper.make_node(
@@ -624,7 +645,15 @@ def make_dotprod_node(name, inputs, output, impl, mw, mh, idt, wdt, odt, **attrs
     )
 
 
-def _make_thresholding_node(name, inp, outp, channels, pe, idt, odt):
+def _make_thresholding_node(
+    name: str,
+    inp: str,
+    outp: str,
+    channels: int,
+    pe: int,
+    idt: BaseDataType,
+    odt: BaseDataType,
+) -> NodeProto:
     return helper.make_node(
         "Thresholding_rtl",
         [inp, name],
@@ -643,7 +672,7 @@ def _make_thresholding_node(name, inp, outp, channels, pe, idt, odt):
     )
 
 
-def make_pumped_chain_model(mw=16, mh=16, pe=4, simd=4):
+def make_pumped_chain_model(mw: int = 16, mh: int = 16, pe: int = 4, simd: int = 4) -> ModelWrapper:
     """DotProd chain with all pumping variants next to non-pumped nodes:
     DotProd_rtl (pumpedCompute) -> Thresholding_rtl -> DotProd_hls
     (pumpedMemory) -> Thresholding_rtl -> DotProd_rtl (pumpedCompute and
@@ -714,7 +743,7 @@ def make_pumped_chain_model(mw=16, mh=16, pe=4, simd=4):
     return model
 
 
-def cppsim_reference(model, x):
+def cppsim_reference(model: ModelWrapper, x: NDArray[Any]) -> NDArray[Any]:
     """Output of the (single-input, single-output) model in cppsim."""
     model = model.transform(SetExecMode("cppsim"))
     model = model.transform(PrepareCppSim())
@@ -722,7 +751,7 @@ def cppsim_reference(model, x):
     return execute_onnx(model, {model.graph.input[0].name: x})[model.graph.output[0].name]
 
 
-def bd_nets(bd_file):
+def bd_nets(bd_file: str) -> dict[str, set[str]]:
     """Map each net of a block design file to the set of pins/ports it connects."""
     with open(bd_file) as f:
         design = json.load(f)["design"]
