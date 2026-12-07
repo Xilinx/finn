@@ -162,24 +162,25 @@ def test_rtl_resources_reach_ipi_tcl_as_one_file_each(state, tmp_path, monkeypat
     monkeypatch.setenv("FINN_RESOURCES_RTLLIB", str(rtllib))
     generated = tmp_path / "generated"
     generated.mkdir()
-    for name in ("mvau_memstream_wrapper.v", "fifo.v"):
+    for name in ("dotprod_memstream_wrapper.v", "fifo.v"):
         (generated / name).write_text("")
     common = dict(backend="fpgadataflow", code_gen_dir_ipgen=str(generated))
     nodes = [
         helper.make_node(
-            "MVAU_hls",
+            "DotProd_hls",
             ["in", "weights"],
             ["out"],
-            "mvau",
+            "dotprod",
             domain="finn.custom_op.fpgadataflow.hls",
-            MW=4,
-            MH=4,
+            Kind="fc",
+            IFMChannels=4,
+            OFMChannels=4,
+            numInputVectors=[1],
             SIMD=2,
             PE=2,
             inputDataType="INT2",
             weightDataType="INT2",
             outputDataType="INT32",
-            noActivation=1,
             mem_mode="internal_decoupled",
             **common,
         ),
@@ -230,27 +231,28 @@ def test_a_stitched_project_reads_rtl_resources_whole(name, state, tmp_path, mon
     monkeypatch.setenv("FINN_RESOURCES_RTLLIB", str(rtllib))
     build = tmp_path / "build"
     monkeypatch.setenv("FINN_BUILD_DIR", str(build))
-    # An RTL MVAU with its weights in a memstream, between RTL FIFOs: no tool generates them.
-    mvau = helper.make_node(
-        "MVAU",
+    # An RTL DotProd with its weights in a memstream, between RTL FIFOs: no tool generates them.
+    dotprod = helper.make_node(
+        "DotProd",
         ["in", "weights"],
         ["out"],
         domain="finn.custom_op.fpgadataflow",
         backend="fpgadataflow",
-        MW=8,
-        MH=8,
+        Kind="fc",
+        IFMChannels=8,
+        OFMChannels=8,
+        numInputVectors=[1],
         SIMD=2,
         PE=2,
         inputDataType="INT8",
         weightDataType="INT8",
         outputDataType="INT32",
-        noActivation=1,
         mem_mode="internal_decoupled",
         preferred_impl_style="rtl",
     )
     graph = helper.make_graph(
-        [mvau],
-        "mvau",
+        [dotprod],
+        "dotprod",
         [helper.make_tensor_value_info("in", TensorProto.FLOAT, [1, 8])],
         [helper.make_tensor_value_info("out", TensorProto.FLOAT, [1, 8])],
     )
@@ -283,7 +285,7 @@ def test_a_stitched_project_reads_rtl_resources_whole(name, state, tmp_path, mon
     assert [p for p in paths if not (p.is_relative_to(rtllib) or p.is_relative_to(build))] == []
     resources_read = [p for p in paths if p.is_relative_to(rtllib)]
     assert all(p.exists() for p in resources_read)
-    assert {"memstream", "fifo.sv", "memstream.sv", "mvu.sv", "sim_ctrl.v"} <= {
+    assert {"memstream", "fifo.sv", "memstream.sv", "dotp.sv", "sim_ctrl.v"} <= {
         p.name for p in resources_read
     }
 
