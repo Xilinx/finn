@@ -200,9 +200,10 @@ def test_a_callers_bash_env_runs_after_finns_and_its_tools_come_first(tmp_path):
     assert path.split(":").count(str(kit / "shim")) == 1
 
 
-def test_a_jobs_tool_directory_wins_over_the_release_on_path(tmp_path, monkeypatch):
+def test_a_jobs_tool_directory_wins_over_the_release_on_path(clean_env, tmp_path, monkeypatch):
     # The LSF kit's shims name no release; a vivado of another release on PATH is not
-    # what the launcher picks.
+    # what the launcher picks. clean_env: the AMD variables of the container's own
+    # release (XILINX_HLS, XILINX_VITIS, ...) would disagree with the release set here.
     shim, other = tmp_path / "finn-lsf/shim", tmp_path / "Xilinx/2025.2/Vivado/bin"
     for directory in (shim, other):
         directory.mkdir(parents=True)
