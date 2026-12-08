@@ -189,6 +189,10 @@ def make_loop_modelwrapper(
             "outputDataType": "INT32",
             "pumpedCompute": int(pumped_compute),
             "dotpImpl": dotp_impl,
+            # built as an RTL node directly, so record the DSP generation
+            # SpecializeLayers would: the fabric dot products derive their
+            # compressor schedule (and the latency the tree model uses) from it
+            "dsp_block": get_dsp_block(fpgapart),
         }
         return create_node("DotProd_rtl", inputs, outputs, name, attrs)
 
