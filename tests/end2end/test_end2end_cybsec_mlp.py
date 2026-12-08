@@ -199,7 +199,10 @@ def test_end2end_cybsec_mlp_build(build_board):
         # of the compute layers only, and check that the total sums all nodes.
         nodes = {k: v for k, v in est_res_dict.items() if k != "total"}
         dotprod_luts = sum(v["LUT"] for k, v in nodes.items() if k.startswith("DotProd_"))
-        assert dotprod_luts == 5019
+        # the three RTL layers are fabric dot products: 772 compute LUTs with the
+        # fabric estimate refitted on the placed and routed sweep (52a4ded10),
+        # 897 with the earlier one; the HLS layer is unchanged
+        assert dotprod_luts == 4894
         assert all(v["DSP"] == 0 for k, v in nodes.items() if k.startswith("DotProd_"))
         assert est_res_dict["total"]["LUT"] == sum(v["LUT"] for v in nodes.values())
         # the 600 x 64 INT2 weights of the first layer in 27 BRAM18 (13 RAMB36 and
