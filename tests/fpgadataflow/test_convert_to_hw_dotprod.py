@@ -33,6 +33,7 @@ from finn.builder.build_dataflow_steps import (
     step_streamline,
     step_tidy_up,
 )
+from finn.transformation.bipolar_to_xnor import ConvertBipolarToXnorPopcount
 from finn.transformation.fpgadataflow.compile_cppsim import CompileCppSim
 from finn.transformation.fpgadataflow.infer_dotprod import InferDotProd
 from finn.transformation.fpgadataflow.prepare_cppsim import PrepareCppSim
@@ -273,6 +274,20 @@ def test_specialize_dotprod(layer: dict, mem_mode: str, impl: str) -> None:
         assert inst.get_nodeattr("resType") == ("lut" if narrow else "auto")
     else:
         assert inst.get_nodeattr("dotpImpl") == ("fabric" if impl == "fabric" else "dsp")
+
+
+@pytest.mark.fpgadataflow
+def test_specialize_dotprod_xnor() -> None:
+    """An XNOR popcount (BIPOLAR x BIPOLAR) takes DotProd_hls by default and
+    the fabric dot products of DotProd_rtl when RTL is requested."""
+    for style, impl in (("", "hls"), ("rtl", "rtl")):
+        model = _layer("MatMul", "BIPOLAR", "BIPOLAR").transform(ConvertBipolarToXnorPopcount())
+        model = model.transform(InferDotProd())
+        getCustomOp(_dotprods(model)[0]).set_nodeattr("preferred_impl_style", style)
+        model = model.transform(SpecializeLayers(PART))
+        assert [n.op_type for n in _dotprods(model)] == ["DotProd_" + impl]
+        if impl == "rtl":
+            assert getCustomOp(_dotprods(model)[0]).get_nodeattr("dotpImpl") == "fabric"
 
 
 @pytest.mark.fpgadataflow

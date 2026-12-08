@@ -341,7 +341,8 @@ activations within the DSP datapath, and streamed weights. Without a
 ``DotProd_rtl`` with fabric dot products (``dotpImpl = "fabric"``, below);
 wider layers take the DSP slices if both operands have at least 4 bits, else
 ``DotProd_hls`` with ``resType = "lut"``. Otherwise, e.g. for XNOR popcounts,
-unsigned weights or ``internal_embedded``, it chooses ``DotProd_hls`` as well.
+unsigned weights or ``internal_embedded``, it chooses ``DotProd_hls`` as well;
+an XNOR popcount with ``preferred_impl_style = "rtl"`` takes the fabric.
 With ``preferred_impl_style = "rtl"``, ``DotProd_rtl`` takes operands from 2
 bits on the DSP slices unless ``dotpImpl`` says otherwise; a request that
 cannot be fulfilled falls back to HLS with a warning. See
@@ -352,7 +353,8 @@ instantiates ``compress_dotp`` (``finn-rtllib/arith``) instead of the DSP
 cores: one compressor tree per output sums the bit products of all SIMD
 multiplications, computing each bit product inside the full-adder LUT of its
 first stage (radix-4 Booth partial products instead for signed x signed
-operands with weights of 6 bits or more), and accumulates until ``last``. The
+operands with weights of 6 bits or more; for an XNOR popcount the XNOR of the
+two BIPOLAR bits), and accumulates until ``last``. The
 sign correction is not added per beat: the accumulator restarts from it, the
 correction of the K products of a dot product. The schedules are computed by
 ``finn.util.compressor_dotp`` and read by the VHDL elaboration from the
@@ -361,7 +363,10 @@ project cache (``WriteCompressorCache``, an index of its own beside the
 the trees in rtlsim. On UltraScale+ and Versal the trees need no internal
 pipeline registers at 100 MHz; on 7-series a register layer follows every
 compression stage. Neither tiling (TH > 1) nor ``pumpedCompute`` is supported
-on the fabric.
+on the fabric. Placed and routed, the fabric takes no more LUTs than the DSP
+cores up to 3 x 3 bits and 1.25 to 1.4 x at 4 x 4 bits, without DSPs and with
+half the FFs; it takes 0.33 to 0.55 x the LUTs of the HLS LUT multipliers and
+0.4 to 0.5 x those of the HLS XNOR path.
 
 The HLS backend has neither tiling nor pixel lanes, the RTL backend has no
 embedded weights.

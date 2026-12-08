@@ -223,12 +223,20 @@ def _dotprod_low_precision(n):
 def _dotprod_fabric(n, fpgapart):
     """Whether a DotProd layer takes fabric dot products (DotProd_rtl with
     dotpImpl fabric, compressor trees absorbing the bit products): operands of
-    w * a <= 16 bits, which dotp_axi supports. They need 0.37-0.66 x the LUTs
-    of HLS LUT multipliers at every width, and beat the DSP cores (12-28 LUTs
-    per MAC besides the DSPs) up to 4 x 4 bits (profiling 2026-12-04)."""
+    w * a <= 16 bits that dotp_axi supports. Placed and routed (sweep
+    2026-12-07, UltraScale+ and Versal, SIMD 8 and 32, PE 1 and 4): against
+    the DSP cores, the fabric takes no more LUTs up to 3 x 3 bits and 1.25 to
+    1.47 x the LUTs at 4 x 4 bits, no DSPs and half the FFs; beyond 16 bits
+    the LUTs per saved DSP rise to 16-79 (UltraScale+) and 70-173 (Versal,
+    DSP58 INT8). Against the HLS LUT multipliers it takes 0.33 to 0.59 x the
+    LUTs. XNOR popcounts stay on HLS unless RTL is requested
+    (preferred_impl_style), although the fabric takes 0.4 to 0.54 x their
+    LUTs, until the binarized end-to-end flows are validated on it."""
     node_inst = getCustomOp(n)
     w = node_inst.get_input_datatype(1).bitwidth()
     a = node_inst.get_input_datatype(0).bitwidth()
+    if node_inst.is_xnor():
+        return False
     return w * a <= 16 and _dotprod_rtl_possible(n, fpgapart, fabric=True)
 
 
