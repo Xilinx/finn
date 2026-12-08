@@ -26,6 +26,8 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+from qonnx.custom_op.base import CustomOp
+
 from finn.custom_op.fpgadataflow.rtl.crop_rtl import Crop_rtl
 from finn.custom_op.fpgadataflow.rtl.dotprod_rtl import DotProd_rtl
 from finn.custom_op.fpgadataflow.rtl.elementwise_binary_rtl import (
@@ -50,7 +52,7 @@ from finn.custom_op.fpgadataflow.rtl.streamingreshape_rtl import StreamingReshap
 from finn.custom_op.fpgadataflow.rtl.thresholding_rtl import Thresholding_rtl
 from finn.custom_op.fpgadataflow.rtl.tlastmarker_rtl import TLastMarker_rtl
 
-custom_op = dict()
+custom_op: dict[str, type[CustomOp]] = dict()
 
 # make sure new HLSCustomOp subclasses are imported here so that they get
 # registered and plug in correctly into the infrastructure

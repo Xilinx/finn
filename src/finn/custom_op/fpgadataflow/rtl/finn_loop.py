@@ -47,6 +47,7 @@ from finn.transformation.fpgadataflow.annotate_cycles import AnnotateCycles
 from finn.util.basic import make_build_dir
 from finn.util.create import adjacency_list
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
+from finn.util.fpgadataflow import get_hw_custom_op
 from finn.util.launcher import run_tool
 from finn.util.mlo import DMA_DATA_BITS, N_OUTSTANDING_DMAS, mlo_set_select_bits
 from finn.util.rtlsim import dat_file_to_numpy_array, mlo_prehook_func_factory
@@ -1484,7 +1485,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
         """The module constraints of the loop body's nodes: the IP stitched around
         this node must carry them, as it drops those of the body's IP (subcore)."""
         body = self.get_nodeattr("body")
-        return [xdc for node in body.graph.node for xdc in getCustomOp(node).get_xdc_files()]
+        return [xdc for node in body.graph.node for xdc in get_hw_custom_op(node).get_xdc_files()]
 
     def get_rtl_file_list(self, abspath=False):
         pass

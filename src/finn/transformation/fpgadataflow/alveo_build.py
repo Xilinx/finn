@@ -27,8 +27,11 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+from __future__ import annotations
+
 import json
 import os
+from collections.abc import Sequence
 from enum import Enum
 from pathlib import Path
 from qonnx.core.modelwrapper import ModelWrapper
@@ -58,7 +61,7 @@ from finn.util.launcher import run_tool
 from . import templates
 
 
-def _check_vitis_envvars():
+def _check_vitis_envvars() -> None:
     assert "VITIS_PATH" in os.environ, "VITIS_PATH must be set for Vitis"
     assert "PLATFORM_REPO_PATHS" in os.environ, "PLATFORM_REPO_PATHS must be set for Vitis"
     assert (
@@ -66,7 +69,7 @@ def _check_vitis_envvars():
     ), "XILINX_XRT must be set for Vitis, ensure the XRT env is sourced"
 
 
-def check_no_clk2x(model: ModelWrapper, flow: str):
+def check_no_clk2x(model: ModelWrapper, flow: str) -> None:
     """Reject double-pumped designs for a link flow that does not support them
     (SLASH).
 
@@ -88,7 +91,7 @@ def check_no_clk2x(model: ModelWrapper, flow: str):
 _SLASH_ALLOWED_AXILITE_STEMS = {"s_axi_control"}
 
 
-def _check_slash_axilite_compat(kernel_model, node_name):
+def _check_slash_axilite_compat(kernel_model: ModelWrapper, node_name: str) -> None:
     """Raise if a kernel exposes AXI-lite slaves that SLASH cannot use.
 
     SLASH only supports at most one AXI-lite slave per kernel, and it must be
@@ -137,11 +140,11 @@ class CreateVitisXO(Transformation):
     The object file can be found under the ip subdirectory.
     """
 
-    def __init__(self, ip_name="finn_design"):
+    def __init__(self, ip_name: str = "finn_design") -> None:
         super().__init__()
         self.ip_name = ip_name
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         _check_vitis_envvars()
         vivado_proj_dir = model.get_metadata_prop("vivado_stitch_proj")
         stitched_ip_dir = vivado_proj_dir + "/ip"
@@ -230,13 +233,13 @@ class PrepareForLinking(Transformation):
 
     def __init__(
         self,
-        fpga_part,
-        period_ns,
-        platform,
-        floorplan_file=None,
-        partition_model_dir=None,
-        clk2x_gen=True,
-    ):
+        fpga_part: str,
+        period_ns: float,
+        platform: str,
+        floorplan_file: str | None = None,
+        partition_model_dir: str | None = None,
+        clk2x_gen: bool = True,
+    ) -> None:
         super().__init__()
         self.fpga_part = fpga_part
         self.period_ns = period_ns
@@ -245,7 +248,7 @@ class PrepareForLinking(Transformation):
         self.partition_model_dir = partition_model_dir
         self.clk2x_gen = clk2x_gen
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         if self.platform not in ["vitis-xrt", "slash-vrt"]:
             raise Exception(f"Unknown platform {self.platform}")
         if self.platform == "slash-vrt":
@@ -314,12 +317,12 @@ class VitisLink(Transformation):
 
     def __init__(
         self,
-        vitis_platform,
-        period_ns,
-        strategy=VitisOptStrategy.PERFORMANCE,
-        enable_debug=False,
-        clk2x_clock_ids=None,
-    ):
+        vitis_platform: str,
+        period_ns: float,
+        strategy: VitisOptStrategy = VitisOptStrategy.PERFORMANCE,
+        enable_debug: bool | None = False,
+        clk2x_clock_ids: Sequence[int] | None = None,
+    ) -> None:
         super().__init__()
         self.vitis_platform = vitis_platform
         self.f_mhz = round(1000 / period_ns)
@@ -357,7 +360,7 @@ class VitisLink(Transformation):
             )
         return has_clkgen
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         _check_vitis_envvars()
         has_clkgen = self.check_kernel_clocks(model)
         # create a config file and empty list of xo files
@@ -491,9 +494,8 @@ class VitisLink(Transformation):
             config.append("[advanced]")
             config.append("param=compiler.enableAutoFrequencyScaling=false")
 
-        config = "\n".join(config) + "\n"
         with open(link_dir + "/config.txt", "w") as f:
-            f.write(config)
+            f.write("\n".join(config) + "\n")
 
         # create tcl script to generate resource report in XML format
         gen_rep_xml = templates.vitis_gen_xml_report_tcl_template
@@ -546,7 +548,13 @@ class VitisLink(Transformation):
         return (model, False)
 
 
-def _slash_link_command(tool, config_path, vbin_path, component_xml_paths, build_hardware):
+def _slash_link_command(
+    tool: str,
+    config_path: str | Path,
+    vbin_path: str | Path,
+    component_xml_paths: Sequence[str | Path],
+    build_hardware: bool,
+) -> list[str]:
     """Build the argv for a single SLASH linker "link" invocation.
 
     :parameter tool: command used to invoke the SLASH linker.
@@ -569,7 +577,12 @@ def _slash_link_command(tool, config_path, vbin_path, component_xml_paths, build
     ] + [str(path) for path in component_xml_paths]
 
 
-def _slash_link_argv(config_path, vbin_path, component_xml_paths, build_hardware):
+def _slash_link_argv(
+    config_path: str | Path,
+    vbin_path: str | Path,
+    component_xml_paths: Sequence[str | Path],
+    build_hardware: bool,
+) -> list[str]:
     return _slash_link_command(
         "slashkit", config_path, vbin_path, component_xml_paths, build_hardware
     )
@@ -587,11 +600,11 @@ class SlashLink(Transformation):
             Otherwise, it will create a simulation image.
     """
 
-    def __init__(self, build_hardware=True):
+    def __init__(self, build_hardware: bool = True) -> None:
         super().__init__()
         self.build_hardware = build_hardware
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         check_no_clk2x(model, "slash-vrt")
         # create a temporary folder for the project and check out SLASH
         link_dir = Path(make_build_dir(prefix="slash_link_proj_"))

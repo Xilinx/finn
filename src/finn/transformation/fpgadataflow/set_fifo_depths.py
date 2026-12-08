@@ -27,14 +27,18 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+from __future__ import annotations
+
 import numpy as np
 import os
 import warnings
 from onnx import TensorProto, helper
-from qonnx.custom_op.registry import getCustomOp
+from qonnx.core.modelwrapper import ModelWrapper
+from qonnx.custom_op.base import CustomOp
 from qonnx.transformation.base import Transformation
 from qonnx.transformation.general import GiveReadableTensorNames, GiveUniqueNodeNames
 from qonnx.util.basic import gen_finn_dt_tensor
+from typing import Any
 
 from finn.analysis.fpgadataflow.dataflow_performance import dataflow_performance
 from finn.core.rtlsim_exec import rtlsim_exec_cppxsi
@@ -45,10 +49,10 @@ from finn.transformation.fpgadataflow.insert_dwc import InsertDWC
 from finn.transformation.fpgadataflow.insert_fifo import InsertFIFO
 from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
-from finn.util.fpgadataflow import is_hls_node, is_rtl_node
+from finn.util.fpgadataflow import get_hw_custom_op, is_hls_node, is_rtl_node
 
 
-def check_fifo_gauge_overflow(node_name, observed):
+def check_fifo_gauge_overflow(node_name: str, observed: int) -> None:
     # fifo_gauge.sv exposes a fixed 32-bit occupancy counter and holds maxcount at its
     # maximum value (2^32-1) as a sticky sentinel once the counter has wrapped. A depth
     # sized from a wrapped counter would be unreliable, so flag that value as an overflow
@@ -61,13 +65,13 @@ def check_fifo_gauge_overflow(node_name, observed):
         )
 
 
-def reset_implementation(node):
+def reset_implementation(node: CustomOp) -> None:
     node.set_nodeattr("code_gen_dir_ipgen", "")
     node.set_nodeattr("ipgen_path", "")
     node.set_nodeattr("ip_path", "")
 
 
-def set_fifo_debug_log(node, log_path, verbose, flush_cycles):
+def set_fifo_debug_log(node: CustomOp, log_path: str, verbose: bool, flush_cycles: int) -> None:
     """Make the fifo_gauge of the StreamingFIFO_rtl instance ``node`` log to
     ``log_path``, in the verbose format if ``verbose``, flushing every
     ``flush_cycles`` simulated cycles (0: only at the end). The settings are
@@ -78,21 +82,21 @@ def set_fifo_debug_log(node, log_path, verbose, flush_cycles):
     node.set_nodeattr("fifo_log_flush_cycles", int(flush_cycles))
 
 
-def set_signal(sim, keyw, value):
+def set_signal(sim: Any, keyw: str, value: Any) -> None:
     for i in range(len(sim.inputs)):
         input_name = sim.inputs[i][0]
         if keyw in input_name:
             sim.io[input_name] = value
 
 
-def get_signal(sim, keyw):
+def get_signal(sim: Any, keyw: str) -> Any:
     for i in range(len(sim.outputs)):
         output_name = sim.outputs[i][0]
         if keyw in output_name:
             return sim.io[output_name]
 
 
-def optimize_depth(depth):
+def optimize_depth(depth: float) -> int:
     return max(2, int(depth))
 
 
@@ -103,10 +107,10 @@ class RemoveShallowFIFOs(Transformation):
 
     # TODO add unit test
 
-    def __init__(self, shallow_threshold=0):
+    def __init__(self, shallow_threshold: int = 0) -> None:
         self.shallow_threshold = shallow_threshold
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         shallow_fifos = []
         for node in model.graph.node:
             if len(node.input) > 0:
@@ -115,8 +119,8 @@ class RemoveShallowFIFOs(Transformation):
                 is_first_node = True
             if (
                 node.op_type.startswith("StreamingFIFO")
-                and getCustomOp(node).get_nodeattr("depth") <= self.shallow_threshold
-                and (not is_first_node or getCustomOp(node).get_nodeattr("mlo_max_iter"))
+                and get_hw_custom_op(node).get_nodeattr("depth") <= self.shallow_threshold
+                and (not is_first_node or get_hw_custom_op(node).get_nodeattr("mlo_max_iter"))
             ):
                 # bypass shallow fifos
                 shallow_fifos.append(node)
@@ -140,7 +144,13 @@ class RemoveShallowFIFOs(Transformation):
         return (model, False)
 
 
-def xsi_fifosim(model, n_inferences, max_iters=None, throttle_cycles=0, behav=True):
+def xsi_fifosim(
+    model: ModelWrapper,
+    n_inferences: int,
+    max_iters: int | None = None,
+    throttle_cycles: int = 0,
+    behav: bool = True,
+) -> dict[str, Any]:
     """Create a XSI model of stitched IP and use a simple C++
     driver to drive the input stream. Useful for FIFO sizing, latency
     and throughput measurement. If max_iters is None, use the default
@@ -219,16 +229,16 @@ class InsertAndSetFIFODepths(Transformation):
 
     def __init__(
         self,
-        fpgapart,
-        clk_ns=10.0,
-        max_depth=None,
-        fifosim_input_throttle=True,
-        cfg_n_inferences=2,
-        debug_log_dir=None,
-        debug_log_prefix="",
-        fifo_log_verbose=False,
-        fifo_log_flush_cycles=10000,
-    ):
+        fpgapart: str,
+        clk_ns: float = 10.0,
+        max_depth: int | None = None,
+        fifosim_input_throttle: bool | None = True,
+        cfg_n_inferences: int = 2,
+        debug_log_dir: str | None = None,
+        debug_log_prefix: str = "",
+        fifo_log_verbose: bool = False,
+        fifo_log_flush_cycles: int = 10000,
+    ) -> None:
         super().__init__()
         self.fpgapart = fpgapart
         self.clk_ns = clk_ns
@@ -236,18 +246,18 @@ class InsertAndSetFIFODepths(Transformation):
         self.fifosim_input_throttle = fifosim_input_throttle
         self.cfg_n_inferences = cfg_n_inferences
         self.mlo_max_iter = 0
-        self.ind_map = {}
+        self.ind_map: dict[str, int] = {}
         self.debug_log_dir = debug_log_dir
         self.debug_log_prefix = debug_log_prefix
         self.fifo_log_verbose = fifo_log_verbose
         self.fifo_log_flush_cycles = fifo_log_flush_cycles
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         model = model.transform(GiveUniqueNodeNames())
         model = model.transform(GiveReadableTensorNames())
         for x in model.graph.node:
             if x.op_type == "FINNLoop":
-                reset_implementation(getCustomOp(x))
+                reset_implementation(get_hw_custom_op(x))
                 return (model, False)
 
         # these optypes may potentially use external weights
@@ -278,7 +288,7 @@ class InsertAndSetFIFODepths(Transformation):
             )
             op_type = node.op_type
             assert not op_type.startswith("StreamingFIFO"), "Found existing StreamingFIFO node"
-            node = getCustomOp(node)
+            node = get_hw_custom_op(node)
             ifd = node.get_nodeattr("inFIFODepths")
             ofd = node.get_nodeattr("outFIFODepths")
             if self.max_depth is not None:
@@ -386,7 +396,7 @@ class InsertAndSetFIFODepths(Transformation):
         fifo_nodes = model.get_nodes_by_op_type("StreamingFIFO_rtl")
         for node in fifo_nodes:
             fifos[node.name] = 0
-            node = getCustomOp(node)
+            node = get_hw_custom_op(node)
             node.set_nodeattr("depth_monitor", 1)
             # check depths and fix as necessary
             if (self.max_depth is not None) and (node.get_nodeattr("depth") != self.max_depth):
@@ -399,7 +409,10 @@ class InsertAndSetFIFODepths(Transformation):
                     os.path.join(self.debug_log_dir, self.debug_log_prefix + node.name + ".log")
                 )
                 set_fifo_debug_log(
-                    getCustomOp(node), log_path, self.fifo_log_verbose, self.fifo_log_flush_cycles
+                    get_hw_custom_op(node),
+                    log_path,
+                    self.fifo_log_verbose,
+                    self.fifo_log_flush_cycles,
                 )
 
         # insert FIFOs and do all transformations for RTLsim
@@ -418,7 +431,7 @@ class InsertAndSetFIFODepths(Transformation):
 
         # set up rate limit for input throttling
         if self.fifosim_input_throttle:
-            first_node = getCustomOp(model.graph.node[0])
+            first_node = get_hw_custom_op(model.graph.node[0])
             inp_fold = np.prod(first_node.get_folded_input_shape()[:-1])
             throttle_cycles = max(0, max_cycles - inp_fold)
         else:
@@ -456,7 +469,7 @@ class InsertAndSetFIFODepths(Transformation):
                 assert node.name in fifos, "FIFO node not found in size dictionary"
                 # set depth of FIFO
                 depth = optimize_depth(fifos[node.name])
-                node_inst = getCustomOp(node)
+                node_inst = get_hw_custom_op(node)
                 node_inst.set_nodeattr("depth", depth)
                 node_inst.set_nodeattr("depth_monitor", 0)
                 # leave every sized FIFO on "auto" so fifo.sv picks a backing for the
@@ -471,14 +484,14 @@ class InsertAndSetFIFODepths(Transformation):
                 # change back and reset implementation
                 if node.op_type in extw_optypes:
                     if node.name in modified_extw_nodes:
-                        node_inst = getCustomOp(node)
+                        node_inst = get_hw_custom_op(node)
                         node_inst.set_nodeattr("mem_mode", "external")
                         reset_implementation(node_inst)
                         modified_extw_nodes.remove(node.name)
                 # do the same resetting for mlo / external_mem nodes
                 if node.op_type in mlo_optypes:
                     if node.name in modified_mlo_nodes and node.op_type.startswith("DotProd"):
-                        node_inst = getCustomOp(node)
+                        node_inst = get_hw_custom_op(node)
                         node_mlo_info = modified_mlo_nodes[node.name]
                         node_inst.set_nodeattr("mlo_max_iter", node_mlo_info["orig_mlo_max_iter"])
                         node_inst.set_nodeattr("mem_mode", node_mlo_info["orig_mem_mode"])
@@ -526,7 +539,7 @@ class InsertAndSetFIFODepths(Transformation):
         sorted_ind_map = dict(sorted(self.ind_map.items(), key=lambda item: item[1]))
         for k, v in sorted_ind_map.items():
             node = model.get_node_from_name(k)
-            node_inst = getCustomOp(node)
+            node_inst = get_hw_custom_op(node)
             node_mlo_info = modified_mlo_nodes[node.name]
             node_inst.set_nodeattr("mlo_max_iter", node_mlo_info["orig_mlo_max_iter"])
             # remove initializer again
@@ -552,12 +565,12 @@ class InsertAndSetFIFODepths(Transformation):
         for op_type in mlo_optypes:
             nodes = model.get_nodes_by_op_type(op_type)
             for node in nodes:
-                node_inst = getCustomOp(node)
+                node_inst = get_hw_custom_op(node)
                 if node_inst.get_nodeattr("mlo_max_iter"):
                     # Check if there is a FIFO inserted at param input
                     fifo_node = model.find_producer(node.input[1])
                     if fifo_node and fifo_node.op_type.startswith("StreamingFIFO"):
-                        fifo_inst = getCustomOp(fifo_node)
+                        fifo_inst = get_hw_custom_op(fifo_node)
                         fifo_inst.set_nodeattr("depth", 0)
                         fifo_inst.set_nodeattr("mlo_max_iter", 1)
 
@@ -577,7 +590,7 @@ class InsertAndSetFIFODepths(Transformation):
         # reflect final values in attributes
         for node in model.graph.node:
             if not node.op_type.startswith("StreamingFIFO"):
-                node_inst = getCustomOp(node)
+                node_inst = get_hw_custom_op(node)
                 fifodepth_in = []
                 for node_inp in node.input:
                     prod = model.find_producer(node_inp)
@@ -592,7 +605,7 @@ class InsertAndSetFIFODepths(Transformation):
                     else:
                         # there is a producer for this input
                         if prod.op_type.startswith("StreamingFIFO"):
-                            prod_inst = getCustomOp(prod)
+                            prod_inst = get_hw_custom_op(prod)
                             fifodepth_in.append(prod_inst.get_nodeattr("depth"))
                         else:
                             # explicitly no FIFO on this dynamic input
@@ -611,7 +624,7 @@ class InsertAndSetFIFODepths(Transformation):
                     else:
                         # there is a consumer for this input
                         if cons.op_type.startswith("StreamingFIFO"):
-                            cons_inst = getCustomOp(cons)
+                            cons_inst = get_hw_custom_op(cons)
                             fifodepth_out.append(cons_inst.get_nodeattr("depth"))
                         else:
                             # explicitly no FIFO on this dynamic output

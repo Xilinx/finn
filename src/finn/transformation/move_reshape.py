@@ -1,4 +1,5 @@
 import warnings
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
 from qonnx.util.basic import get_by_name
@@ -15,7 +16,7 @@ class RemoveCNVtoFCFlatten(Transformation):
     InferStreamingReshape, which turns it into a StreamingReshape layer: removing
     it would leave the consumer with an input tensor of the producer's shape."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         graph_modified = False
         for n in graph.node:

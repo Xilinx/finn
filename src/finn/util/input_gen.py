@@ -6,9 +6,11 @@ window generator ``input_gen`` (finn-hlslib ``input_gen.hpp``,
 estimation and FIFO sizing."""
 
 import numpy as np
+from numpy.typing import NDArray
+from typing import Sequence
 
 
-def input_gen_r_flags(fm_size, dims, coefs):
+def input_gen_r_flags(fm_size: int, dims: Sequence[int], coefs: Sequence[int]) -> list[bool]:
     """Free-pointer responsibility flags (``R_FLAG``): entry i tells whether
     level i advances the free pointer; entry 0 (the frame) always does."""
     d = len(dims)
@@ -25,7 +27,7 @@ def input_gen_r_flags(fm_size, dims, coefs):
     return r_flag
 
 
-def input_gen_buffer_depth(fm_size, dims, coefs):
+def input_gen_buffer_depth(fm_size: int, dims: Sequence[int], coefs: Sequence[int]) -> int:
     """Buffer depth finn-rtllib/input_gen/hdl/input_gen.sv derives at
     elaboration for the loop nest (dims, coefs) over a feature map of fm_size
     elements. Mirrors the
@@ -59,7 +61,7 @@ def input_gen_buffer_depth(fm_size, dims, coefs):
     # throughput-preserving occupancy (INIT_THROUGHPUT_OCC)
     neg = -(1 << 60)
 
-    def compose(b, n, j):
+    def compose(b: tuple[int, int, int, int], n: int, j: int) -> tuple[int, int, int, int]:
         tot, pre, suf, best = b
         if n > 1:
             step = max(0, (n - 1) * (tot + j))
@@ -95,15 +97,15 @@ def input_gen_buffer_depth(fm_size, dims, coefs):
 
 
 def pool_schedule(
-    ifm_dim,
-    kernel,
-    stride,
-    cf,
-    padding=(0, 0, 0, 0),
-    frames=5,
-    end_latency=7,
-    start_latency=0,
-):
+    ifm_dim: tuple[int, int],
+    kernel: tuple[int, int],
+    stride: tuple[int, int],
+    cf: int,
+    padding: tuple[int, int, int, int] = (0, 0, 0, 0),
+    frames: int = 5,
+    end_latency: int = 7,
+    start_latency: int = 0,
+) -> tuple[NDArray[np.int8], NDArray[np.int8]]:
     """Steady-state token schedule of the fused HLS pooling kernel
     ``[pad<>] -> input_gen<> -> pool<F>`` (``Pool_hls``) with input always valid
     and output always ready.

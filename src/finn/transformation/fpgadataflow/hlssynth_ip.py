@@ -27,12 +27,18 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-import os
-import qonnx.custom_op.registry as registry
-import warnings
-from qonnx.transformation.base import NodeLocalTransformation
+from __future__ import annotations
 
-from finn.util.fpgadataflow import is_hls_node
+import os
+import warnings
+from onnx import NodeProto
+from qonnx.transformation.base import NodeLocalTransformation
+from typing import TYPE_CHECKING, cast
+
+from finn.util.fpgadataflow import get_hw_custom_op, is_hls_node
+
+if TYPE_CHECKING:
+    from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
 
 
 class HLSSynthIP(NodeLocalTransformation):
@@ -50,16 +56,16 @@ class HLSSynthIP(NodeLocalTransformation):
       NodeLocalTransformation for more details.
     """
 
-    def __init__(self, fpgapart=None, num_workers=None):
+    def __init__(self, fpgapart: str | None = None, num_workers: int | None = None) -> None:
         self.fpgapart = fpgapart
         super().__init__(num_workers=num_workers)
 
-    def applyNodeLocal(self, node):
+    def applyNodeLocal(self, node: NodeProto) -> tuple[NodeProto, bool]:
         op_type = node.op_type
         if is_hls_node(node) or node.op_type == "FINNLoop":
             try:
                 # lookup op_type in registry of CustomOps
-                inst = registry.getCustomOp(node)
+                inst = get_hw_custom_op(node)
                 # ensure that code is generated
                 assert (
                     inst.get_nodeattr("code_gen_dir_ipgen") != ""
@@ -71,7 +77,7 @@ class HLSSynthIP(NodeLocalTransformation):
                     or os.path.isfile(inst.get_nodeattr("ipgen_path"))
                 ) or inst.get_nodeattr("code_gen_dir_ipgen") not in inst.get_nodeattr("ipgen_path"):
                     # call the compilation function for this node
-                    inst.ipgen_singlenode_code(self.fpgapart)
+                    cast("HLSBackend", inst).ipgen_singlenode_code(self.fpgapart)
                 else:
                     warnings.warn("Using pre-existing IP for %s" % node.name)
                 # ensure that executable path is now set

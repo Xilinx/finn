@@ -31,7 +31,7 @@ from itertools import product
 from qonnx.core.modelwrapper import ModelWrapper
 from typing import Any
 
-from finn.util.fpgadataflow import is_hls_node, is_rtl_node
+from finn.util.fpgadataflow import get_hw_custom_op, is_hls_node, is_rtl_node
 
 RESOURCE_ATTR_VALUES = {
     "resType": ["dsp", "lut"],
@@ -50,7 +50,7 @@ def res_estimation(model: ModelWrapper, fpgapart: str) -> dict[str, Any]:
     res_dict = {}
     for node in model.graph.node:
         if is_hls_node(node) or is_rtl_node(node):
-            inst = registry.getCustomOp(node)
+            inst = get_hw_custom_op(node)
             res_dict[node.name] = inst.node_res_estimation(fpgapart)
 
     return res_dict

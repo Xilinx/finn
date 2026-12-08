@@ -7,7 +7,10 @@
 ############################################################################
 
 import onnx
+from collections.abc import Sequence
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.base import Transformation
+from typing import Any
 
 from finn.transformation.qonnx.convert_qonnx_to_finn import QONNX_QUANT_OP_TYPES
 
@@ -21,7 +24,12 @@ class SetLoopBoundary(Transformation):
     :param tensor_range: Tuple containing start and end tensor names (start_tensor, end_tensor).
     """
 
-    def __init__(self, node_metadata, node_range=None, tensor_range=None):
+    def __init__(
+        self,
+        node_metadata: dict[str, Any],
+        node_range: Sequence[onnx.NodeProto] | None = None,
+        tensor_range: Sequence[str] | None = None,
+    ) -> None:
         super().__init__()
         if (node_range is None and tensor_range is None) or (
             node_range is not None and tensor_range is not None
@@ -30,10 +38,10 @@ class SetLoopBoundary(Transformation):
                 "You must provide either a node_range or a tensor_range, but not both or none."
             )
 
-        self.start_node = None
-        self.end_node = None
-        self.start_tensor = None
-        self.end_tensor = None
+        self.start_node: onnx.NodeProto | None = None
+        self.end_node: onnx.NodeProto | None = None
+        self.start_tensor: str | None = None
+        self.end_tensor: str | None = None
 
         if node_range:
             self.start_node, self.end_node = node_range
@@ -42,7 +50,7 @@ class SetLoopBoundary(Transformation):
 
         self.node_metadata = node_metadata
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
 
         # Transformation can only be applied to cleaned up (const-folded) FINN-ONNX model

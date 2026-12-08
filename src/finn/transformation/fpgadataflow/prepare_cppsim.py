@@ -27,25 +27,32 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+from __future__ import annotations
+
 import copy
 import multiprocessing as mp
 import os
-import qonnx.custom_op.registry as registry
+from onnx import NodeProto
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.base import Transformation
 from qonnx.util.basic import get_num_default_workers
+from typing import TYPE_CHECKING, cast
 
 from finn.util.basic import make_build_dir
-from finn.util.fpgadataflow import is_hls_node
+from finn.util.fpgadataflow import get_hw_custom_op, is_hls_node
+
+if TYPE_CHECKING:
+    from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
 
 
-def _codegen_single_node(node, model):
+def _codegen_single_node(node: NodeProto, model: ModelWrapper) -> None:
     """Calls C++ code generation for one node. Resulting code can be used
     to simulate node using cppsim."""
 
     op_type = node.op_type
     try:
         # lookup op_type in registry of CustomOps
-        inst = registry.getCustomOp(node)
+        inst = get_hw_custom_op(node)
         # get the path of the code generation directory
         code_gen_dir = inst.get_nodeattr("code_gen_dir_cppsim")
         # ensure that there is a directory
@@ -53,7 +60,7 @@ def _codegen_single_node(node, model):
             code_gen_dir = make_build_dir(prefix="code_gen_cppsim_" + str(node.name) + "_")
             inst.set_nodeattr("code_gen_dir_cppsim", code_gen_dir)
         # ensure that there is generated code inside the dir
-        inst.code_generation_cppsim(model)
+        cast("HLSBackend", inst).code_generation_cppsim(model)
     except KeyError:
         # exception if op_type is not supported
         raise Exception("Custom op_type %s is currently not supported." % op_type)
@@ -68,7 +75,7 @@ class PrepareCppSim(Transformation):
     that contains generated C++ code that can be used to simulate node using cppsim.
     The subsequent transformation is CompileCppSim"""
 
-    def __init__(self, num_workers=None):
+    def __init__(self, num_workers: int | None = None) -> None:
         super().__init__()
         if num_workers is None:
             self._num_workers = get_num_default_workers()
@@ -78,12 +85,12 @@ class PrepareCppSim(Transformation):
         if self._num_workers == 0:
             self._num_workers = mp.cpu_count()
 
-    def prepareCppSim_node(self, node):
+    def prepareCppSim_node(self, node: NodeProto) -> tuple[NodeProto, bool]:
         if is_hls_node(node):
             _codegen_single_node(node, self.model)
         return (node, False)
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         # Remove old nodes from the current model
         self.model = copy.deepcopy(model)
         old_nodes = []

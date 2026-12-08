@@ -27,12 +27,23 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
+from __future__ import annotations
+
 import logging
 import numpy as np
+import numpy.typing as npt
 import qonnx.core.data_layout as DataLayout
 import warnings
-from onnx import AttributeProto, NodeProto, TensorProto, helper, numpy_helper
-from qonnx.core.datatype import DataType
+from collections.abc import Callable, Sequence
+from onnx import (
+    AttributeProto,
+    GraphProto,
+    NodeProto,
+    TensorProto,
+    helper,
+    numpy_helper,
+)
+from qonnx.core.datatype import BaseDataType, DataType
 
 # QONNX wrapper to ONNX model graphs
 from qonnx.core.modelwrapper import ModelWrapper
@@ -43,6 +54,7 @@ from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
 from qonnx.util.basic import get_by_name
 from qonnx.util.onnx import nchw_to_nhwc
+from typing import TYPE_CHECKING, cast
 
 # Module containing specializations of elementwise binary operations
 import finn.custom_op.fpgadataflow.elementwise_binary as elementwise_binary
@@ -50,16 +62,22 @@ from finn.transformation.fpgadataflow.infer_dotprod import InferDotProd  # noqa:
 from finn.util.basic import resolve_resize_param_input
 from finn.util.fpgadataflow import is_fpgadataflow_node
 
+if TYPE_CHECKING:
+    from qonnx.custom_op.general.quantavgpool2d import QuantAvgPool2d
+
+#: Filter of the transformations that take one: whether to convert ``node``
+NodeFilter = Callable[[ModelWrapper, NodeProto], bool]
+
 log = logging.getLogger(__name__)
 
 
 class InferThresholdingLayer(Transformation):
     """Convert any MultiThreshold into a standalone thresholding HW layer."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -195,18 +213,22 @@ class InferPWPolyFLayer(Transformation):
 
     _SINGLE_OP_MAP = {"Gelu": "gelu", "Tanh": "tanh"}
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
 
     @staticmethod
-    def _is_const_scalar(model, tensor_name, value, tol=1e-3):
+    def _is_const_scalar(
+        model: ModelWrapper, tensor_name: str, value: float, tol: float = 1e-3
+    ) -> bool:
         """Check if *tensor_name* is a constant initializer equal to *value*."""
         init = model.get_initializer(tensor_name)
         if init is None:
             return False
         return init.size == 1 and abs(float(init.flat[0]) - value) < tol
 
-    def _match_erf_gelu(self, model, erf_node):
+    def _match_erf_gelu(
+        self, model: ModelWrapper, erf_node: NodeProto
+    ) -> tuple[str, str, list[NodeProto]] | None:
         """Match Erf-based GELU: Div(x,sqrt(2))→Erf→Add(_,1)→Mul(0.5,_)→Mul(x,_),
         or with the final multiplications swapped: …→Add(_,1)→Mul(x,_)→Mul(0.5,_).
 
@@ -304,7 +326,16 @@ class InferPWPolyFLayer(Transformation):
         return (gelu_input, second_mul.output[0], nodes_to_remove)
 
     @staticmethod
-    def _make_pwpolyf_node(pwp_input, pwp_output, func, in_shape, idt, name, K=3, degree=2):
+    def _make_pwpolyf_node(
+        pwp_input: str,
+        pwp_output: str,
+        func: str,
+        in_shape: Sequence[int],
+        idt: BaseDataType,
+        name: str,
+        K: int = 3,
+        degree: int = 2,
+    ) -> NodeProto:
         num_channels = in_shape[-1]
         return helper.make_node(
             "PWPolyF",
@@ -323,7 +354,7 @@ class InferPWPolyFLayer(Transformation):
             name=name,
         )
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -452,7 +483,9 @@ class InferPWPolyFLayer(Transformation):
         return (model, graph_modified)
 
 
-def _check_uniform_thresholds(thresholds, ulp_tol=4):
+def _check_uniform_thresholds(
+    thresholds: np.ndarray, ulp_tol: int = 4
+) -> tuple[bool, np.ndarray, np.ndarray]:
     """Check if thresholds have uniform (equal) step sizes per channel.
 
     For requant conversion, thresholds must be uniform (equal step sizes)
@@ -538,11 +571,11 @@ class InferRequantLayer(Transformation):
             high-bitwidth outputs.
     """
 
-    def __init__(self, bitwidth_threshold=None):
+    def __init__(self, bitwidth_threshold: int | None = None) -> None:
         super().__init__()
         self.bitwidth_threshold = bitwidth_threshold
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -756,7 +789,7 @@ class InferRequantLayer(Transformation):
 class InferUpsample(Transformation):
     """Convert Upsample and Resize nodes to layers to UpsampleNearestNeighbour nodes."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -863,7 +896,7 @@ class InferAddStreamsLayer(Transformation):
     features like broadcasting support and more operation types.
     """
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         warnings.warn(
             "InferAddStreamsLayer is deprecated. "
             "Use InferElementwiseBinaryOperation instead. "
@@ -878,7 +911,7 @@ class InferAddStreamsLayer(Transformation):
 class InferDuplicateStreamsLayer(Transformation):
     """Insert a DuplicateStreams HW layer for any tensor with fanout == 2"""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -1029,7 +1062,7 @@ class InferChannelwiseLinearLayer(Transformation):
     features like broadcasting support and more operation types.
     """
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         warnings.warn(
             "InferChannelwiseLinearLayer is deprecated. "
             "Use InferElementwiseBinaryOperation instead. "
@@ -1044,7 +1077,7 @@ class InferChannelwiseLinearLayer(Transformation):
 class InferTopKLayer(Transformation):
     """Convert any TopK into an HWTopK layer (indices output only)."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -1102,7 +1135,7 @@ class InferTopKLayer(Transformation):
 class InferGlobalAccPoolLayer(Transformation):
     """Convert any GlobalAveragePool into a GlobalAccPool HW layer and a scalar Mul."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -1148,7 +1181,9 @@ class InferGlobalAccPoolLayer(Transformation):
                 )
                 model.graph.value_info.append(pool_out)
                 pool_out = pool_out.name
-                model.set_tensor_layout(pool_out, model.get_tensor_layout(result))
+                layout = model.get_tensor_layout(result)
+                assert layout is not None, "%s has no layout" % result
+                model.set_tensor_layout(pool_out, layout)
 
                 new_pool = helper.make_node(
                     "GlobalAccPool",
@@ -1194,7 +1229,7 @@ class InferPool(Transformation):
     + pool<F>().  Transpose nodes are inserted around the Pool node
     when the original data layout is NCHW."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -1261,7 +1296,7 @@ class InferPool(Transformation):
                 # Determine pool function and parameters
                 accum_bits = 0
                 pool_size_param = 0
-                pad_value = 0
+                pad_value: int | float = 0
                 if node.op_type in ["MaxPool", "MaxPoolNHWC"]:
                     pool_fxn = "MaxPool"
                     odt = idt
@@ -1271,7 +1306,7 @@ class InferPool(Transformation):
                         odt.is_integer()
                     ), "Output data type for QuantAvgPool2d needs to be integer"
                     assert all(x == 0 for x in pad), "Padding is not supported for QuantAvgPool2d"
-                    inst = getCustomOp(node)
+                    inst = cast("QuantAvgPool2d", getCustomOp(node))
                     pool_fxn = "QuantAvgPool"
                     pool_size_param = inst.get_shifts()
                     accum_bits = inst.get_accum_size()
@@ -1353,7 +1388,7 @@ class InferPool(Transformation):
 class InferLookupLayer(Transformation):
     """Convert Gather nodes with constant op0 into Lookup HW layers."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -1407,7 +1442,7 @@ class InferConcatLayer(Transformation):
     """Convert suitable Concat nodes (operating on last/-1 axis)
     into StreamingConcat HW layers."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -1471,7 +1506,7 @@ class InferSplitLayer(Transformation):
     """Convert suitable Split nodes (operating on last/-1 axis)
     into StreamingConcat HW layers."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -1538,11 +1573,11 @@ class InferWhereLayer(Transformation):
     """Convert ONNX Where(condition, X, Y) into a streaming HWWhere layer."""
 
     @staticmethod
-    def _warn_skip(node, reason):
+    def _warn_skip(node: NodeProto, reason: str) -> None:
         node_name = node.name if node.name else "<unnamed Where>"
         warnings.warn("%s: %s. Can't infer HWWhere layer." % (node_name, reason))
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -1648,19 +1683,28 @@ class InferPad1DLayer(Transformation):
     as well as constant left/right 1D padding around one streamed tensor.
     """
 
-    def _make_pad_initializer(self, model, graph, values, idt):
+    def _make_pad_initializer(
+        self, model: ModelWrapper, graph: GraphProto, values: npt.ArrayLike, idt: BaseDataType
+    ) -> str:
         values = np.asarray(values, dtype=np.float32)
         pad_name = model.make_new_valueinfo_name()
         graph.initializer.append(numpy_helper.from_array(values, name=pad_name))
         model.set_tensor_datatype(pad_name, idt)
         return pad_name
 
-    def _make_or_reuse_pad_initializer(self, model, graph, values, tensor_names, idt):
+    def _make_or_reuse_pad_initializer(
+        self,
+        model: ModelWrapper,
+        graph: GraphProto,
+        values: npt.ArrayLike,
+        tensor_names: Sequence[str],
+        idt: BaseDataType,
+    ) -> str:
         if len(tensor_names) == 1:
             return tensor_names[0]
         return self._make_pad_initializer(model, graph, values, idt)
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -1694,7 +1738,7 @@ class InferPad1DLayer(Transformation):
             if stream_shape[0] != 1:
                 continue
 
-            const_values = []
+            const_values: list[np.ndarray] = []
             valid_const_inputs = True
             for inp in node.input:
                 init = model.get_initializer(inp)
@@ -1735,7 +1779,7 @@ class InferPad1DLayer(Transformation):
                 continue
 
             const_dtypes_valid = True
-            missing_const_dtypes = []
+            missing_const_dtypes: list[str] = []
             for inp in node.input:
                 if inp == stream_name:
                     continue
@@ -1804,7 +1848,7 @@ class InferStreamingEltwise(Transformation):
     features like broadcasting support and more operation types.
     """
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         warnings.warn(
             "InferStreamingEltwise is deprecated. "
             "Use InferElementwiseBinaryOperation instead. "
@@ -1822,10 +1866,10 @@ class InferHWSoftmax(Transformation):
     and setting the softmax to perform the quantisation.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -1852,7 +1896,7 @@ class InferHWSoftmax(Transformation):
         return (model, graph_modified)
 
 
-def skip_first_node_transpose(model, node):
+def skip_first_node_transpose(model: ModelWrapper, node: NodeProto) -> bool:
     """Default filter for InferShuffle: skip Transpose if it's the first node in the graph.
     This is useful for image classification networks where the first transpose converts
     NCHW to NHWC layout for data preprocessing."""
@@ -1865,12 +1909,12 @@ class InferShuffle(Transformation):
     and convert them into a shuffle operator
     """
 
-    def __init__(self, _filter=skip_first_node_transpose):
+    def __init__(self, _filter: NodeFilter = skip_first_node_transpose) -> None:
         super().__init__()
         # Register the filter function as attribute
         self._filter = _filter
 
-    def _is_streaming_ptranspose(self, perm, shape):
+    def _is_streaming_ptranspose(self, perm: Sequence[int], shape: Sequence[int]) -> bool:
         """
         Check if the permutation represents a streaming InnerShuffle case.
         A streaming InnerShuffle works when the last two dimensions are swapped,
@@ -1883,7 +1927,7 @@ class InferShuffle(Transformation):
         expected_perm = list(range(len(perm) - 2)) + [len(perm) - 1, len(perm) - 2]
         return perm == expected_perm
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         graph_modified = False
         for node_ind, n in enumerate(graph.node, start=1):
@@ -1994,7 +2038,7 @@ class InferShuffle(Transformation):
 
 
 # Lifts scalar to rank-1 tensor
-def lift_to_rank1(name: str, model: ModelWrapper):
+def lift_to_rank1(name: str, model: ModelWrapper) -> None:
     # Scalars have a shape of lengths zero
     if len(model.get_tensor_shape(name)) == 0:
         # Lift shape to rank-1 tensor with single element
@@ -2012,7 +2056,7 @@ class InferElementwiseBinaryOperation(Transformation):
     # typically corresponding to output de-quantization, which should happen
     # off-chip
     @staticmethod
-    def reject_output_dequant(model: ModelWrapper, node: NodeProto):
+    def reject_output_dequant(model: ModelWrapper, node: NodeProto) -> bool:
         # The operator must be a Mul and have no successor nodes
         if node.op_type == "Mul" and not model.find_direct_successors(node):
             # If the output is a floating-point tensors, reject this
@@ -2023,14 +2067,14 @@ class InferElementwiseBinaryOperation(Transformation):
         return True
 
     # Initializes the transformation method with an optional filter function
-    def __init__(self, _filter=None):
+    def __init__(self, _filter: NodeFilter | None = None) -> None:
         # Initialize the base class Transformation object
         super().__init__()
         # Register the filter function as attribute
         self._filter = _filter if _filter is not None else lambda *_: True
 
     # Applies the transform to a whole model graph
-    def apply(self, model: ModelWrapper):  # noqa
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:  # noqa
         # Get the model graph out of the model wrapper object
         graph = model.graph
         # Keep track of whether the graph has been modified
@@ -2168,8 +2212,8 @@ class InferReLUAsElementwiseMax(Transformation):
     # Filter function to filter out any operation involving any floating-point
     # tensor
     @staticmethod
-    def reject_unsupported_dtypes(model: ModelWrapper, node: NodeProto):
-        def dtype_ok(tname):
+    def reject_unsupported_dtypes(model: ModelWrapper, node: NodeProto) -> bool:
+        def dtype_ok(tname: str) -> bool:
             dt = model.get_tensor_datatype(tname)
             if dt is None:
                 return False
@@ -2185,14 +2229,14 @@ class InferReLUAsElementwiseMax(Transformation):
         return all([dtype_ok(tname) for tname in list(node.input) + list(node.output)])
 
     # Initializes the transformation method with an optional filter function
-    def __init__(self, _filter=reject_unsupported_dtypes):
+    def __init__(self, _filter: NodeFilter = reject_unsupported_dtypes) -> None:
         # Initialize the base class Transformation object
         super().__init__()
         # Register the filter function as attribute
         self._filter = _filter if _filter is not None else lambda *_: True
 
     # Applies the transform to a whole model graph
-    def apply(self, model: ModelWrapper):  # noqa
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:  # noqa
         # Get the model graph out of the model wrapper object
         graph = model.graph
         # Keep track of whether the graph has been modified
@@ -2259,7 +2303,7 @@ class InferLayerNorm(Transformation):
     """Convert LayerNorm into HW, only norming over channel dim.
     This transform is adapted from Brainsmith InferLayerNorm."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -2334,17 +2378,17 @@ class InferLayerNorm(Transformation):
         return (model, graph_modified)
 
 
-def elements_are_consecutive(indices):
+def elements_are_consecutive(indices: np.ndarray) -> bool:
     if indices.size == 1:
         return True
     else:
-        return np.all(np.diff(np.sort(indices)) == 1)
+        return bool(np.all(np.diff(np.sort(indices)) == 1))
 
 
 class InferSelectTokenLayer(Transformation):
     """Convert a scalar Gather on the token axis into SelectToken."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         graph_modified = False
         for node_ind, node in enumerate(list(graph.node)):
@@ -2402,7 +2446,7 @@ class InferCrop(Transformation):
     and replace them with a Crop layer
     """
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -2529,7 +2573,7 @@ class InferStreamingReshape(Transformation):
 
     SHAPE_OPS = ("Reshape", "Flatten", "Squeeze", "Unsqueeze")
 
-    def _is_static_shape_op(self, model, node):
+    def _is_static_shape_op(self, model: ModelWrapper, node: NodeProto | None) -> bool:
         if node is None or node.op_type not in self.SHAPE_OPS or node.domain not in ("", "ai.onnx"):
             return False
         # the shape (Reshape) or axes (Squeeze/Unsqueeze from opset 13) input
@@ -2541,11 +2585,11 @@ class InferStreamingReshape(Transformation):
             return False
         return np.prod(ishape) == np.prod(oshape)
 
-    def _single_consumer(self, model, tensor):
+    def _single_consumer(self, model: ModelWrapper, tensor: str) -> NodeProto | None:
         consumers = model.find_consumers(tensor)
         return consumers[0] if consumers is not None and len(consumers) == 1 else None
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         graph_outputs = {x.name for x in graph.output}
         graph_modified = False
