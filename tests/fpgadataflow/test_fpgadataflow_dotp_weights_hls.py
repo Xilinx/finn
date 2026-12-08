@@ -17,6 +17,7 @@ import os
 import subprocess
 from qonnx.core.datatype import DataType
 
+from finn import resources
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.data_packing import hls_datatype_str
 from finn.util.weight_layout import WeightLayout
@@ -183,10 +184,9 @@ def _run(cfg: tuple) -> str:
     with open(os.path.join(build_dir, "main.cpp"), "w") as f:
         f.write(MAIN)
 
-    finn_root = os.environ["FINN_ROOT"]
     hls_inc = os.path.join(os.environ["XILINX_HLS"], "include")
-    qnn_cpp = os.path.join(finn_root, "src/finn/qnn-data/cpp")
-    hlslib = os.environ.get("FINN_HLSLIB", os.path.join(finn_root, "deps/finn-hlslib"))
+    qnn_cpp = resources.join("qnn-data", "cpp")
+    hlslib = resources.path("hlslib")
     cmd = ["g++", "--std=c++17", "-O1", "-I", qnn_cpp, "-I", hlslib, "-I", hls_inc]
     cmd += ["main.cpp", os.path.join(qnn_cpp, "cnpy.cpp"), "-lz", "-o", "main"]
     out = subprocess.run(cmd, cwd=build_dir, capture_output=True, text=True)

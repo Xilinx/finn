@@ -50,6 +50,7 @@ from finn.builder.build_dataflow_steps import (
     build_dataflow_step_lookup,
 )
 from finn.util.build_log import log_run, running_step
+from finn.util.paths import scratch
 
 # Not __name__: run as a script, this module is __main__, outside the finn logger tree.
 log = logging.getLogger("finn.builder.build_dataflow")
@@ -218,7 +219,7 @@ def _build_dataflow_cfg(model_filename: str, cfg: DataflowBuildConfig) -> int:
         )
         model = ModelWrapper(intermediate_model_filename)
     assert type(model) is ModelWrapper
-    finn_build_dir = os.environ["FINN_BUILD_DIR"]
+    finn_build_dir = str(scratch())
 
     log.info("Intermediate outputs will be generated in " + finn_build_dir)
     log.info("Final outputs will be generated in " + cfg.output_dir)

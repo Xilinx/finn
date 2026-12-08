@@ -29,7 +29,6 @@
 import pytest
 
 import numpy as np
-import os
 from onnx import TensorProto
 from onnx import helper as oh
 from os.path import join
@@ -42,6 +41,7 @@ from finn.transformation.streamline.reorder import (
     MoveMulPastJoinConcat,
     MoveTransposePastJoinConcat,
 )
+from finn.util.paths import scratch
 
 
 def create_concat_model(identical_op):
@@ -148,7 +148,7 @@ transform_dict = {
 )
 def test_move_identical_op_past_join_concat(identical_op):
     model = create_concat_model(identical_op)
-    build_dir = os.environ["FINN_BUILD_DIR"]
+    build_dir = str(scratch())
     model.save(join(build_dir, "concat_pytest_model_{}.onnx".format(identical_op)))
 
     # Create input data

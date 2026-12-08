@@ -37,8 +37,8 @@ from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.util.dotp_lowering import ConvLowering
-from finn.util.test import assert_hls_ii
 from finn.util.weight_layout import WeightLayout
+from finn_test_helpers import assert_hls_ii
 
 PART = "xczu7ev-ffvc1156-2-e"  # DSP48E2
 PART_DSP58 = "xcvc1902-vsva2197-2MP-e-S"

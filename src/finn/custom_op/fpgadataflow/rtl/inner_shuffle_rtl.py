@@ -9,8 +9,10 @@
 import os
 from qonnx.core.datatype import DataType
 
+from finn import resources
 from finn.custom_op.fpgadataflow.inner_shuffle import InnerShuffle
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
+from finn.util.basic import tcl_list
 
 
 class InnerShuffle_rtl(InnerShuffle, RTLBackend):
@@ -28,7 +30,7 @@ class InnerShuffle_rtl(InnerShuffle, RTLBackend):
     def generate_hdl(self, model, fpgapart, clk):
         """A Verilog top (for module references in block designs) around an
         SystemVerilog core instantiating finn-rtllib's input_gen."""
-        rtlsrc = f'{os.environ["FINN_ROOT"]}/finn-rtllib/inner_shuffle'
+        rtlsrc = resources.join("rtllib", "inner_shuffle")
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
         dt = DataType[self.get_nodeattr("data_type")]
         simd = self.get_nodeattr("SIMD")
@@ -60,7 +62,7 @@ class InnerShuffle_rtl(InnerShuffle, RTLBackend):
     def get_rtl_file_list(self, abspath=False):
         if abspath:
             code_gen_dir = f"{self.get_nodeattr('code_gen_dir_ipgen')}/"
-            rtllib_dir = f'{os.environ["FINN_ROOT"]}/finn-rtllib/'
+            rtllib_dir = resources.path("rtllib") + "/"
         else:
             code_gen_dir = ""
             rtllib_dir = ""
@@ -76,7 +78,7 @@ class InnerShuffle_rtl(InnerShuffle, RTLBackend):
         top_module = self.get_nodeattr("gen_top_module")
         cmd = []
         for f in self.get_rtl_file_list(abspath=True):
-            cmd.append(f"add_files -norecurse {f}")
+            cmd.append(f"add_files -norecurse {tcl_list(f)}")
         cmd.append(f"create_bd_cell -type module -reference {top_module} {self.onnx_node.name}")
         return cmd
 

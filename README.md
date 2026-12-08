@@ -17,9 +17,37 @@ The framework is fully open-source in order to give a higher degree of flexibili
 We have a separate repository [finn-examples](https://github.com/Xilinx/finn-examples) that houses pre-built examples for several neural networks.
 For more general information about FINN, please visit the [project page](https://xilinx.github.io/finn/) and check out the [publications](https://xilinx.github.io/finn/publications).
 
-## Getting Started
+## Installation
 
-Please see the [Getting Started](https://finn.readthedocs.io/en/latest/getting_started.html) page for more information on requirements, installation, and how to run FINN in different modes. Due to the complex nature of the dependencies of the project, **we only support Docker-based execution of the FINN compiler at this time**.
+FINN is a Python package for Linux. It uses the AMD tools (Vivado and Vitis HLS, 2024.2
+or later) for synthesis and simulation, from the shell you start it in: source your
+release's `settings64.sh` first, or load its environment module.
+
+**With uv (recommended)**: FINN installs as a Python package into your home directory,
+with no root access and no Docker, on your own machine, a shared server or a cluster.
+Install [uv](https://docs.astral.sh/uv/) first:
+
+```bash
+uv venv --python 3.12 finn-env
+source finn-env/bin/activate
+uv pip install --torch-backend cpu "finn[brevitas] @ git+https://github.com/Xilinx/finn.git@dev"
+source /tools/Xilinx/2025.2/Vivado/settings64.sh   # your release; skip without AMD tools
+finn doctor                                        # what FINN finds, and what it can run
+```
+
+**FINN's container**, if you prefer Docker, want the environment FINN's own tests run in,
+or build for Alveo cards without installing XRT yourself:
+
+```bash
+git clone -b dev https://github.com/Xilinx/finn.git
+cd finn
+source /tools/Xilinx/2025.2/Vivado/settings64.sh   # your release; skip without AMD tools
+./docker/run -- finn doctor
+./docker/run                                       # a shell in the container
+```
+
+The [Getting Started](https://finn.readthedocs.io/en/latest/getting_started.html) page
+lists the ways to install FINN, including from a checkout for the notebooks and tests.
 
 ## What's New in FINN?
 
@@ -27,7 +55,7 @@ Please see the [Getting Started](https://finn.readthedocs.io/en/latest/getting_s
 
 ## Documentation
 
-You can view the documentation on [readthedocs](https://finn.readthedocs.io). Additionally, there is a series of [Jupyter notebook tutorials](https://github.com/Xilinx/finn/tree/main/notebooks), which we recommend running from inside Docker for a better experience.
+You can view the documentation on [readthedocs](https://finn.readthedocs.io). Additionally, there is a series of [Jupyter notebook tutorials](https://github.com/Xilinx/finn/tree/main/notebooks), which run from a checkout, with or without Docker.
 
 ## Community
 

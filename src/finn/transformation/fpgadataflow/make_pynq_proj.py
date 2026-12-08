@@ -39,6 +39,8 @@ from qonnx.transformation.infer_data_layouts import InferDataLayouts
 from qonnx.util.basic import get_num_default_workers
 from shutil import copy
 
+from finn import resources
+from finn.resources.prepare import board_files
 from finn.transformation.fpgadataflow.create_dataflow_partition import (
     CreateDataflowPartition,
 )
@@ -57,6 +59,7 @@ from finn.util.basic import (
     pynq_golden_files,
     pynq_native_port_width,
     pynq_part_map,
+    tcl_string,
 )
 from finn.util.fpgadataflow import find_clk2x_nodes
 from finn.util.launcher import run_tool
@@ -89,7 +92,7 @@ def collect_ip_dirs(model: ModelWrapper, ipstitch_path: str) -> list[str]:
     ip_dirs += [ipstitch_path + "/ip"]
     if need_memstreamer:
         # add RTL streamer IP
-        ip_dirs.append("$::env(FINN_ROOT)/finn-rtllib/memstream")
+        ip_dirs.append(tcl_string(resources.join("rtllib", "memstream")))
     return ip_dirs
 
 
@@ -136,7 +139,7 @@ class MakePYNQProject(Transformation):
     All nodes in the graph must have the fpgadataflow backend attribute,
     and the CreateStitchedIP transformation must have been previously run on
     the graph. For Zynq this creates a fully custom block design. For Versal
-    it builds on the PYNQ golden reference (requires FINN_VCK190_GOLDEN=1).
+    it builds on the PYNQ golden reference (built once with `finn resources golden`).
     However, this transform requires DMAs in the accelerator design.
 
     The shells provide no double-speed clock ap_clk2x: kernels with
@@ -175,6 +178,7 @@ class MakePYNQProject(Transformation):
             clk_pin = "smartconnect_0/aclk"
             rst_pin = "smartconnect_0/aresetn"
             template = templates.custom_zynq_shell_template
+            template = template.replace("$BOARD_FILES$", tcl_string(board_files()))
 
         # create a config file and empty list of xo files
         config = []
@@ -333,7 +337,7 @@ class MakePYNQProject(Transformation):
             "@CONFIG@": config_tcl,
             "@ENABLE_DEBUG@": self.enable_debug,
             "@NUM_WORKERS@": num_workers,
-            "@GOLDEN_DIR@": golden_dir,
+            "@GOLDEN_DIR@": tcl_string(golden_dir) if golden_dir else None,
         }
         for key, val in template_repl.items():
             if val is not None:

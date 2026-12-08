@@ -29,7 +29,6 @@
 
 import pytest
 
-import os
 from onnx import TensorProto, helper
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
@@ -42,8 +41,9 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
+from finn.util.paths import scratch
 
-build_dir = os.environ["FINN_BUILD_DIR"]
+build_dir = str(scratch())
 test_fpga_part = "xc7z020clg400-1"
 target_clk_ns = 10
 

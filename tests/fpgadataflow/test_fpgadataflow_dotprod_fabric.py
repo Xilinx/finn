@@ -21,6 +21,7 @@ from qonnx.util.basic import gen_finn_dt_tensor
 from test_fpgadataflow_dotprod import CLK_NS, PART, PART_DSP58, conv, fc
 
 import finn.core.onnx_exec as oxe
+from finn import resources
 from finn.custom_op.fpgadataflow.rtl.dotprod_rtl import (
     COMPRESSOR_FILES,
     FABRIC_COMB_DEPTH,
@@ -185,7 +186,7 @@ def test_compress_dotp_tb(case: tuple) -> None:
     sim_dir = make_build_dir("compress_dotp_tb_")
     index = os.path.join(sim_dir, "dotp.idx")
     compressor_dotp.write_dotp_cache(index, [(key, compressor_dotp.schedule_for(key))])
-    rtllib = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib")
+    rtllib = resources.path("rtllib")
     sources = [os.path.join(rtllib, f) for f in COMPRESSOR_FILES + FABRIC_FILES]
     sources += [os.path.join(rtllib, "arith/tb/compress_dotp_tb.sv")]
     with open(os.path.join(sim_dir, "tb.prj"), "w") as f:

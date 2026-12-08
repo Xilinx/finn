@@ -404,7 +404,7 @@ class QuantReluHandler(QuantActBaseHandler):
             # Gather parameters
             q_inst: Any = getCustomOp(self._q_node)  # qonnx Quant op, no type stub
             if self._q_node.op_type == "Quant":
-                bit_width = self._model.get_initializer(self._q_node.input[3])
+                bit_width = self._model.get_initializer(self._q_node.input[3]).item()
                 narrow = q_inst.get_nodeattr("narrow")
             elif self._q_node.op_type == "BipolarQuant":
                 bit_width = 1.0
@@ -426,7 +426,7 @@ class QuantReluHandler(QuantActBaseHandler):
     def _calculate_thresholds(self) -> NDArray[Any]:
         # Gather parameters
         if self._q_node.op_type == "Quant":
-            bit_width = self._model.get_initializer(self._q_node.input[3])
+            bit_width = self._model.get_initializer(self._q_node.input[3]).item()
         elif self._q_node.op_type == "BipolarQuant":
             bit_width = 1.0
         else:
@@ -572,7 +572,7 @@ class QuantIdentityHandler(QuantActBaseHandler):
         # Gather parameters
         q_inst: Any = getCustomOp(self._q_node)  # qonnx Quant op, no type stub
         if self._q_node.op_type == "Quant":
-            bit_width = self._model.get_initializer(self._q_node.input[3])
+            bit_width = self._model.get_initializer(self._q_node.input[3]).item()
             narrow = q_inst.get_nodeattr("narrow")
             signed = q_inst.get_nodeattr("signed")
         elif self._q_node.op_type == "BipolarQuant":
@@ -600,7 +600,7 @@ class QuantIdentityHandler(QuantActBaseHandler):
         quant_scale = self._model.get_initializer(self._q_node.input[1])
         q_inst: Any = getCustomOp(self._q_node)  # qonnx Quant op, no type stub
         if self._q_node.op_type == "Quant":
-            bit_width = self._model.get_initializer(self._q_node.input[3])
+            bit_width = self._model.get_initializer(self._q_node.input[3]).item()
             narrow = q_inst.get_nodeattr("narrow")
             signed = q_inst.get_nodeattr("signed")
         elif self._q_node.op_type == "BipolarQuant":
@@ -670,7 +670,7 @@ class QuantIdentityHandler(QuantActBaseHandler):
     def _calculate_act_scale(self) -> NDArray[Any]:
         # Gather parameters
         if self._q_node.op_type == "Quant":
-            bit_width = self._model.get_initializer(self._q_node.input[3])
+            bit_width = self._model.get_initializer(self._q_node.input[3]).item()
         elif self._q_node.op_type == "BipolarQuant":
             bit_width = 1.0
         else:

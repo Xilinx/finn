@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+# Copyright (C) 2026, Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: BSD-3-Clause
+"""Run a command in FINN's container, as a native shell would run it.
+
+    docker/run [--no-tools] [--runtime NAME] [--release] [--notebook]
+               [--build | --no-build] [--dry-run] [--hostname NAME] [-v SRC:DST]
+               [-e VAR[=VALUE]] [-- COMMAND...]
+    docker/run --explain-site
+
+The container is docker/container.py's definition, started with plain `docker run`: this
+checkout and the working directory, FINN_HOME and the build directory are mounted
+at their host paths, and the container runs as the caller. AMD tools follow the
+shell, as natively: with XILINX_VIVADO set (a sourced settings64.sh, a site module,
+or a CI job's environment), the install root is mounted read-only and the container
+sources that release's settings64.sh. Without it, a job's FINN_XILINX_PATH and
+FINN_XILINX_VERSION (run-docker.sh's variables) do the same: the container finds the
+release under the install root. --no-tools leaves them out.
+
+The image is built with `docker buildx bake` when it is missing (--build rebuilds
+it): finn:dev, finn:dev-<runtime> with --runtime (xrt, slash), finn:release with
+--release (FINN from its wheel).
+
+A site's settings (its mounts, variables, network and tool wrappers, such as an LSF
+kit's) come from the site file FINN_SITE names; --explain-site summarizes them without
+their values. FINN_DOCKER_EXTRA, run-docker.sh's extra `docker run` arguments, is
+still appended as given when FINN_SITE is unset, and is deprecated.
+"""
+import argparse
+import container
+import importlib.util
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+NO_DOCKER = (
+    "FINN also runs without Docker: see Getting Started, "
+    "https://finn.readthedocs.io/en/latest/getting_started.html"
+)
+
+
+def fail(message):
+    sys.exit(f"docker/run: {message}")
+
+
+def finn_paths():
+    """finn.util.paths, from the checkout: FINN is not installed on the host."""
+    spec = importlib.util.spec_from_file_location("finn_paths", REPO / "src/finn/util/paths.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def parse_args(argv):
+    """docker/run's options, and the command to run in the container."""
+    parser = argparse.ArgumentParser(
+        prog="docker/run",
+        usage="%(prog)s [OPTIONS] [-- COMMAND...]",
+        description=__doc__.split("\n\n")[0],
+    )
+    parser.add_argument("--no-tools", action="store_true", help="leave the AMD tools out")
+    parser.add_argument("--runtime", action="append", default=[], help="image with this runtime")
+    parser.add_argument(
+        "--release", action="store_true", help="FINN from its wheel, not the checkout"
+    )
+    parser.add_argument("--notebook", action="store_true", help="start Jupyter on JUPYTER_PORT")
+    build = parser.add_mutually_exclusive_group()
+    build.add_argument("--build", action="store_true", help="rebuild the image first")
+    build.add_argument("--no-build", action="store_true", help="never build the image")
+    parser.add_argument("--dry-run", action="store_true", help="print the command, run nothing")
+    parser.add_argument(
+        "--explain-site",
+        action="store_true",
+        help="summarize the site settings, without their values; run nothing",
+    )
+    parser.add_argument("--hostname", default="", help="the container's host name")
+    parser.add_argument("-v", "--volume", action="append", default=[], help="an extra mount")
+    parser.add_argument("-e", "--env", action="append", default=[], help="an extra variable")
+    parser.add_argument(
+        "command",
+        nargs=argparse.REMAINDER,
+        metavar="-- COMMAND",
+        help="the command to run in the container; without one, a shell",
+    )
+    args = parser.parse_args(argv)
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if args.notebook and command:
+        fail("--notebook takes no command")
+    return args, command
+
+
+def amd_tools(args, env):
+    """Whether the shell's AMD tools come in, and the mounts they need."""
+    vivado = None if args.no_tools else os.environ.get("XILINX_VIVADO")
+    install = None if args.no_tools else job_install_root()
+    if not vivado and not install:
+        return False, []
+    if vivado:
+        # <root>/<release>/Vivado and <root>/Vivado/<release> alike: two levels up.
+        root = Path(vivado).resolve().parents[1]
+        selected = Path(vivado).absolute()
+        # A short alias (/opt/vivado) has no such ancestor but /: mount it alone.
+        if len(selected.parents) > 2:
+            selected = selected.parents[1]
+    else:
+        # The container finds the release under it (scripts/xilinx-release.sh), in either layout.
+        selected = install.absolute()
+        root = install.resolve()
+    # The container needs the tree at its canonical path, which AMD's settings scripts
+    # may name, and also as the variable names it, when a symlink selects the release.
+    env["FINN_XILINX_ROOT"] = str(root)
+    return True, [] if selected == root else [f"{selected}:{selected}:ro"]
+
+
+def job_install_root():
+    """The install root a job names with FINN_XILINX_PATH and FINN_XILINX_VERSION, if
+    both are set."""
+    path, version = (os.environ.get(v) for v in ("FINN_XILINX_PATH", "FINN_XILINX_VERSION"))
+    if not (path and version):
+        return None
+    if not Path(path).is_dir():
+        fail(f"FINN_XILINX_PATH={path} is not a directory")
+    return Path(path)
+
+
+def job_build_dir():
+    """FINN_BUILD_DIR, else run-docker.sh's FINN_HOST_BUILD_DIR, which a job written for
+    it may still set."""
+    value, old = os.environ.get("FINN_BUILD_DIR"), os.environ.get("FINN_HOST_BUILD_DIR")
+    if value or not old:
+        return value
+    warn("FINN_HOST_BUILD_DIR is deprecated: set FINN_BUILD_DIR instead")
+    return old
+
+
+def main(argv=None):
+    args, command = parse_args(argv)
+    if args.explain_site:
+        try:
+            print(container.explain(os.environ))
+        except container.ContainerError as error:
+            fail(str(error))
+        return
+    runtimes = sorted({r for value in args.runtime for r in value.split(",") if r})
+    suffix = "".join("-" + r for r in runtimes)
+    image = (
+        os.environ.get("FINN_IMAGE") or ("finn:release" if args.release else "finn:dev") + suffix
+    )
+    paths = finn_paths()
+    env = {
+        "FINN_IMAGE": image,
+        "FINN_UID": str(os.getuid()),
+        "FINN_GID": str(os.getgid()),
+        "FINN_ROOT": str(REPO),
+        "FINN_WORKDIR": os.getcwd(),
+        "FINN_HOME": str(paths.home().absolute()),
+        "FINN_BUILD_DIR": str(paths.scratch({"FINN_BUILD_DIR": job_build_dir()})),
+    }
+    if args.hostname:
+        env["FINN_HOSTNAME"] = args.hostname
+    # ensure build dir exists locally
+    for directory in (env["FINN_HOME"], env["FINN_BUILD_DIR"]):
+        os.makedirs(directory, exist_ok=True)
+    for variable in args.env:
+        name = variable.partition("=")[0]
+        if name in ("FINN_ROOT", "FINN_HOME", "FINN_BUILD_DIR"):
+            fail(f"--env {name}: set it in the shell instead; docker/run mounts it from there")
+    volumes = list(args.volume)
+    if not Path(os.getcwd()).resolve().is_relative_to(REPO):
+        volumes.append(f"{os.getcwd()}:{os.getcwd()}")
+    # A worktree's git directory lies outside the checkout: mount it, so that git and the
+    # version from git (setuptools-scm) work in the container too.
+    volumes += [f"{path}:{path}" for path in git_dirs_outside(REPO)]
+    if (REPO / "ssh_keys").is_dir():
+        volumes.append(f"{REPO / 'ssh_keys'}:/run/finn/ssh:ro")
+
+    tools, tool_volumes = amd_tools(args, env)
+    volumes += tool_volumes
+    crossing = container.TEST_VARIABLES + (container.TOOL_VARIABLES if tools else ())
+    volumes += container.path_volumes(os.environ, crossing)
+    try:
+        site, remote = site_arguments(tools)
+        if remote:
+            if args.release or release_image(image):
+                fail(
+                    f"the site's tools run on other hosts ({container.SITE}), which cannot see "
+                    "FINN's own RTL and HLS sources inside the release image; use the "
+                    "development image, whose sources are the mounted checkout"
+                )
+            check_shared(env, remote)
+        definition = container.definition(
+            {**os.environ, **env}, "notebook" if args.notebook else "finn", tools=tools
+        )
+        argv = container.docker_run(
+            definition, site, volumes, args.env, command, sys.stdin.isatty(), args.volume
+        )
+    except container.ContainerError as error:
+        fail(str(error))
+
+    target = "release" if args.release else "finn"
+    # The build takes the name docker/run launches, FINN_IMAGE's too.
+    bake = ["docker", "buildx", "bake", "--load", "--set", f"{target}.tags={image}", target]
+    bake_env = {"FINN_RUNTIMES": ",".join(runtimes)}
+    if args.dry_run:
+        for key, value in env.items():
+            print(f"{key}={shlex.quote(value)}")
+        print(shlex.join(argv))
+        return
+    if not shutil.which("docker"):
+        fail(f"docker is not installed. {NO_DOCKER}")
+    daemon = subprocess.run(["docker", "version"], capture_output=True, text=True)
+    if daemon.returncode != 0:
+        reason = (daemon.stderr.strip().splitlines() or ["no answer"])[-1]
+        fail(
+            f"cannot use the Docker daemon ({reason}). Docker must run without sudo for "
+            f"your user; on a shared machine, ask its administrator for that. {NO_DOCKER}"
+        )
+    missing = subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode
+    if args.build or (missing and not args.no_build):
+        if image.startswith("sha256:"):
+            fail(f"FINN_IMAGE={image} is an image ID, which a build cannot replace; name a tag")
+        bake_env["FINN_VERSION"] = finn_version()
+        if subprocess.run(bake, cwd=REPO, env={**os.environ, **bake_env}).returncode != 0:
+            fail(f"building the image failed: {shlex.join(bake)}, output above")
+    elif missing:
+        fail(f"there is no image {image}: build it with docker/run --build, or drop --no-build")
+    os.execvpe("docker", argv, {**os.environ, **env})
+
+
+def site_arguments(tools):
+    """The site's `docker run` arguments (the site file's, else FINN_DOCKER_EXTRA's),
+    and the filesystems its tools' hosts see when they run elsewhere."""
+    path, extra = os.environ.get(container.SITE), os.environ.get(container.VARIABLE, "")
+    if path:
+        if extra.strip():
+            warn(f"{container.VARIABLE} is ignored: {container.SITE} names the site's settings")
+        return container.site_arguments(path, os.environ, tools)
+    arguments = container.split(extra)
+    if arguments:
+        warn(
+            f"{container.VARIABLE} is deprecated: a site file in {container.SITE} replaces "
+            'it (docker/README.md, "Site settings")'
+        )
+    return arguments, []
+
+
+def check_shared(env, types):
+    """Stop unless the checkout, FINN_HOME and the build directory lie on a filesystem
+    the site's tools' hosts see: generated scripts name them, and a tool started
+    elsewhere fails deep in a build without them."""
+    unseen = []
+    for name in ("FINN_ROOT", "FINN_HOME", "FINN_BUILD_DIR"):
+        found = subprocess.run(
+            ["stat", "--file-system", "--format", "%T", env[name]], capture_output=True, text=True
+        )
+        kind = found.stdout.strip() or "an unknown filesystem"
+        if kind not in types:
+            unseen.append((name, kind))
+    if unseen:
+        # All at once: fixing one only to meet the next costs a start per variable.
+        fail(
+            "\n".join(
+                f"{name}={env[name]} is on {kind}, but the site's tools run on hosts that see "
+                f"only {', '.join(types)} ({container.SITE}); set {name} to a directory there"
+                for name, kind in unseen
+            )
+        )
+
+
+def release_image(image):
+    """Whether the image has FINN installed from its wheel (the release stage's
+    FINN_RELEASE), whatever its name; False when Docker cannot say."""
+    if not shutil.which("docker"):
+        return False
+    found = subprocess.run(
+        ["docker", "image", "inspect", "--format", "{{json .Config.Env}}", image],
+        capture_output=True,
+        text=True,
+    )
+    try:
+        return found.returncode == 0 and "FINN_RELEASE=1" in (json.loads(found.stdout) or [])
+    except ValueError:
+        return False
+
+
+def warn(message):
+    print(f"docker/run: {message}", file=sys.stderr)
+
+
+def git_dirs_outside(repo):
+    """The checkout's git directories that lie outside it (a worktree's), if git is at hand."""
+    if not shutil.which("git"):
+        return []
+    found = subprocess.run(
+        ["git", "rev-parse", "--absolute-git-dir", "--git-common-dir"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    if found.returncode != 0:
+        return []
+    paths = {(repo / line).resolve() for line in found.stdout.splitlines()}
+    return sorted(str(p) for p in paths if not p.is_relative_to(repo.resolve()))
+
+
+def finn_version():
+    """The checkout's version for the release image, if setuptools-scm is at hand."""
+    for python in (REPO / ".venv" / "bin" / "python", Path(sys.executable)):
+        if python.exists():
+            found = subprocess.run(
+                [str(python), "-m", "setuptools_scm"], cwd=REPO, capture_output=True, text=True
+            )
+            if found.returncode == 0 and found.stdout.strip():
+                return found.stdout.strip().splitlines()[-1]
+    return ""
+
+
+if __name__ == "__main__":
+    main()

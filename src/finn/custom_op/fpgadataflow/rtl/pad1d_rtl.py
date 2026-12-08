@@ -8,6 +8,7 @@ from qonnx.core.datatype import DataType
 
 from finn.custom_op.fpgadataflow.pad1d import Pad1D
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
+from finn.util.basic import tcl_list
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 from finn.util.pad import pad_hdl, pad_hdl_dir
 
@@ -132,7 +133,7 @@ class Pad1D_rtl(Pad1D, RTLBackend):
     def code_generation_ipi(self):
         cmd = []
         for f in self.get_rtl_file_list(abspath=True):
-            cmd.append("add_files -norecurse %s" % f)
+            cmd.append("add_files -norecurse %s" % tcl_list(f))
         cmd.append(
             "create_bd_cell -type module -reference %s %s"
             % (self.get_nodeattr("gen_top_module"), self.onnx_node.name)

@@ -96,7 +96,7 @@ from finn.builder.build_dataflow_config import (
     ShellFlowType,
     VerificationStepType,
 )
-from finn.core.onnx_exec import execute_onnx
+from finn.core.onnx_exec import execute_onnx, execute_parent
 from finn.transformation.bipolar_to_xnor import ConvertBipolarToXnorPopcount
 from finn.transformation.fpgadataflow.absorb_into_requant import (
     AbsorbElementwiseOpsIntoRequant,
@@ -190,7 +190,6 @@ from finn.util.config import (
 from finn.util.fpgadataflow import find_clk2x_nodes, is_mlo, warn_hls_rtl_dsp_conflict
 from finn.util.mlo_performance import measure_mlo_rtlsim_performance
 from finn.util.rtlsim import annotate_rtlsim_performance, run_parallel_mlo_rtlsim
-from finn.util.test import execute_parent
 from finn.util.vivado import parse_ooc_synth_results
 
 log = logging.getLogger(__name__)

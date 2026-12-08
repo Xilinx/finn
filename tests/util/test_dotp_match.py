@@ -6,10 +6,10 @@ consume, reproduces the tensor they produce."""
 
 import pytest
 
-import importlib_resources as importlib
 import numpy as np
 import torch
 from brevitas.export import export_qonnx
+from importlib import resources
 from onnx import TensorProto, helper
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
@@ -67,7 +67,9 @@ def _cnv_w1a1() -> tuple[ModelWrapper, np.ndarray]:
     build_dir = make_build_dir(prefix="test_dotp_match_cnv_")
     try:
         onnx_path = f"{build_dir}/cnv_w1a1.onnx"
-        export_qonnx(get_test_model_trained("CNV", 1, 1), torch.randn(1, 3, 32, 32), onnx_path)
+        export_qonnx(
+            get_test_model_trained("CNV", 1, 1), torch.randn(1, 3, 32, 32), onnx_path, dynamo=False
+        )
         qonnx_cleanup(onnx_path, out_file=onnx_path)
         model = ModelWrapper(onnx_path)
     finally:
@@ -79,8 +81,8 @@ def _cnv_w1a1() -> tuple[ModelWrapper, np.ndarray]:
     model = model.transform(GiveUniqueParameterTensors())
     model = model.transform(GiveReadableTensorNames())
     model = model.transform(Streamline())
-    ref = importlib.files("finn.qnn-data") / "cifar10/cifar10-test-data-class3.npz"
-    with importlib.as_file(ref) as fn:
+    ref = resources.files("finn.qnn-data") / "cifar10/cifar10-test-data-class3.npz"
+    with resources.as_file(ref) as fn:
         x = (np.load(fn)["arr_0"].astype(np.float32) / 255).reshape(1, 3, 32, 32)
     return model, x
 
@@ -120,7 +122,9 @@ def test_dotp_match_tfc_w1a1() -> None:
     build_dir = make_build_dir(prefix="test_dotp_match_tfc_")
     try:
         onnx_path = f"{build_dir}/tfc_w1a1.onnx"
-        export_qonnx(get_test_model_trained("TFC", 1, 1), torch.randn(1, 1, 28, 28), onnx_path)
+        export_qonnx(
+            get_test_model_trained("TFC", 1, 1), torch.randn(1, 1, 28, 28), onnx_path, dynamo=False
+        )
         qonnx_cleanup(onnx_path, out_file=onnx_path)
         model = ModelWrapper(onnx_path)
     finally:

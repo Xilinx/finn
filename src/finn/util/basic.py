@@ -38,12 +38,15 @@ import shutil
 import tempfile
 import time
 from onnx import NodeProto
+from pathlib import Path
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.base import CustomOp
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.util.basic import gen_finn_dt_tensor, roundup_to_integer_multiple
 from typing import Dict, Optional, Sequence, Tuple, Union
 
+from finn import resources
+from finn.resources.prepare import GOLDEN_FILES, golden_dir
 from finn.util.data_packing import finnpy_to_packed_bytearray
 from finn.util.fpgadataflow import get_hw_custom_op
 from finn.util.launcher import (
@@ -51,9 +54,14 @@ from finn.util.launcher import (
     StrPath,
     ToolFailed,
     ToolUnavailable,
+    amd_path,
+    expected_release,
+    not_set_up,
+    release_of,
     run_tool,
     xilinx_tool,
 )
+from finn.util.paths import scratch
 
 log = logging.getLogger(__name__)
 
@@ -146,27 +154,27 @@ def get_rtlsim_trace_depth() -> int:
 
 
 def get_finn_root() -> str:
-    "Return the root directory that FINN is cloned into."
-
-    try:
+    """The FINN checkout: FINN_ROOT, else the checkout FINN is installed from."""
+    if "FINN_ROOT" in os.environ:
         return os.environ["FINN_ROOT"]
-    except KeyError:
-        raise Exception(
-            """Environment variable FINN_ROOT must be set
-        correctly. Please ensure you have launched the Docker contaier correctly.
-        """
-        )
+    checkout = Path(__file__).resolve().parents[3]
+    if (checkout / "pyproject.toml").is_file() and (checkout / "notebooks").is_dir():
+        return str(checkout)
+    raise Exception(
+        "FINN is installed from a wheel, without its source tree: set FINN_ROOT to a "
+        "FINN checkout for what needs one (notebooks, tutorials, some tests)."
+    )
 
 
 # Golden reference design files the Versal PYNQ shell is built against
-pynq_golden_files = ["golden_ref.tcl", "golden_noc.ncr", "golden_routed.dcp"]
+pynq_golden_files = list(GOLDEN_FILES)
 
 
 def get_pynq_golden_dir(board: str) -> str:
     """Return the directory holding the golden reference design for a Versal PYNQ
     board."""
 
-    return os.path.join(get_finn_root(), "deps", "pynq_golden", board.lower())
+    return str(golden_dir(board))
 
 
 def fifo_rtl_files(abspath: bool = True, gauge: bool = False) -> list[str]:
@@ -175,7 +183,7 @@ def fifo_rtl_files(abspath: bool = True, gauge: bool = False) -> list[str]:
     names = (["fifo_gauge.sv"] if gauge else []) + ["fifo.sv"]
     if not abspath:
         return names
-    rtlsrc = os.path.join(get_finn_root(), "finn-rtllib", "fifo", "hdl")
+    rtlsrc = resources.join("rtllib", "fifo", "hdl")
     return [os.path.join(rtlsrc, n) for n in names]
 
 
@@ -184,37 +192,35 @@ def arith_rtl_files(names: Sequence[str], abspath: bool = True) -> list[str]:
     names, referenced in place like the FIFO sources."""
     if not abspath:
         return list(names)
-    rtlsrc = os.path.join(get_finn_root(), "finn-rtllib", "arith")
+    rtlsrc = resources.join("rtllib", "arith")
     return [os.path.join(rtlsrc, n) for n in names]
 
 
 def get_vivado_root() -> str:
-    "Return the root directory that Vivado is installed into."
-
-    try:
-        return os.environ["XILINX_VIVADO"]
-    except KeyError:
-        raise Exception(
-            """Environment variable XILINX_VIVADO must be set
-        correctly. Please ensure you have launched the Docker contaier correctly.
-        """
-        )
+    """Return the Vivado installation, XILINX_VIVADO, which its settings64.sh sets."""
+    path = amd_path("XILINX_VIVADO")
+    if not path:
+        raise not_set_up("vivado", "XILINX_VIVADO is not set")
+    return path
 
 
 def get_vivado_version() -> Optional[Tuple[int, int]]:
-    """Extract Vivado version as (year, minor) tuple from XILINX_VIVADO."""
-    path = os.environ.get("XILINX_VIVADO", "")
-    match = re.search(r"\b(20\d{2})\.(1|2)\b", path)
-    return (int(match.group(1)), int(match.group(2))) if match else None
+    """Return the release of the Vivado installation (XILINX_VIVADO) as (year, half),
+    or None: from its path, resolved if need be, else from the other AMD variables,
+    which name the same release (expected_release)."""
+    path = amd_path("XILINX_VIVADO")
+    if not path:
+        return None
+    return release_of(path) or release_of(os.path.realpath(path)) or expected_release()
 
 
 def require_vivado_version() -> Tuple[int, int]:
     """Return get_vivado_version(), or raise ToolUnavailable if it is unknown."""
     version = get_vivado_version()
     if version is None:
-        path = os.environ.get("XILINX_VIVADO")
+        path = amd_path("XILINX_VIVADO")
         if not path:
-            raise ToolUnavailable("vivado", "XILINX_VIVADO is not set")
+            raise not_set_up("vivado", "XILINX_VIVADO is not set")
         raise ToolUnavailable(
             "vivado",
             f"XILINX_VIVADO={path} does not name the Vivado release; set it to the "
@@ -256,18 +262,37 @@ def get_rtlsim_timeout_error_message(threshold: int, cycles_estimate: int | None
     )
 
 
+def make_dependencies(rules: str) -> list:
+    """The prerequisites in ``g++ -MM`` output: make rules ("target.o: dep dep \\")
+    with line continuations, a space in a name escaped as "\\ " and "$" as "$$"."""
+    words = re.findall(r"(?:\\.|[^\s\\])+", rules.replace("\\\n", " "))
+    names = [re.sub(r"\\([ #])", r"\1", w).replace("$$", "$") for w in words]
+    return [n for n in names if not n.endswith(":")]
+
+
+def tcl_string(value: object) -> str:
+    """Quote a value as one Tcl word, free of variable and command substitution."""
+    return '"%s"' % re.sub(r'([\\$\[\]"])', r"\\\1", str(value))
+
+
+def tcl_list(*values: object) -> str:
+    """Quote values as a Tcl list. Vivado reads each file argument of add_files as a list,
+    so a path with a space, quoted as one word, still names two files."""
+    return "[list %s]" % " ".join(tcl_string(v) for v in values)
+
+
+def verilog_sources(project_dir) -> list:
+    """The source files a Vivado project listed in its all_verilog_srcs.txt, one per line."""
+    with open(os.path.join(project_dir, "all_verilog_srcs.txt")) as f:
+        return [line for line in f.read().splitlines() if line]
+
+
 def make_build_dir(prefix: str = "") -> str:
     """Creates a folder with given prefix to be used as a build dir.
     Use this function instead of tempfile.mkdtemp to ensure any generated files
-    will survive on the host after the FINN Docker container exits."""
-    try:
-        build_dir = os.environ["FINN_BUILD_DIR"]
-    except KeyError:
-        raise Exception(
-            """Environment variable FINN_BUILD_DIR must be set
-        correctly. Please ensure you have launched the Docker container correctly.
-        """
-        )
+    land in FINN's build directory, which FINN's container mounts from the host. The parent is
+    FINN_BUILD_DIR, by default /tmp/finn_build_<uid>."""
+    build_dir = str(scratch())
     os.makedirs(build_dir, exist_ok=True)
     new_dir = tempfile.mkdtemp(prefix=prefix, dir=build_dir)
     os.chmod(new_dir, 0o755)
@@ -357,8 +382,7 @@ class CppBuilder:
         except (ToolFailed, ToolUnavailable):
             return None
         deps = deps.decode() if isinstance(deps, bytes) else deps
-        # make rules "target.o: dep dep \\" with line continuations
-        dep_files = [t for t in deps.replace("\\\n", " ").split() if not t.endswith(":")]
+        dep_files = make_dependencies(deps)
         fingerprint = hashlib.sha256(json.dumps(command + sources + flags).encode())
         for dep in sorted(set(dep_files + sources)):
             fingerprint.update(dep.encode())

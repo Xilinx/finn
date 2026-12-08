@@ -134,6 +134,7 @@ class PWPolyFFunction(torch.autograd.Function):
         K: int,
         degree: int,
     ) -> torch.Tensor:
+        """Evaluate the piecewise polynomial activation of x, as the RTL computes it."""
         return _pwpolyf_eval(x, coeffs, neg_clamp_val, pos_clamp_val, func, K, degree)
 
     @staticmethod

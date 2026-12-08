@@ -25,6 +25,7 @@ from test_fpgadataflow_dotprod import CLK_NS, LAYERS, PART, PART_DSP58, _prepare
 from test_fpgadataflow_dotprod_stitched import fold, prepare, random_input, run, stitch
 
 import finn.core.onnx_exec as oxe
+from finn import resources
 from finn.custom_op.fpgadataflow.rtl.dotprod_rtl import COMPRESSOR_FILES
 from finn.transformation.fpgadataflow.create_stitched_ip import CreateStitchedIP
 from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
@@ -240,7 +241,7 @@ def test_dotp_add_multi_compressor_luts(case: tuple[str, str, int, int, bool]) -
     the binary adder tree (recorded in dotp_add_multi_luts.jsonl in the build
     directory)."""
     family, part, n, w, signed = case
-    rtllib = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib")
+    rtllib = resources.path("rtllib")
     build_dir = make_build_dir("test_dotp_add_multi_luts_")
     try:
         index = os.path.join(build_dir, "cache", "add_multi.idx")
@@ -320,7 +321,7 @@ def test_fpgadataflow_dotprod_compressor_behavioral() -> None:
 def test_dotp_add_multi_tb_compressor(family: str, behavioral: int) -> None:
     """dotp_add_multi_tb with the compressor trees as synthesized (schedules
     computed at elaboration) and with their behavioral sum."""
-    rtllib = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib")
+    rtllib = resources.path("rtllib")
     sources = [os.path.join(rtllib, "dotp/hdl", f) for f in ("dotp_pkg.sv", "dotp_add_multi.sv")]
     sources += [os.path.join(rtllib, f) for f in COMPRESSOR_FILES]
     sources += [os.path.join(rtllib, "dotp/tb/dotp_add_multi_tb.sv")]

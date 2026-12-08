@@ -12,11 +12,12 @@ import pytest
 import os
 import re
 
+from finn import resources
 from finn.util import taps
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
 
-RTLLIB = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib")
+RTLLIB = resources.path("rtllib")
 SOURCES = ["input_gen/hdl/input_gen.sv", "input_gen/tb/input_gen_taps_tb.sv"]
 
 

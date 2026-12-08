@@ -9,10 +9,10 @@ classifier, RTL rtlsim)."""
 
 import pytest
 
-import importlib_resources as importlib
 import numpy as np
 import torch
 from brevitas.export import export_qonnx
+from importlib import resources
 from onnx import TensorProto, helper
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
@@ -75,7 +75,9 @@ def _cnv_w1a1() -> ModelWrapper:
     build_dir = make_build_dir(prefix="test_dotprod_cnv_")
     try:
         onnx_path = f"{build_dir}/cnv_w1a1.onnx"
-        export_qonnx(get_test_model_trained("CNV", 1, 1), torch.randn(1, 3, 32, 32), onnx_path)
+        export_qonnx(
+            get_test_model_trained("CNV", 1, 1), torch.randn(1, 3, 32, 32), onnx_path, dynamo=False
+        )
         qonnx_cleanup(onnx_path, out_file=onnx_path)
         return ModelWrapper(onnx_path)
     finally:
@@ -91,8 +93,8 @@ def test_convert_to_hw_dotprod_cnv_w1a1() -> None:
     popcounts), no lowering to MatMul, the transposes cancel, the thresholds
     stay MultiThresholds; folded by SetFolding and run in cppsim."""
     model = _cnv_w1a1()
-    ref = importlib.files("finn.qnn-data") / "cifar10/cifar10-test-data-class3.npz"
-    with importlib.as_file(ref) as fn:
+    ref = resources.files("finn.qnn-data") / "cifar10/cifar10-test-data-class3.npz"
+    with resources.as_file(ref) as fn:
         x = (np.load(fn)["arr_0"].astype(np.float32) / 255).reshape(1, 3, 32, 32)
     cfg = DataflowBuildConfig(output_dir="", synth_clk_period_ns=CLK_NS, generate_outputs=[])
     model = step_qonnx_to_finn(model, cfg)

@@ -38,8 +38,8 @@ from finn.transformation.fpgadataflow.infer_dotprod import InferDotProd
 from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.set_fifo_depths import xsi_fifosim
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
-from finn.util.test import tree_model_test_up_to_rotation
 from finn.util.vivado import parse_ooc_synth_results
+from finn_test_helpers import tree_model_test_up_to_rotation
 
 CLK_NS = 5
 

@@ -56,13 +56,13 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.util.basic import make_build_dir
 from finn.util.fpgadataflow import find_clk2x_nodes
-from finn.util.launcher import run_tool
+from finn.util.launcher import amd_path, run_tool
 
 from . import templates
 
 
 def _check_vitis_envvars() -> None:
-    assert "VITIS_PATH" in os.environ, "VITIS_PATH must be set for Vitis"
+    assert amd_path("XILINX_VITIS"), "XILINX_VITIS must be set for Vitis: source its settings64.sh"
     assert "PLATFORM_REPO_PATHS" in os.environ, "PLATFORM_REPO_PATHS must be set for Vitis"
     assert (
         "XILINX_XRT" in os.environ
@@ -468,7 +468,7 @@ class VitisLink(Transformation):
 
         vivado_props = []
         if self.clk2x_clock_ids is None:
-            # Vitis (2024.2 to 2026.1 at least) fails to derive the constraint of the
+            # Release note alveo-kernel-clock: Vitis fails to derive the constraint of the
             # kernel clock on (non-Versal) Alveo platforms: its clock wizard helper
             # gets the project instead of the part ("[Ip 78-110] Invalid part string
             # Project") and the kernel clock is constrained to the 100 MHz reference

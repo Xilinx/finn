@@ -39,8 +39,8 @@ pytest -m finn_examples
 pytest -k "test_build_gtsrb"
 ```
 
-`FINN_ROOT` must point at the repo (the suite resolves models/configs/goldens
-relative to it). Models are fetched by `models/download_models.sh`.
+The suite resolves its models, configs and goldens relative to its own directory.
+Models are fetched by `models/download_models.sh`.
 
 ### Environment variables
 
@@ -48,6 +48,8 @@ relative to it). Models are fetched by `models/download_models.sh`.
 |-----|---------|--------|
 | `VERIFICATION_EN` | `0` | When truthy (`1`/`true`/`yes`/`on`), run the numeric cppsim/rtlsim verification steps; a failed step fails the test. Off by default for faster benchmark runs. |
 | `VERIFICATION_IO` | in-repo `verification_io/` | Override the directory holding the golden `*.npy` I/O. |
+
+In the container, pass them on: `docker/run -e VERIFICATION_EN=1 -- pytest ...`.
 
 Some multi-board models additionally scope verification to a single baseline board
 (`AUP-ZU3_8GB`), so only the baseline build verifies even when `VERIFICATION_EN=1`.

@@ -11,7 +11,7 @@
 #
 # Modes:
 #   (default)  Run import test + basic transformation tests
-#   vivado     Also run a sanity test to check if Vivado integration works (requires Vivado)
+#   vivado     Also run a sanity test to check if Vivado integration works (requires the AMD tools)
 
 set -e
 
@@ -120,6 +120,12 @@ echo ""
 
 # Test 4: Vivado integration sanity test (optional)
 if [ "$MODE" = "vivado" ]; then
+    # This mode requires the AMD tools: without them it stops here, with finn doctor's report.
+    if ! report=$(finn doctor --require-tools); then
+        echo "$report"
+        recho "The vivado mode needs the AMD tools; set them up (finn doctor above) and run it again."
+        exit 1
+    fi
     if [ -n "$XILINX_VIVADO" ]; then
         gecho "Test 4a: Vivado cppsim test (HLS LayerNorm)..."
 
@@ -178,6 +184,6 @@ echo "Your FINN installation is working correctly."
 echo ""
 if [ -z "$XILINX_VIVADO" ]; then
     echo "Note: Vivado integration was not tested. To test Vivado:"
-    echo "  1. Set FINN_XILINX_PATH and FINN_XILINX_VERSION"
+    echo "  1. Source your release's settings64.sh"
     echo "  2. Run: ./scripts/quicktest-local.sh vivado"
 fi

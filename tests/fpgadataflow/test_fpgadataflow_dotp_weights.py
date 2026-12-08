@@ -20,11 +20,12 @@ import os
 import re
 from qonnx.core.datatype import DataType
 
+from finn import resources
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
 from finn.util.weight_layout import WeightLayout, to_hex
 
-RTLLIB = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib")
+RTLLIB = resources.path("rtllib")
 
 MEMSTREAM, DYNLOAD, FETCH = 0, 1, 2
 SERVER_NAMES = {MEMSTREAM: "memstream", DYNLOAD: "dynload", FETCH: "fetch"}

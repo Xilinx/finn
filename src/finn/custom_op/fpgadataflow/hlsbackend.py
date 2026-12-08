@@ -30,33 +30,50 @@ import fcntl
 import glob
 import numpy as np
 import os
+import re
 import warnings
 from abc import ABC, abstractmethod
 from qonnx.core.datatype import DataType
 
-from finn import xsi
+from finn import resources, xsi
 from finn.custom_op.fpgadataflow import templates
-from finn.util.basic import CppBuilder, get_vivado_version, make_build_dir
+from finn.util.basic import CppBuilder, make_build_dir, tcl_string
 from finn.util.data_packing import (
     hls_datatype_str,
     npy_to_rtlsim_input,
     rtlsim_output_to_npy,
 )
 from finn.util.hls import CallHLS
-from finn.util.launcher import run_tool
+from finn.util.launcher import hls_root, run_tool
+from finn.util.paths import scratch
 
 # loads finn_xsi on first use; raises with xsi.unavailable_reason() if it cannot
 finnxsi = xsi
 
 
+def hls_include_flags() -> str:
+    """The -I flags of every hls-include resource, FINN's and any a project or package
+    declares, for the IP generation script's double-quoted -cflags word."""
+    # Vitis HLS splits -cflags into compiler arguments, so a path with spaces is quoted
+    # as one argument first; then the whole string is escaped for the Tcl word.
+    flags = " ".join(_compiler_argument("-I" + p) for p in resources.paths("hls-include"))
+    return tcl_string(flags)[1:-1]
+
+
+def _compiler_argument(argument: str) -> str:
+    if re.fullmatch(r"[\w@%+=:,./-]+", argument):
+        return argument
+    return '"%s"' % re.sub(r'(["\\])', r"\\\1", argument)
+
+
 def _get_cnpy_object(hls_path: str) -> str:
     """Return the object file of cnpy.cpp, the npy I/O library of the cppsim
     executables, compiled once per FINN_BUILD_DIR rather than once per node."""
-    obj_dir = os.path.join(os.environ["FINN_BUILD_DIR"], "cppsim_cnpy")
+    obj_dir = os.path.join(scratch(), "cppsim_cnpy")
     os.makedirs(obj_dir, exist_ok=True)
     builder = CppBuilder()
-    builder.append_sources("$FINN_ROOT/src/finn/qnn-data/cpp/cnpy.cpp")
-    builder.append_includes(["-c", "-I", "$FINN_ROOT/src/finn/qnn-data/cpp"])
+    builder.append_sources(resources.join("qnn-data", "cpp", "cnpy.cpp"))
+    builder.append_includes(["-c", "-I", resources.join("qnn-data", "cpp")])
     builder.append_includes(["-I", os.path.join(hls_path, "include")])
     builder.append_includes(["--std=c++17", "-O3", "-fno-builtin", "-fno-inline"])
     builder.set_executable_path(os.path.join(obj_dir, "cnpy.o"))
@@ -181,7 +198,10 @@ class HLSBackend(ABC):
         self.code_gen_dict["$DEFAULT_DIRECTIVES$"] = self.ipgen_default_directives()
         self.code_gen_dict["$EXTRA_DIRECTIVES$"] = self.ipgen_extra_directives()
 
-        template = templates.ipgentcl_template
+        template = templates.ipgentcl_template.replace(
+            "$HLSLIB$", tcl_string(resources.path("hlslib"))
+        )
+        template = template.replace("$HLSINCLUDES$", hls_include_flags())
 
         for key in self.code_gen_dict:
             # transform list into long string separated by '\n'
@@ -276,27 +296,21 @@ class HLSBackend(ABC):
         """Compile the cppsim executable, retaining a replay and transcripts.
         An executable built from the same command line, sources and headers is kept."""
         code_gen_dir = self.get_nodeattr("code_gen_dir_cppsim")
-        # From 2024.2, the HLS headers are in the Vitis installation (VITIS_PATH).
-        vivado_version = get_vivado_version()
-        if vivado_version is not None and vivado_version < (2024, 2):
-            hls_path = os.environ["HLS_PATH"]
-        elif "VITIS_PATH" in os.environ:
-            hls_path = os.environ["VITIS_PATH"]
-        else:
-            hls_path = os.environ["HLS_PATH"]
+        hls_path = hls_root()
         builder = CppBuilder()
         # to enable additional debug features please uncommand the next line
         # builder.append_includes("-DDEBUG")
-        builder.append_includes(["-I", "$FINN_ROOT/src/finn/qnn-data/cpp"])
-        builder.append_includes(["-I", "$FINN_ROOT/deps/finn-hlslib"])
-        builder.append_includes(["-I", "$FINN_ROOT/custom_hls"])
+        builder.append_includes(["-I", resources.join("qnn-data", "cpp")])
+        for include in resources.paths("hls-include"):
+            builder.append_includes(["-I", include])
         builder.append_includes(["-I", os.path.join(hls_path, "include")])
         builder.append_includes("--std=c++17")
         builder.append_includes("-O3")
         builder.append_sources(code_gen_dir + "/*.cpp")
         builder.append_sources(_get_cnpy_object(hls_path))
-        builder.append_includes("-lz")
         builder.append_includes(["-fno-builtin", "-fno-inline"])
+        # RPATH, not RUNPATH: libhlsmc++ finds the floating-point model through it too.
+        builder.append_includes("-Wl,--disable-new-dtags")
         builder.append_includes([f"-Wl,-rpath,{hls_path}/lnx64/lib/csim"])
         builder.append_includes(["-L", f"{hls_path}/lnx64/lib/csim", "-lhlsmc++-GCC46"])
         builder.append_includes([f"-Wl,-rpath,{hls_path}/lnx64/tools/fpo_v7_1"])
@@ -523,7 +537,7 @@ compilation transformations?
             npy_type = "half" if elem_hls_type == "half" else "float"
             npy_out = "%s/output_%s.npy" % (code_gen_dir, o)
             oshape = self.get_folded_output_shape(o)
-            oshape_cpp_str = str(oshape).replace("(", "{").replace(")", "}")
+            oshape_cpp_str = str(tuple(int(x) for x in oshape)).replace("(", "{").replace(")", "}")
 
             self.code_gen_dict["$DATAOUTSTREAM$"].append(
                 'tensorstream2npy<%s>(strm%s, %s, "%s");' % (npy_type, o, oshape_cpp_str, npy_out)

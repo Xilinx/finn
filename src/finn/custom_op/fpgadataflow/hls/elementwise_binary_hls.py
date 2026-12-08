@@ -34,10 +34,12 @@ from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.util.basic import roundup_to_integer_multiple
 
 import finn.custom_op.fpgadataflow.elementwise_binary as elementwise_binary
+from finn import resources
 from finn.custom_op.fpgadataflow.elementwise_binary import ElementwiseBinaryOperation
 from finn.custom_op.fpgadataflow.hls import register_custom_op
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
-from finn.util.basic import get_vivado_version, is_versal
+from finn.util import releases
+from finn.util.basic import get_vivado_version, is_versal, tcl_list
 from finn.util.data_packing import (
     hls_datatype_str,
     npy_to_rtlsim_input,
@@ -98,11 +100,10 @@ class ElementwiseBinaryOperation_hls(
                 "a Versal target. Use internal_decoupled memory mode or a non-URAM "
                 "ram_style for non-Versal targets."
             )
-            vivado_version = get_vivado_version()
-            assert vivado_version is None or vivado_version >= (2024, 2), (
+            assert not releases.affects("uram-init", get_vivado_version()), (
                 "ElementwiseBinaryOperation_hls with internal_embedded URAM constants requires "
-                "Vitis HLS 2024.2 or newer because older versions cannot initialize "
-                "URAM-backed arrays."
+                f"Vitis HLS {releases.minimum('uram-init')} or newer because older versions "
+                "cannot initialize URAM-backed arrays."
             )
         elif mem_mode == "internal_decoupled" or mlo:
             assert is_versal(fpgapart), (
@@ -690,8 +691,8 @@ out0_V.write(out_t);
             )
             # instantiate a streamer and connect it to the IP
             code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-            axi_dir = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/axi/hdl/")
-            ms_rtllib_dir = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/memstream/hdl/")
+            axi_dir = resources.join("rtllib", "axi/hdl/")
+            ms_rtllib_dir = resources.join("rtllib", "memstream/hdl/")
             file_suffix = "_memstream_wrapper.v"
             # automatically find memstream verilog component in code generation directory
             for fname in os.listdir(code_gen_dir):
@@ -705,7 +706,7 @@ out0_V.write(out_t);
                 ms_rtllib_dir + "memstream.sv",
             ]
             for f in sourcefiles:
-                cmd += ["add_files -norecurse %s" % f]
+                cmd += ["add_files -norecurse %s" % tcl_list(f)]
             strm_inst = node_name + "_wstrm"
             cmd.append(
                 "create_bd_cell -type hier -reference %s /%s/%s"

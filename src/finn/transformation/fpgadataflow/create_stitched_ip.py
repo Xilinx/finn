@@ -38,11 +38,12 @@ from qonnx.util.basic import get_num_default_workers
 from shutil import copyfile, copytree
 from typing import TYPE_CHECKING, Any, cast
 
+from finn import resources
 from finn.analysis.fpgadataflow.stream_compatibility import stream_compatibility
 from finn.transformation.fpgadataflow.replace_verilog_relpaths import (
     ReplaceVerilogRelPaths,
 )
-from finn.util.basic import make_build_dir
+from finn.util.basic import make_build_dir, tcl_list, tcl_string
 from finn.util.fpgadataflow import get_hw_custom_op, is_hls_node, is_rtl_node
 from finn.util.launcher import run_tool
 
@@ -214,10 +215,11 @@ class CreateStitchedIP(Transformation):
         clk2x_domain, whose MMCM primitive derives the 1x and 2x clocks from
         ap_clk and which provides them and the design reset (see
         finn-rtllib/clk2x_gen/clk2x_gen.tcl)."""
-        rtllib = "$::env(FINN_ROOT)/finn-rtllib/clk2x_gen"
+        domain = resources.join("rtllib", "clk2x_gen", "hdl", "clk2x_domain.v")
+        generator = resources.join("rtllib", "clk2x_gen", "clk2x_gen.tcl")
         self.create_cmds += [
-            "add_files -norecurse %s/hdl/clk2x_domain.v" % rtllib,
-            "source %s/clk2x_gen.tcl" % rtllib,
+            "add_files -norecurse %s" % tcl_list(domain),
+            "source %s" % tcl_string(generator),
             "clk2x_gen_create %r %s/clk2x_gen.json" % (1000.0 / self.clk_ns, self.proj_dir),
         ]
         self.clock_reset_are_external = True
@@ -499,7 +501,7 @@ class CreateStitchedIP(Transformation):
         self.connect_cmds.append("assign_bd_address")
 
     def insert_sim_ctrl(self) -> None:
-        sim_ctrl_src = "$::env(FINN_ROOT)/finn-rtllib/sim/hdl/sim_ctrl.v"
+        sim_ctrl_src = tcl_list(resources.join("rtllib", "sim/hdl/sim_ctrl.v"))
         sim_ctrl_name = "sim_ctrl_0"
         self.create_cmds.append("add_files -norecurse %s" % sim_ctrl_src)
         self.create_cmds.append(
@@ -526,9 +528,9 @@ class CreateStitchedIP(Transformation):
         model = model.transform(ReplaceVerilogRelPaths())
         ip_dirs = ["list"]
         # add RTL streamer IP
-        ip_dirs.append("$::env(FINN_ROOT)/finn-rtllib/memstream")
+        ip_dirs.append(tcl_string(resources.join("rtllib", "memstream")))
         if self.signature:
-            ip_dirs.append("$::env(FINN_ROOT)/finn-rtllib/axi_info")
+            ip_dirs.append(tcl_string(resources.join("rtllib", "axi_info")))
         # DMA partitions may start with the DWC attached to an output IODMA
         has_iodma = any(n.op_type == "IODMA_hls" for n in model.graph.node)
         if model.graph.node[0].op_type != "StreamingFIFO_rtl" and not has_iodma:
@@ -555,7 +557,7 @@ class CreateStitchedIP(Transformation):
         # module constraints, copied into the project to package them from there
         xdc_files = collect_xdc_files(model)
         if self.clk2x_gen_active:
-            clk2x_xdc = os.environ["FINN_ROOT"] + "/finn-rtllib/clk2x_gen/hdl/clk2x_domain.xdc"
+            clk2x_xdc = resources.join("rtllib", "clk2x_gen/hdl/clk2x_domain.xdc")
             add_xdc_file(xdc_files, clk2x_xdc, self.CLK2X_DOMAIN, "clk2x_gen")
         xdc_copies = []
         if xdc_files:
@@ -842,7 +844,7 @@ class CreateStitchedIP(Transformation):
             tcl.append("set_property SCOPED_TO_REF %s $f" % module)
             tcl.append("set_property USED_IN implementation $f")
         # add a rudimentary driver mdd to get correct ranges in xparameters.h later on
-        example_data_dir = os.environ["FINN_ROOT"] + "/src/finn/qnn-data/mdd-data"
+        example_data_dir = resources.join("qnn-data", "mdd-data")
         copytree(example_data_dir, vivado_stitch_proj_dir + "/data")
 
         #####
@@ -943,9 +945,9 @@ close $ofile
         tcl.append("foreach vf $all_v_files {puts $fp $vf}")
         tcl.append("close $fp")
         # write the project creator tcl script
-        tcl_string = "\n".join(tcl) + "\n"
+        tcl_text = "\n".join(tcl) + "\n"
         with open(vivado_stitch_proj_dir + "/make_project.tcl", "w") as f:
-            f.write(tcl_string)
+            f.write(tcl_text)
         # call Vivado; make_project.sh repeats the run by hand
         run_tool(
             ["vivado", "-mode", "batch", "-source", "make_project.tcl"],

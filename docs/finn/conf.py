@@ -14,7 +14,10 @@ import os
 import sphinx_rtd_theme  # noqa: F401 (imported for theme availability)
 import sys
 
-sys.path.insert(0, os.path.abspath("../../src/"))
+# Autodoc imports source assets as well as Python modules from this checkout.
+finn_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
+os.environ["FINN_ROOT"] = finn_root
+sys.path.insert(0, os.path.join(finn_root, "src"))
 
 
 # -- Project information -----------------------------------------------------
@@ -32,6 +35,27 @@ author = "Y. Umuroglu and J. Petri-Koenig"
 extensions = []
 extensions.append("sphinx.ext.autodoc")
 extensions.append("sphinx.ext.autosectionlabel")
+# Google- and NumPy-style docstring sections (Args:, Parameters, Returns:) as fields,
+# not as headings that autosectionlabel would label once per docstring
+extensions.append("sphinx.ext.napoleon")
+# a dataclass's Attributes: section as fields, since autodoc documents the members too
+napoleon_use_ivar = True
+
+# The docs environment has FINN's runtime only: the front end, notebook,
+# board-side and qonnx's optional imports are mocked for autodoc.
+autodoc_mock_imports = [
+    "brevitas",
+    "brevitas_examples",
+    "IPython",
+    "matplotlib",
+    "netron",
+    "PIL",
+    "pynq",
+    "pytest",
+    "torch",
+    "torchvision",
+    "tqdm",
+]
 
 # Prefix section labels with document name to avoid duplicates
 # e.g., "concepts:overview" instead of just "overview"

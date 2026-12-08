@@ -31,6 +31,7 @@ from onnx import GraphProto
 from qonnx.core.modelwrapper import ModelWrapper
 from typing import Any
 
+from finn import resources
 from finn.custom_op.fpgadataflow.dotprod import STREAMED_MEM_MODES, DotProd
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
 from finn.util import compressor_dotp, compressor_sched
@@ -39,6 +40,7 @@ from finn.util.basic import (
     get_dsp_block,
     get_dsp_datapath_limits,
     resolve_dsp_block,
+    tcl_list,
 )
 from finn.util.dotp_lowering import Border, FcLowering, Nest, make_nest
 from finn.util.input_gen import input_gen_buffer_depth
@@ -768,7 +770,7 @@ class DotProd_rtl(DotProd, RTLBackend):
         values["GENERICS"] = ",\n".join(lines)
         sim_behav = self._compressor() and self.get_nodeattr("compressorSim") == "behavioral"
         values["COMPRESSOR_BEHAVIORAL"] = int(sim_behav)
-        hdl = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/dotp/hdl")
+        hdl = resources.join("rtllib", "dotp/hdl")
         for template, suffix in (
             ("dotprod_template.v", ".v"),
             ("dotprod_core_template.sv", "_core.sv"),
@@ -787,7 +789,7 @@ class DotProd_rtl(DotProd, RTLBackend):
     def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
         if abspath:
             code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen") + "/"
-            rtllib = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib") + "/"
+            rtllib = resources.path("rtllib") + "/"
         else:
             code_gen_dir = rtllib = ""
         top = self.get_nodeattr("gen_top_module")
@@ -824,22 +826,24 @@ class DotProd_rtl(DotProd, RTLBackend):
     def instantiate_ip(self, cmd: list[str], hier: str | None) -> str:
         """The kernel as a module reference, its ap_clk2x on ap_clk unless
         the compute is pumped."""
-        cmd += ["add_files -norecurse %s" % f for f in self.get_rtl_file_list(abspath=True)]
+        cmd += [
+            "add_files -norecurse %s" % tcl_list(f) for f in self.get_rtl_file_list(abspath=True)
+        ]
         if self.get_nodeattr("addMultiImpl") == "compressor" or self._fabric():
-            rtllib = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib")
-            vhdl = " ".join(
+            rtllib = resources.path("rtllib")
+            vhdl = [
                 os.path.join(rtllib, f)
                 for f in COMPRESSOR_FILES + (FABRIC_FILES if self._fabric() else [])
                 if f.endswith(".vhdl")
-            )
-            cmd.append("set_property FILE_TYPE {VHDL 2019} [get_files {%s}]" % vhdl)
+            ]
+            cmd.append("set_property FILE_TYPE {VHDL 2019} [get_files %s]" % tcl_list(*vhdl))
             cache = self.get_compressor_cache_files(abspath=True)
             if cache:
                 # read during elaboration: the packaged IP carries memory
                 # initialization files along
                 cmd.append(
-                    "set_property FILE_TYPE {Memory Initialization Files} [get_files {%s}]"
-                    % " ".join(cache)
+                    "set_property FILE_TYPE {Memory Initialization Files} [get_files %s]"
+                    % tcl_list(*cache)
                 )
         name = self.onnx_node.name
         cell = name if hier is None else f"{hier}/{name}"

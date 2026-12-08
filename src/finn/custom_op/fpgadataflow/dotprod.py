@@ -48,10 +48,11 @@ from qonnx.util.basic import (
 )
 from typing import Any
 
+from finn import resources
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 from finn.transformation.fpgadataflow.fifo_sizing.tav import load_tav_npy, save_tav_npy
 from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import model_for
-from finn.util.basic import fifo_rtl_files, is_versal
+from finn.util.basic import fifo_rtl_files, is_versal, tcl_list
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 from finn.util.dotp_lowering import (
     ConvLowering,
@@ -740,7 +741,7 @@ class DotProd(HWCustomOp):
     def get_server_files(self) -> list[str]:
         """The HDL sources of the weight server, its wrapper first."""
         mem_mode = self.get_nodeattr("mem_mode")
-        rtllib = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib")
+        rtllib = resources.path("rtllib")
         wrapper = os.path.join(
             self.get_nodeattr("code_gen_dir_ipgen"), self.get_server_wrapper() + ".v"
         )
@@ -825,7 +826,7 @@ class DotProd(HWCustomOp):
             }[mem_mode]
         )
         srv_out = "out0_V" if mem_mode == "external_mem" else "m_axis_0"
-        cmd += ["add_files -norecurse %s" % f for f in self.get_server_files()]
+        cmd += ["add_files -norecurse %s" % tcl_list(f) for f in self.get_server_files()]
         cmd.append(
             f"create_bd_cell -type hier -reference {self.get_server_wrapper()} /{name}/{srv}"
         )
