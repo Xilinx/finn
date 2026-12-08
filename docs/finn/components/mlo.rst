@@ -72,16 +72,16 @@ Elementwise, Thresholding and Requant operators support this parameter streaming
 :ref:`mlo_parameter_streaming`). The DotProd layer streams its weights from external memory (loop
 rolling sets a ``DotProd_rtl`` of the loop body to ``mem_mode = external_mem``; ``DotProd_hls``
 cannot fetch its weights and is rejected), while the
-Elementwise, Thresholding and Requant operators keep their parameters on-chip.
+Elementwise, Thresholding and Requant operators keep their parameters on-chip. The instances of
+the loop body have to follow each other directly, so that the output of one instance is the input
+of the next one.
 
 .. note::
 
    Narrow layers take ``DotProd_rtl`` with fabric dot products by default (see
    :ref:`specialization_rules`), so loop rolling applies to them. A DotProd that still
    specializes to ``DotProd_hls`` (e.g. unsigned or 1-bit weights) is rejected by loop
-   rolling. The instances of the loop
-body have to follow each other directly, so that the output of one instance is the input of the
-next one.
+   rolling.
 
 Building the loop body
 ---------------------------------
