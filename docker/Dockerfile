@@ -122,12 +122,16 @@ ENV NUM_DEFAULT_WORKERS=4 \
     SHELL=/bin/bash
 
 # A stable non-root default user. docker/run overrides it with --user $UID:$GID.
+# /etc/passwd and /etc/group are writable inside the container: the entrypoint adds the
+# caller's uid/gid there, for tools that resolve it without the nss_wrapper preload
+# (LSF's bsub, called with LD_PRELOAD unset by the farm wrapper, rejects a nameless uid).
 # The Ubuntu base ships an `ubuntu` user at uid 1000; `agent` takes its place.
 RUN userdel --remove ubuntu 2>/dev/null || true; \
     useradd --create-home --uid 1000 --shell /bin/bash agent && \
     chmod 0755 /home/agent && \
     mkdir -p /home/agent/.local/bin /home/agent/.cache && \
-    chown -R agent:agent /home/agent
+    chown -R agent:agent /home/agent && \
+    chmod 0666 /etc/passwd /etc/group
 
 
 

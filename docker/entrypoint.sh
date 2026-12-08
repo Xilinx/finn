@@ -12,6 +12,18 @@ export USER=${USER:-finn} LOGNAME=${LOGNAME:-${USER:-finn}}
 # Assigned first, so that a failure stops the start (set -e does not see into eval).
 identity=$(finn-identity --directory "$FINN_HOME/identity/$(id -u)" --username "$USER" --home "$HOME")
 eval "$identity"
+# The same identity in /etc (writable in the image), for programs that run without the
+# nss_wrapper preload: the LSF farm wrapper calls bsub with LD_PRELOAD unset, and bsub
+# rejects a uid without a name ("Bad argument. Job not submitted.").
+uid=$(id -u) gid=$(id -g)
+if [ -w /etc/passwd ] && ! LD_PRELOAD= getent passwd "$uid" >/dev/null; then
+    name=$USER
+    LD_PRELOAD= getent passwd "$name" >/dev/null && name=finn-$uid
+    echo "$name:x:$uid:$gid:FINN:$HOME:/bin/bash" >>/etc/passwd
+fi
+if [ -w /etc/group ] && ! LD_PRELOAD= getent group "$gid" >/dev/null; then
+    echo "finn-$gid:x:$gid:" >>/etc/group
+fi
 if [ -d /run/finn/ssh ] && [ ! -e "$HOME/.ssh" ]; then
     ln -s /run/finn/ssh "$HOME/.ssh"
 fi
