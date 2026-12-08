@@ -48,6 +48,7 @@ This module holds steps 1 and 2.
 import qonnx.custom_op.registry as registry
 from qonnx.transformation.base import NodeLocalTransformation, Transformation
 
+from finn.transformation.fpgadataflow.compressor_cache import WriteCompressorCache
 from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import get_tree_model
 from finn.transformation.fpgadataflow.hlssynth_ip import HLSSynthIP
 from finn.transformation.fpgadataflow.prepare_ip import _codegen_single_node
@@ -122,6 +123,9 @@ class JustInTimeSynthesize(Transformation):
         ]
 
     def apply(self, model):
+        # the generated HDL names the cache of the compressor trees (fabric
+        # dot products fail elaboration without it), as in PrepareIP
+        model = model.transform(WriteCompressorCache(self.part))
         hls_synth = HLSSynthIP(self.part)
         for node in self._nodes(model):
             _codegen_single_node(node, model, self.part, self.clk_period)
