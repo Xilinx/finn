@@ -74,9 +74,9 @@ def _netron_files() -> dict:
 class _NetronServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address):
+    def __init__(self, address: tuple[str, int]) -> None:
         self.files = _netron_files()
-        self.models = []
+        self.models: list[str] = []
         super().__init__(address, _NetronHandler)
 
     def add(self, model_filename: str) -> str:
@@ -90,15 +90,17 @@ class _NetronServer(http.server.ThreadingHTTPServer):
 
 
 class _NetronHandler(http.server.SimpleHTTPRequestHandler):
-    def __init__(self, *args, **kwargs):
+    server: _NetronServer
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, directory=args[2].files["root"], **kwargs)
 
-    def end_headers(self):
+    def end_headers(self) -> None:
         self.send_header("Content-Security-Policy", _CSP)
         self.send_header("Cache-Control", "no-store")
         super().end_headers()
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         path = urllib.parse.urlsplit(self.path).path
         patched = self.server.files.get(path)
         if patched is not None:
@@ -114,14 +116,14 @@ class _NetronHandler(http.server.SimpleHTTPRequestHandler):
                 return self._send(f.read(), "application/octet-stream")
         return super().do_GET()
 
-    def _send(self, body: bytes, ctype: str):
+    def _send(self, body: bytes, ctype: str) -> None:
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, *args):
+    def log_message(self, *args: Any) -> None:
         pass
 
 

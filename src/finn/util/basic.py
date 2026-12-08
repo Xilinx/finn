@@ -281,7 +281,7 @@ def tcl_list(*values: object) -> str:
     return "[list %s]" % " ".join(tcl_string(v) for v in values)
 
 
-def verilog_sources(project_dir) -> list:
+def verilog_sources(project_dir: str) -> list[str]:
     """The source files a Vivado project listed in its all_verilog_srcs.txt, one per line."""
     with open(os.path.join(project_dir, "all_verilog_srcs.txt")) as f:
         return [line for line in f.read().splitlines() if line]

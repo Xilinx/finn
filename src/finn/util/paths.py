@@ -4,10 +4,11 @@
 """FINN's two directories. Standard library only: the resource cache and docker/run use
 them without FINN's dependencies."""
 import os
+from collections.abc import Mapping
 from pathlib import Path
 
 
-def home(environ=None) -> Path:
+def home(environ: Mapping[str, str] | None = None) -> Path:
     """FINN's persistent per-user directory: FINN_HOME, by default ``~/.finn``.
 
     It holds content-keyed state that outlives builds: fetched resources
@@ -20,7 +21,7 @@ def home(environ=None) -> Path:
     return Path(env.get("FINN_HOME") or Path.home() / ".finn").expanduser().absolute()
 
 
-def scratch(environ=None) -> Path:
+def scratch(environ: Mapping[str, str] | None = None) -> Path:
     """FINN's build directory, where builds and tests allocate their working
     directories: FINN_BUILD_DIR, by default ``/tmp/finn_build_<uid>``. Nothing there
     is reused, so it may be wiped at any time. Absolute, and not created here."""

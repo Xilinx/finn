@@ -74,7 +74,6 @@ def _release_check(name: str, key: str, v: Optional[releases.Release], what: str
     )
 
 
-
 def _check(
     name: str,
     severity: Severity,
