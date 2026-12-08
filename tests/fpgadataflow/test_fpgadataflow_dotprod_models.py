@@ -38,7 +38,6 @@ from finn.transformation.fpgadataflow.infer_dotprod import InferDotProd
 from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.set_fifo_depths import xsi_fifosim
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
-from finn.util.basic import require_vivado_version
 from finn.util.test import tree_model_test_up_to_rotation
 from finn.util.vivado import parse_ooc_synth_results
 
@@ -163,11 +162,6 @@ RES_CASES: dict[str, tuple[Any, str, str, tuple[int, int, int, int], str]] = {
 #: FINN-R's model underestimates the 2 x 2 bit LUT products (1150 / 802).
 LUT_TOLERANCE = {"fc_embedded-hls": 0.6, "fc_narrow-hls": 0.35}
 
-#: Vivado before 2026.1 maps the compressor trees of Versal (LUT6CY) to more
-#: LUTs: the 4 x 4 bit fabric layer takes 3765 LUTs on 2024.2, 2389 on 2026.1
-#: (estimate 2405, fitted on 2026.1)
-LUT_TOLERANCE_PRE_2026 = {"fc_fabric_4x4-dsp58": 0.4}
-
 
 @pytest.mark.fpgadataflow
 @pytest.mark.vivado
@@ -219,8 +213,6 @@ def test_dotprod_res_estimate(name: str) -> None:
     assert abs(est["BRAM_18K"] - syn["BRAM_18K"]) <= max(1, math.ceil(0.1 * syn["BRAM_18K"]))
     assert est["URAM"] == syn["URAM"], (est, syn)
     tol = LUT_TOLERANCE.get(name, 0.3)
-    if require_vivado_version() < (2026, 1):
-        tol = LUT_TOLERANCE_PRE_2026.get(name, tol)
     assert abs(est["LUT"] - syn["LUT"]) <= tol * syn["LUT"], (est, syn)
 
 
