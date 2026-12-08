@@ -27,6 +27,8 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+from __future__ import annotations
+
 import functools
 
 # Inspect information on Python objects like modules
@@ -34,9 +36,11 @@ import inspect
 import math
 import numpy as np
 import warnings
-from qonnx.custom_op.registry import getCustomOp
+from collections.abc import Iterable, Iterator
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.base import Transformation
 from qonnx.transformation.general import GiveUniqueNodeNames
+from typing import TYPE_CHECKING, cast
 
 # Import the elementwise binary operation module to extract names of all
 # specializations (which require PE parallelism to be configured)
@@ -44,16 +48,21 @@ import finn.custom_op.fpgadataflow.hls.elementwise_binary_hls as elementwise_bin
 import finn.custom_op.fpgadataflow.rtl.elementwise_binary_rtl as elementwise_binary_rtl
 from finn.analysis.fpgadataflow.dataflow_performance import dataflow_performance
 from finn.transformation.fpgadataflow.annotate_cycles import AnnotateCycles
-from finn.util.fpgadataflow import is_hls_node, is_rtl_node
+from finn.util.fpgadataflow import get_hw_custom_op, is_hls_node, is_rtl_node
+
+if TYPE_CHECKING:
+    from finn.custom_op.fpgadataflow.dotprod import DotProd
+    from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
+    from finn.custom_op.fpgadataflow.shuffle import Shuffle
 
 
-def divisors(num):
+def divisors(num: int) -> Iterator[int]:
     for x in range(1, num + 1):
         if (num % x) == 0:
             yield x
 
 
-def common_divisors(numbers):
+def common_divisors(numbers: Iterable[int]) -> list[int]:
     separate_divisors = []
     for num in numbers:
         individual_divisors = list(divisors(num))
@@ -113,14 +122,19 @@ class SetFolding(Transformation):
     reduced to a divisor of the innermost dimensions of both of its shapes.
     """
 
-    def __init__(self, target_cycles_per_frame=1000, mvau_wwidth_max=36, two_pass_relaxation=True):
+    def __init__(
+        self,
+        target_cycles_per_frame: int = 1000,
+        mvau_wwidth_max: int | None = 36,
+        two_pass_relaxation: bool | None = True,
+    ) -> None:
         # None (an unset build option) takes the default
         super().__init__()
         self.target_cycles_per_frame = target_cycles_per_frame
         self.mvau_wwidth_max = 36 if mvau_wwidth_max is None else mvau_wwidth_max
         self.two_pass_relaxation = True if two_pass_relaxation is None else two_pass_relaxation
 
-    def optimize_attribute_val(self, node_inst, max_val, attr_name):
+    def optimize_attribute_val(self, node_inst: HWCustomOp, max_val: int, attr_name: str) -> None:
         node_inst.set_nodeattr(attr_name, 1)
         for val in divisors(max_val):
             node_inst.set_nodeattr(attr_name, val)
@@ -129,7 +143,7 @@ class SetFolding(Transformation):
                 # finish if target met
                 break
 
-    def _fold_dotprod(self, node_inst):
+    def _fold_dotprod(self, node_inst: DotProd) -> None:
         """DotProd: dense layers increase SIMD first, as long as the weights per
         PE stay within mvau_wwidth_max, then PE; depthwise layers increase PE,
         then SIMD, then the pixel lanes of the RTL backend. A dense
@@ -147,10 +161,10 @@ class SetFolding(Transformation):
             node_inst.set_nodeattr("Lanes", 1)
         wbits = node_inst.get_input_datatype(1).bitwidth()
 
-        def done():
+        def done() -> bool:
             return node_inst.get_exp_cycles() < self.target_cycles_per_frame
 
-        def raise_simd(candidates):
+        def raise_simd(candidates: Iterable[int]) -> None:
             # the last legal SIMD within the weight width that is not too fast
             for simd in candidates:
                 if done() or simd * wbits > self.mvau_wwidth_max:
@@ -181,7 +195,7 @@ class SetFolding(Transformation):
                     node_inst.set_nodeattr("Lanes", 1)
                     break
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         # these ops use PE parallelism, up to a max value of NumChannels
         pe_ops = [
@@ -211,9 +225,9 @@ class SetFolding(Transformation):
             if not (is_hls_node(node) or is_rtl_node(node) or node.op_type == "Shuffle"):
                 continue
             op_type = node.op_type
-            node_inst = getCustomOp(node)
+            node_inst = get_hw_custom_op(node)
             if op_type in ["DotProd_hls", "DotProd_rtl"]:
-                self._fold_dotprod(node_inst)
+                self._fold_dotprod(cast("DotProd", node_inst))
             elif op_type in pe_ops:
                 # Note: Keep original behavior for all custom-ops defining the
                 # NumChannels attribute as it is
@@ -236,7 +250,9 @@ class SetFolding(Transformation):
                 producer = model.find_producer(node.input[0])
                 if producer is not None and (is_hls_node(producer) or is_rtl_node(producer)):
                     out_ind = list(producer.output).index(node.input[0])
-                    pe = math.gcd(pe, getCustomOp(producer).get_folded_output_shape(out_ind)[-1])
+                    pe = math.gcd(
+                        pe, get_hw_custom_op(producer).get_folded_output_shape(out_ind)[-1]
+                    )
                 node_inst.set_nodeattr("PE", pe)
             elif op_type == "HWTopK_hls":
                 max_pe = node_inst.get_nodeattr("Labels")
@@ -256,7 +272,7 @@ class SetFolding(Transformation):
                     # the decomposition folds. Picking from the common divisors of
                     # these means no stage has to round the SIMD up later.
                     node_inst.set_nodeattr("SIMD", 1)
-                    for simd_val in common_divisors(node_inst.get_simd_dims()):
+                    for simd_val in common_divisors(cast("Shuffle", node_inst).get_simd_dims()):
                         prev_simd = node_inst.get_nodeattr("SIMD")
                         node_inst.set_nodeattr("SIMD", simd_val)
                         cyc = node_inst.get_exp_cycles()

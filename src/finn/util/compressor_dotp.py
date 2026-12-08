@@ -263,7 +263,7 @@ class _DotpProducer(_Producer):
         acc_kind: int,
         preload: int,
         compat_sv: bool,
-    ):
+    ) -> None:
         target, slice_luts = FAMILIES[family]
         # The base class sets up an empty add; the heap is rebuilt below.
         super().__init__(1, 1, False, target, slice_luts)
