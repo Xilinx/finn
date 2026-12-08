@@ -169,6 +169,10 @@ def _ooc_luts(name: str, part: str, compressor: bool) -> tuple[dict, str]:
     return parse_ooc_synth_results(proj), proj
 
 
+# Shape Builder messages of relative placement sets that collide or do not fit
+SHAPE_WARNINGS = ("[Shape Builder 18-137]", "[Shape Builder 18-146]")
+
+
 @pytest.mark.fpgadataflow
 @pytest.mark.vivado
 @pytest.mark.slow
@@ -177,7 +181,8 @@ def test_fpgadataflow_dotprod_compressor_luts() -> None:
     on Versal: the compressor trees read their schedules from the cache in
     the Vivado runs too, and the LUTs of the layer with compressor trees
     against those with binary adder trees (recorded in
-    dotprod_compressor_luts.jsonl in the build directory)."""
+    dotprod_compressor_luts.jsonl in the build directory), and the relative
+    placement of the compressors honoured in the stitched design."""
     name, part = "conv64_s144", PART_DSP58
     tree, _ = _ooc_luts(name, part, False)
     comp, proj = _ooc_luts(name, part, True)
@@ -193,6 +198,17 @@ def test_fpgadataflow_dotprod_compressor_luts() -> None:
         os.path.join(os.environ["FINN_BUILD_DIR"], "dotprod_compressor_luts.jsonl"), "a"
     ) as f:
         f.write(json.dumps(result) + "\n")
+    # the relative placement shapes of the compressors (HU_SET per compressor
+    # instance) build in placement: no shapes over a slice's capacity and no
+    # overlapping instances of different compressors in one shape
+    # the stitched project's own log carries the placement of run_pnr
+    impl_log = os.path.join(proj, "vivado.log")
+    assert os.path.isfile(impl_log), f"no implementation log in {proj}"
+    for log in logs + [impl_log]:
+        with open(log, errors="replace") as f:
+            text = f.read()
+        for msg in SHAPE_WARNINGS:
+            assert msg not in text, f"{msg} in {log}"
     assert comp["DSP"] == tree["DSP"], (tree, comp)
 
 

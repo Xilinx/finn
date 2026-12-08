@@ -15,6 +15,11 @@
  *  are sig-pool indices.
  ***************************************************************************/
 
+// The relative placement sets (HU_SET "p<slice>") are scoped by the
+// hierarchical cell they sit in after synthesis, and FINN's IPs are flattened.
+// Keeping each compressor a cell of its own keeps its sets apart from those
+// of the other compressors of the same layer.
+(* KEEP_HIERARCHY = "yes" *)
 module compressor #(
 	int unsigned  TARGET = 1,       // 0=SEVEN_SERIES, 1=VERSAL (compressor_pkg::target_e)
 	int unsigned  INPUT_WIDTH = 1,
