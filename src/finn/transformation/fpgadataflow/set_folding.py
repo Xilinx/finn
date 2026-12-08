@@ -114,10 +114,11 @@ class SetFolding(Transformation):
     """
 
     def __init__(self, target_cycles_per_frame=1000, mvau_wwidth_max=36, two_pass_relaxation=True):
+        # None (an unset build option) takes the default
         super().__init__()
         self.target_cycles_per_frame = target_cycles_per_frame
-        self.mvau_wwidth_max = mvau_wwidth_max
-        self.two_pass_relaxation = two_pass_relaxation
+        self.mvau_wwidth_max = 36 if mvau_wwidth_max is None else mvau_wwidth_max
+        self.two_pass_relaxation = True if two_pass_relaxation is None else two_pass_relaxation
 
     def optimize_attribute_val(self, node_inst, max_val, attr_name):
         node_inst.set_nodeattr(attr_name, 1)
