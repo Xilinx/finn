@@ -33,7 +33,10 @@ if [ -n "${FINN_ROOT:-}" ] && [ -z "${FINN_RELEASE:-}" ]; then
         echo "finn: $FINN_ROOT/uv.lock differs from the image's; rebuild it: docker/run --build" >&2
         exit 1
     }
-    uv pip install --quiet --no-deps --no-build-isolation -e "$FINN_ROOT"
+    # Without the uv cache: the build of the editable wheel needs no cached content
+    # (--no-deps), and a shared cache on NFS fails its cleanup when containers start
+    # concurrently (setuptools rmtree: "Directory not empty" on NFS silly renames).
+    uv pip install --quiet --no-cache --no-deps --no-build-isolation -e "$FINN_ROOT"
     # The checkout's opt-in Vivado initialization scripts (.Xilinx), in the caller's HOME.
     if [ -d "$FINN_ROOT/.Xilinx" ]; then
         mkdir -p "$HOME/.Xilinx" && cp -a "$FINN_ROOT/.Xilinx/." "$HOME/.Xilinx/"
