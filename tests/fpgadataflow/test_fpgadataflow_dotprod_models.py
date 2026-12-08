@@ -26,6 +26,7 @@ from test_fpgadataflow_dotprod_stitched import (
 from typing import Any
 
 from finn.analysis.fpgadataflow.dataflow_performance import dataflow_performance
+from finn.transformation.bipolar_to_xnor import ConvertBipolarToXnorPopcount
 from finn.transformation.fpgadataflow.annotate_cycles import AnnotateCycles
 from finn.transformation.fpgadataflow.create_stitched_ip import CreateStitchedIP
 from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import (
@@ -37,6 +38,7 @@ from finn.transformation.fpgadataflow.infer_dotprod import InferDotProd
 from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.set_fifo_depths import xsi_fifosim
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
+from finn.util.basic import require_vivado_version
 from finn.util.test import tree_model_test_up_to_rotation
 from finn.util.vivado import parse_ooc_synth_results
 
@@ -127,6 +129,22 @@ RES_CASES: dict[str, tuple[Any, str, str, tuple[int, int, int, int], str]] = {
     "conv_split8-rtl": (_conv16, "rtl", E2, (18, 4, 1, 1), DEC),
     "depthwise_lanes-rtl": (_dw32, "rtl", E2, (1, 8, 1, 2), DEC),
     "depthwise_window-rtl-dsp58": (_dw32, "rtl", D58, (9, 8, 1, 1), DEC),
+    # fabric dot products (dotpImpl fabric): points of the 2026-12-07 sweep
+    "fc_fabric_2x2": (lambda: fc([4, 128], 16, "UINT2", "INT2"), "fabric", E2, (32, 4, 1, 1), DEC),
+    "fc_fabric_4x4-dsp58": (
+        lambda: fc([4, 128], 16, "UINT4", "INT4"),
+        "fabric",
+        D58,
+        (32, 4, 1, 1),
+        DEC,
+    ),
+    "fc_fabric_xnor": (
+        lambda: fc([4, 128], 16, "BIPOLAR", "BIPOLAR").transform(ConvertBipolarToXnorPopcount()),
+        "fabric",
+        E2,
+        (32, 4, 1, 1),
+        DEC,
+    ),
     "deconv-hls": (
         lambda: deconv([1, 8, 8, 8], 8, 3, "UINT4", "INT4", strides=[2, 2], pads=[1, 1, 1, 1]),
         "hls",
@@ -142,6 +160,11 @@ RES_CASES: dict[str, tuple[Any, str, str, tuple[int, int, int, int], str]] = {
 #: FINN-R's model underestimates the 2 x 2 bit LUT products (1150 / 802).
 LUT_TOLERANCE = {"fc_embedded-hls": 0.6, "fc_narrow-hls": 0.35}
 
+#: Vivado before 2026.1 maps the compressor trees of Versal (LUT6CY) to more
+#: LUTs: the 4 x 4 bit fabric layer takes 3765 LUTs on 2024.2, 2389 on 2026.1
+#: (estimate 2405, fitted on 2026.1)
+LUT_TOLERANCE_PRE_2026 = {"fc_fabric_4x4-dsp58": 0.4}
+
 
 @pytest.mark.fpgadataflow
 @pytest.mark.vivado
@@ -156,14 +179,16 @@ def test_dotprod_res_estimate(name: str) -> None:
     model = isolate(layer().transform(InferDotProd()))
     inst = getCustomOp(model.graph.node[0])
     attrs: dict[str, Any] = {"SIMD": simd, "PE": pe, "mem_mode": mem_mode}
-    attrs["preferred_impl_style"] = impl
+    attrs["preferred_impl_style"] = "rtl" if impl == "fabric" else impl
     for k, v in attrs.items():
         inst.set_nodeattr(k, v)
     model = model.transform(SpecializeLayers(part))
     inst = getCustomOp(model.graph.node[0])
-    if impl == "rtl":
+    if impl in ("rtl", "fabric"):
         inst.set_nodeattr("TH", th)
         inst.set_nodeattr("Lanes", lanes)
+    if impl == "fabric":
+        inst.set_nodeattr("dotpImpl", "fabric")
     assert inst.get_config_errors() == []
     est = {
         "DSP": inst.dsp_estimation(part),
@@ -190,7 +215,10 @@ def test_dotprod_res_estimate(name: str) -> None:
     assert abs(est["DSP"] - syn["DSP"]) <= dsp_tol, (est, syn)
     assert abs(est["BRAM_18K"] - syn["BRAM_18K"]) <= max(1, math.ceil(0.1 * syn["BRAM_18K"]))
     assert est["URAM"] == syn["URAM"], (est, syn)
-    assert abs(est["LUT"] - syn["LUT"]) <= LUT_TOLERANCE.get(name, 0.3) * syn["LUT"], (est, syn)
+    tol = LUT_TOLERANCE.get(name, 0.3)
+    if require_vivado_version() < (2026, 1):
+        tol = LUT_TOLERANCE_PRE_2026.get(name, tol)
+    assert abs(est["LUT"] - syn["LUT"]) <= tol * syn["LUT"], (est, syn)
 
 
 @pytest.mark.fpgadataflow

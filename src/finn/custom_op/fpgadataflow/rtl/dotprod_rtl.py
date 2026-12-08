@@ -93,9 +93,14 @@ COMPRESSOR_FILES = [
 #: as fabric_family() of dotp_pkg.sv
 _FAMILY = {1: "7series", 2: "ultrascale", 3: "versal"}
 
-#: LUTs per product bit pair (w * a) of a fabric multiplication, fitted to the
-#: out-of-context profiling of compress_dotp (2026-12-04)
-FABRIC_LUTS_PER_BIT2 = 0.9
+#: LUTs of a fabric multiplication per product bit pair (w * a) and per operand
+#: bit (w + a), and of an XNOR popcount product, fitted to the out-of-context
+#: place and route of 33 DotProd_rtl layers (staging cdotp_sweep.md, 2026-12-07;
+#: 2 to 8 bits, BIPOLAR, SIMD 8 and 32, PE 1 and 4, UltraScale+ and Versal):
+#: estimate / measured 0.85 to 1.18
+FABRIC_LUTS_PER_BIT2 = 0.75
+FABRIC_LUTS_PER_BIT = 0.4
+FABRIC_LUTS_PER_XNOR = 1.2
 
 #: compress_dotp's FAMILY generic per compressor_sched family
 FAMILY_CODES = {"7series": 0, "versal": 1, "ultrascale": 2}
@@ -696,11 +701,15 @@ class DotProd_rtl(DotProd, RTLBackend):
         _, is_int8, _, _ = self._dsp_cores(fpgapart)
         rows = pe * lanes
         if self._fabric():
-            # compressor trees absorbing the bit products: about w*a LUTs per
-            # multiplication (profiling 2026-12-04: 4.0 at 2x2, 8.3 at 3x3,
-            # 14 at 4x4, 54-60 at 8x8 bits, UltraScale+ and Versal), the
-            # accumulator and the output queue
-            luts = 100 + 2 * rows * acc + int(FABRIC_LUTS_PER_BIT2 * w * a * rows * simd)
+            # compressor trees absorbing the bit products (with the
+            # accumulator and the output queue): per multiplication about
+            # 0.75 LUT per product bit pair and 0.4 per operand bit, per XNOR
+            # 1.2 LUTs
+            if self.is_xnor():
+                per_mul = FABRIC_LUTS_PER_XNOR
+            else:
+                per_mul = FABRIC_LUTS_PER_BIT2 * w * a + FABRIC_LUTS_PER_BIT * (w + a)
+            luts = 60 + int(per_mul * rows * simd)
         elif is_int8:
             luts = 100 + rows * acc // 2 + rows * simd // 2
         else:
