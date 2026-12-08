@@ -245,6 +245,10 @@ class _Producer:
     def __init__(self, n: int, w: int, signed: bool, target: int, slice_luts: int) -> None:
         self.np = np_ = _clog2(n) + w
         self.slice_luts = slice_luts
+        # atom slots per cascade (one carry-chain slice) and end-of-stage merge
+        # order; compressor_dotp's SV compatibility mode overrides both
+        self.cascade_slots = slice_luts
+        self.outputs_below = False
         self.versal = target == _VERSAL
         self.atoms = (_ATOM14, _ATOM222, _ATOM2) if self.versal else (_ATOM06, _ATOM14, _ATOM2)
 
@@ -315,7 +319,7 @@ class _Producer:
         slot = ofs = 0
         while True:
             for atom in self.atoms:
-                if slot + atom.slots > self.slice_luts:
+                if slot + atom.slots > self.cascade_slots:
                     continue
                 # The first atom also takes the carry-in from the anchor column.
                 need = (atom.cnt[0] + (slot == 0),) + atom.cnt[1:]
@@ -424,7 +428,7 @@ class _Producer:
 
         # End-stage merge: the outputs go on top, the leftovers sink.
         for c in range(self.np):
-            pool[c] += new[c]
+            pool[c] = new[c] + pool[c] if self.outputs_below else pool[c] + new[c]
         self._track_heights()
 
     def _emit_cascade(

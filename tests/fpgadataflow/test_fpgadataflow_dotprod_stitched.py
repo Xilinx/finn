@@ -87,12 +87,13 @@ def fold(model: ModelWrapper, name: str, impl: str, mem_mode: str, part: str) ->
     inst.set_nodeattr("SIMD", simd)
     inst.set_nodeattr("PE", pe)
     inst.set_nodeattr("mem_mode", mem_mode)
-    inst.set_nodeattr("preferred_impl_style", impl)
+    inst.set_nodeattr("preferred_impl_style", "rtl" if impl == "fabric" else impl)
     model = model.transform(SpecializeLayers(part))
-    if impl == "rtl":
+    if impl in ("rtl", "fabric"):
         inst = getCustomOp(model.get_nodes_by_op_type("DotProd_rtl")[0])
         inst.set_nodeattr("TH", th)
         inst.set_nodeattr("Lanes", lanes)
+        inst.set_nodeattr("dotpImpl", "fabric" if impl == "fabric" else "dsp")
     return model
 
 

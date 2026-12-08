@@ -52,6 +52,7 @@ from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.base import NodeLocalTransformation, Transformation
 from typing import TYPE_CHECKING, cast
 
+from finn.transformation.fpgadataflow.compressor_cache import WriteCompressorCache
 from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import get_tree_model
 from finn.transformation.fpgadataflow.hlssynth_ip import HLSSynthIP
 from finn.transformation.fpgadataflow.prepare_ip import _codegen_single_node
@@ -130,6 +131,9 @@ class JustInTimeSynthesize(Transformation):
         ]
 
     def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
+        # the generated HDL names the cache of the compressor trees (fabric
+        # dot products fail elaboration without it), as in PrepareIP
+        model = model.transform(WriteCompressorCache(self.part))
         hls_synth = HLSSynthIP(self.part)
         for node in self._nodes(model):
             _codegen_single_node(node, model, self.part, self.clk_period)

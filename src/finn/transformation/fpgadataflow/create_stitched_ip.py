@@ -31,11 +31,12 @@ import json
 import multiprocessing as mp
 import os
 import warnings
+from onnx import NodeProto
 from qonnx.core.modelwrapper import ModelWrapper
-from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
 from qonnx.util.basic import get_num_default_workers
 from shutil import copyfile, copytree
+from typing import TYPE_CHECKING, Any, cast
 
 from finn.analysis.fpgadataflow.stream_compatibility import stream_compatibility
 from finn.transformation.fpgadataflow.replace_verilog_relpaths import (
@@ -45,12 +46,16 @@ from finn.util.basic import make_build_dir
 from finn.util.fpgadataflow import get_hw_custom_op, is_hls_node, is_rtl_node
 from finn.util.launcher import run_tool
 
+if TYPE_CHECKING:
+    from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
+    from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
 
-def is_external_input(model, node, i):
+
+def is_external_input(model: ModelWrapper, node: NodeProto, i: int) -> bool:
     # indicate whether input i of node should be made external
     # True only if input is unconnected and has no initializer
     # Only esception is second input of FC layers when mem_mode is external
-    node_inst = getCustomOp(node)
+    node_inst = get_hw_custom_op(node)
     op_type = node.op_type
     producer = model.find_producer(node.input[i])
     if producer is None:
@@ -63,7 +68,7 @@ def is_external_input(model, node, i):
     return False
 
 
-def is_external_output(model, node, i):
+def is_external_output(model: ModelWrapper, node: NodeProto, i: int) -> bool:
     # indicate whether output i of node should be made external
     # True only if output is unconnected
     consumers = model.find_consumers(node.output[i])
@@ -138,14 +143,14 @@ class CreateStitchedIP(Transformation):
 
     def __init__(
         self,
-        fpgapart,
-        clk_ns,
-        ip_name="finn_design",
-        run_synth=False,
-        run_pnr=False,
-        signature=[],
-        clk2x_gen=False,
-    ):
+        fpgapart: str,
+        clk_ns: float,
+        ip_name: str = "finn_design",
+        run_synth: bool = False,
+        run_pnr: bool = False,
+        signature: list[int] | None = [],
+        clk2x_gen: bool = False,
+    ) -> None:
         super().__init__()
         self.fpgapart = fpgapart
         self.clk_ns = clk_ns
@@ -161,7 +166,7 @@ class CreateStitchedIP(Transformation):
         # whether this IP has a clock generator: clk2x_gen and some node needs ap_clk2x
         self.clk2x_gen_active = False
         self.has_aximm = False
-        self.aximm_weight_files = {}
+        self.aximm_weight_files: dict[str, str] = {}
         self.aximm_idx = 0
         self.has_m_axis = False
         self.m_axis_idx = 0
@@ -170,10 +175,10 @@ class CreateStitchedIP(Transformation):
         self.clock_reset_are_external = False
         self.clock2x_is_external = False
         self.has_base_address = False
-        self.create_cmds = []
-        self.connect_cmds = []
+        self.create_cmds: list[str] = []
+        self.connect_cmds: list[str] = []
         # keep track of top-level interface names
-        self.intf_names = {
+        self.intf_names: dict[str, list[Any]] = {
             "clk": [],
             "rst": [],
             "s_axis": [],
@@ -183,28 +188,28 @@ class CreateStitchedIP(Transformation):
             "ap_none": [],
         }
 
-    def is_double_pumped(self, node):
+    def is_double_pumped(self, node: NodeProto) -> bool:
         """Whether the node's IP has a double-speed clock input ap_clk2x to drive.
 
         The criterion is the node's interface, not its op type: any IP that lists a
         "clk2x" entry gets the stitched IP's ap_clk2x port. This covers pumped
         DotProd layers as well as composite IPs (FINNLoop) whose inner stitched IP exposes
         a 2x clock."""
-        return bool(getCustomOp(node).get_verilog_top_module_intf_names().get("clk2x"))
+        return bool(get_hw_custom_op(node).get_verilog_top_module_intf_names().get("clk2x"))
 
-    def clk_src(self):
+    def clk_src(self) -> str:
         "The block design object driving the (1x) clock of the design logic."
         if self.clk2x_gen_active:
             return "[get_bd_pins %s/clk]" % self.CLK2X_DOMAIN
         return "[get_bd_ports ap_clk]"
 
-    def rst_src(self):
+    def rst_src(self) -> str:
         "The block design object driving the (active-low) reset of the design logic."
         if self.clk2x_gen_active:
             return "[get_bd_pins %s/rst_n]" % self.CLK2X_DOMAIN
         return "[get_bd_ports ap_rst_n]"
 
-    def create_clk2x_gen(self):
+    def create_clk2x_gen(self) -> None:
         """Instantiate the clock generator: the ports ap_clk and ap_rst_n and
         clk2x_domain, whose MMCM primitive derives the 1x and 2x clocks from
         ap_clk and which provides them and the design reset (see
@@ -219,7 +224,7 @@ class CreateStitchedIP(Transformation):
         self.intf_names["clk"] = ["ap_clk"]
         self.intf_names["rst"] = ["ap_rst_n"]
 
-    def make_intf_external(self, inst_name, intf_name, port_name):
+    def make_intf_external(self, inst_name: str, intf_name: str, port_name: str) -> None:
         """Make the interface pin intf_name of a cell external as port_name.
 
         With the clock generator, the interface passes a gate that blocks its
@@ -240,9 +245,9 @@ class CreateStitchedIP(Transformation):
                 "set_property name %s [get_bd_intf_ports %s_0]" % (port_name, intf_name)
             )
 
-    def connect_clk_rst(self, node):
+    def connect_clk_rst(self, node: NodeProto) -> None:
         inst_name = node.name
-        node_inst = getCustomOp(node)
+        node_inst = get_hw_custom_op(node)
         clock_intf_name = node_inst.get_verilog_top_module_intf_names()["clk"][0]
         reset_intf_name = node_inst.get_verilog_top_module_intf_names()["rst"][0]
         if self.clk2x_gen_active:
@@ -304,9 +309,9 @@ class CreateStitchedIP(Transformation):
                     % (inst_name, clock2x_intf_name)
                 )
 
-    def connect_axi(self, node, model):
+    def connect_axi(self, node: NodeProto, model: ModelWrapper) -> None:
         inst_name = node.name
-        node_inst = getCustomOp(node)
+        node_inst = get_hw_custom_op(node)
         inputs = [inp.name for inp in model.graph.input]
         axilite_intf_name = node_inst.get_verilog_top_module_intf_names()["axilite"]
         aximm_intf_name = node_inst.get_verilog_top_module_intf_names()["aximm"]
@@ -379,9 +384,9 @@ class CreateStitchedIP(Transformation):
             self.has_aximm = True
             self.aximm_idx += 1
 
-    def connect_m_axis_external(self, node, idx=None):
+    def connect_m_axis_external(self, node: NodeProto, idx: int | None = None) -> None:
         inst_name = node.name
-        node_inst = getCustomOp(node)
+        node_inst = get_hw_custom_op(node)
         output_intf_names = node_inst.get_verilog_top_module_intf_names()["m_axis"]
         # make output axis external
         for i in range(len(output_intf_names)):
@@ -396,9 +401,9 @@ class CreateStitchedIP(Transformation):
             )
             self.m_axis_idx += 1
 
-    def connect_s_axis_external(self, node, idx=None):
+    def connect_s_axis_external(self, node: NodeProto, idx: int | None = None) -> None:
         inst_name = node.name
-        node_inst = getCustomOp(node)
+        node_inst = get_hw_custom_op(node)
         input_intf_names = node_inst.get_verilog_top_module_intf_names()["s_axis"]
 
         # make input axis external
@@ -414,9 +419,9 @@ class CreateStitchedIP(Transformation):
             )
             self.s_axis_idx += 1
 
-    def connect_ap_none_external(self, node):
+    def connect_ap_none_external(self, node: NodeProto) -> None:
         inst_name = node.name
-        node_inst = getCustomOp(node)
+        node_inst = get_hw_custom_op(node)
         input_intf_names = node_inst.get_verilog_top_module_intf_names()["ap_none"]
         # make external
         for i in range(len(input_intf_names)):
@@ -431,9 +436,9 @@ class CreateStitchedIP(Transformation):
                 "set_property name %s [get_bd_ports %s_0]" % (input_intf_name, input_intf_name)
             )
 
-    def connect_base_address(self, node):
+    def connect_base_address(self, node: NodeProto) -> None:
         inst_name = node.name
-        node_inst = getCustomOp(node)
+        node_inst = get_hw_custom_op(node)
         input_intf_names = node_inst.get_verilog_top_module_intf_names()["ap_none"]
         if "base_address" not in input_intf_names:
             return
@@ -448,9 +453,10 @@ class CreateStitchedIP(Transformation):
         self.connect_cmds.append("make_bd_pins_external [get_bd_pins %s/base_address]" % inst_name)
         self.connect_cmds.append("set_property name base_address [get_bd_ports base_address_0]")
 
-    def insert_signature(self, checksum_count):
+    def insert_signature(self, checksum_count: int) -> None:
         signature_vlnv = "AMD:user:axi_info_top:1.0"
         signature_name = "axi_info_top0"
+        assert self.signature is not None, "insert_signature needs a signature"
         self.create_cmds.append(
             "create_bd_cell -type ip -vlnv %s %s" % (signature_vlnv, signature_name)
         )
@@ -492,7 +498,7 @@ class CreateStitchedIP(Transformation):
         self.make_intf_external(signature_name, "s_axi", "s_axilite_info")
         self.connect_cmds.append("assign_bd_address")
 
-    def insert_sim_ctrl(self):
+    def insert_sim_ctrl(self) -> None:
         sim_ctrl_src = "$::env(FINN_ROOT)/finn-rtllib/sim/hdl/sim_ctrl.v"
         sim_ctrl_name = "sim_ctrl_0"
         self.create_cmds.append("add_files -norecurse %s" % sim_ctrl_src)
@@ -507,7 +513,7 @@ class CreateStitchedIP(Transformation):
         )
         self.connect_cmds.append("set_property name sim_finish [get_bd_ports sim_finish_0]")
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         # Vivado connects streams of different widths with a critical warning at most,
         # and the design silently truncates or pads the data
         mismatches = model.analysis(stream_compatibility)["mismatches"]
@@ -538,7 +544,7 @@ class CreateStitchedIP(Transformation):
         self.proj_dir = vivado_stitch_proj_dir
         model.set_metadata_prop("vivado_stitch_proj", vivado_stitch_proj_dir)
         self.is_mlo = any(
-            getCustomOp(node).get_nodeattr("mlo_max_iter") for node in model.graph.node
+            get_hw_custom_op(node).get_nodeattr("mlo_max_iter") for node in model.graph.node
         )
         block_name = self.ip_name + "_mlo" if self.is_mlo else self.ip_name
         self.clk2x_gen_active = self.clk2x_gen and any(
@@ -564,11 +570,11 @@ class CreateStitchedIP(Transformation):
             assert is_hls_node(node) or is_rtl_node(
                 node
             ), "All nodes must be FINN fpgadataflow nodes."
-            node_inst = getCustomOp(node)
+            node_inst = get_hw_custom_op(node)
             ip_dir_value = node_inst.get_nodeattr("ip_path")
             assert os.path.isdir(ip_dir_value), "IP generation directory doesn't exist."
             ip_dirs += [ip_dir_value]
-            self.create_cmds += node_inst.code_generation_ipi()
+            self.create_cmds += cast("HLSBackend | RTLBackend", node_inst).code_generation_ipi()
             self.connect_clk_rst(node)
             self.connect_ap_none_external(node)
             self.connect_base_address(node)
@@ -579,7 +585,7 @@ class CreateStitchedIP(Transformation):
                     if producer is None:
                         continue
                     j = list(producer.output).index(node.input[i])
-                    src_intf_name = getCustomOp(producer).get_verilog_top_module_intf_names()[
+                    src_intf_name = get_hw_custom_op(producer).get_verilog_top_module_intf_names()[
                         "m_axis"
                     ][j][0]
                     dst_intf_name = node_inst.get_verilog_top_module_intf_names()["s_axis"][i][0]
@@ -596,7 +602,7 @@ class CreateStitchedIP(Transformation):
             assert inp_cons != [], "No consumer for input " + inp_name
             assert len(inp_cons) == 1, "Multiple consumers for input " + inp_name
             node = inp_cons[0]
-            node_inst = getCustomOp(node)
+            node_inst = get_hw_custom_op(node)
             for i in range(len(node.input)):
                 if node.input[i] == inp_name:
                     self.connect_s_axis_external(node, idx=i)
@@ -604,7 +610,7 @@ class CreateStitchedIP(Transformation):
             out_name = output.name
             node = model.find_producer(out_name)
             assert node is not None, "No producer for output " + out_name
-            node_inst = getCustomOp(node)
+            node_inst = get_hw_custom_op(node)
             for i in range(len(node.output)):
                 if node.output[i] == out_name:
                     self.connect_m_axis_external(node, idx=i)

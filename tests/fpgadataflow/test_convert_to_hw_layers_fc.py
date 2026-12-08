@@ -52,6 +52,8 @@ import finn.transformation.fpgadataflow.convert_to_hw_layers as to_hw
 import finn.transformation.streamline.absorb as absorb
 from finn.transformation.fpgadataflow.compile_cppsim import CompileCppSim
 from finn.transformation.fpgadataflow.prepare_cppsim import PrepareCppSim
+from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
+from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.transformation.qonnx.convert_qonnx_to_finn import ConvertQONNXtoFINN
@@ -61,16 +63,19 @@ from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.test import get_test_model_trained
 
 
-def _convert_and_fold(model):
+def _convert_and_fold(model, fabric=False):
     """The four FC layers as DotProd layers and the activations as standalone
-    Thresholding layers, specialized and folded."""
+    Thresholding layers, specialized and folded: HLS layers in cppsim, or the
+    automatic choice, fabric dot products (XNOR popcounts on DotProd_rtl)."""
     model = model.transform(to_hw.InferThresholdingLayer())
     model = model.transform(to_hw.InferDotProd())
-    model = model.transform(SpecializeLayers("xc7z020clg400-1"))
+    model = model.transform(SpecializeLayers("xc7z020clg400-1", 16 if fabric else 0))
     # the input quantizer and the three hidden activations
     assert len(model.get_nodes_by_op_type("Thresholding_rtl")) == 4
-    fcs = model.get_nodes_by_op_type("DotProd_hls")
+    fcs = model.get_nodes_by_op_type("DotProd_rtl" if fabric else "DotProd_hls")
     assert len(fcs) == 4
+    if fabric:
+        assert all(getCustomOp(n).get_nodeattr("dotpImpl") == "fabric" for n in fcs)
     shapes = [(784, 64), (64, 64), (64, 64), (64, 10)]
     # (PE, SIMD): the weight stream of the first layer within AP_INT_MAX_W
     folds = [(16, 49), (16, 16), (16, 16), (10, 16)]
@@ -95,7 +100,7 @@ def test_convert_to_hw_layers_tfc_w1a1():
         robust_rmtree(build_dir)
 
 
-def _test_convert_to_hw_layers_tfc_w1a1(build_dir):
+def _test_convert_to_hw_layers_tfc_w1a1(build_dir, fabric=False):
     export_onnx_path = f"{build_dir}/test_convert_to_hw_layers_fc.onnx"
     tfc = get_test_model_trained("TFC", 1, 1)
     export_qonnx(tfc, torch.randn(1, 1, 28, 28), export_onnx_path)
@@ -112,11 +117,17 @@ def _test_convert_to_hw_layers_tfc_w1a1(build_dir):
     model = model.transform(absorb.AbsorbAddIntoMultiThreshold())
     model = model.transform(absorb.AbsorbMulIntoMultiThreshold())
     model = model.transform(RoundAndClipThresholds())
-    model = _convert_and_fold(model)
+    model = _convert_and_fold(model, fabric)
 
-    model = model.transform(PrepareCppSim())
-    model = model.transform(CompileCppSim())
-    model = model.transform(SetExecMode("cppsim"))
+    if fabric:
+        model = model.transform(GiveUniqueNodeNames())
+        model = model.transform(PrepareIP("xc7z020clg400-1", 10))
+        model = model.transform(PrepareRTLSim())
+        model = model.transform(SetExecMode("rtlsim"))
+    else:
+        model = model.transform(PrepareCppSim())
+        model = model.transform(CompileCppSim())
+        model = model.transform(SetExecMode("cppsim"))
 
     raw_i = get_data("qonnx.data", "onnx/mnist-conv/test_data_set_0/input_0.pb")
     input_tensor = onnx.load_tensor_from_string(raw_i)
@@ -130,6 +141,19 @@ def _test_convert_to_hw_layers_tfc_w1a1(build_dir):
     # do forward pass in PyTorch/Brevitas
     expected = tfc.forward(input_tensor).detach().numpy()
     assert np.isclose(produced, expected, atol=1e-3).all()
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.vivado
+@pytest.mark.slow
+def test_convert_to_hw_layers_tfc_w1a1_fabric():
+    """TFC-w1a1 as specialized automatically: XNOR popcounts on the fabric dot
+    products, in node rtlsim against Brevitas."""
+    build_dir = make_build_dir(prefix="test_convert_to_hw_layers_tfc_w1a1_fabric_")
+    try:
+        _test_convert_to_hw_layers_tfc_w1a1(build_dir, fabric=True)
+    finally:
+        robust_rmtree(build_dir)
 
 
 @pytest.mark.fpgadataflow

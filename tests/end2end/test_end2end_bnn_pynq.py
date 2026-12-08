@@ -605,11 +605,12 @@ class TestEnd2End:
             assert len(model.get_nodes_by_op_type(op_type)) == exp_count
         dotprods = get_dotprods(model)
         assert len(dotprods) == (9 if topology == "cnv" else 4)
+        assert all(n.op_type in ("DotProd_hls", "DotProd_rtl") for n in dotprods)
         if wbits == 1:
-            # binary weights have no RTL implementation
-            assert all(n.op_type == "DotProd_hls" for n in dotprods)
-        else:
-            assert all(n.op_type in ("DotProd_hls", "DotProd_rtl") for n in dotprods)
+            # binary weights: the XNOR popcounts on the fabric dot products
+            for n in dotprods:
+                if n.op_type == "DotProd_rtl":
+                    assert getCustomOp(n).get_nodeattr("dotpImpl") == "fabric"
 
     def test_create_dataflow_partition(self, topology, wbits, abits, board):
         prev_chkpt_name = get_checkpoint_name(board, topology, wbits, abits, "specialize_layers")

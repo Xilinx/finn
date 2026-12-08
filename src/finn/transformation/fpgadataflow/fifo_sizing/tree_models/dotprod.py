@@ -54,6 +54,7 @@ from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import (
     TreeModel,
     register,
 )
+from finn.util import compressor_dotp
 from finn.util.dotp_lowering import Border, FcLowering, Nest
 from finn.util.input_gen import input_gen_buffer_depth
 from finn.util.taps import Spec, generics, r_flags
@@ -401,10 +402,15 @@ class DotProdModel(TreeModel):
 def _dotp_latency(op: Any) -> int:
     """Cycles of dotp_axi from the activation beat completing a dot product
     to its result: the multiply, the adder tree over SIMD and the
-    accumulator (CORE_PIPELINE_DEPTH), and the output queue, which tiled and
+    accumulator (CORE_PIPELINE_DEPTH; on the fabric the pipeline stages of the
+    compressor trees), and the output queue, which tiled and
     pixel-lane results pass three cycles sooner (fitted to node rtlsim)."""
     simd = int(op.get_nodeattr("SIMD"))
     depth = 4 + (simd - 1).bit_length() + (simd == 1)
+    key = op.get_dotp_fabric_key("")
+    if key is not None:
+        # the fabric dot products: the stages of their compressor trees
+        depth = compressor_dotp.schedule_for(key).pipeline_stages
     queue = 0 if op.get_tile_height() > 1 or op.get_pixel_lanes() > 1 else 3
     return depth + queue
 
