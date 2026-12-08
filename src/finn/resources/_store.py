@@ -5,9 +5,12 @@
 
 Each cache entry is ``<root>/<name>-<digest16>/`` with a marker file holding the
 full digest; an entry without a matching marker is incomplete. A fetch builds
-the tree in a temporary directory beside the entry, verifies its digest, writes
-the marker and renames it into place, under a file lock, so a failed or
-concurrent fetch never publishes a partial or unverified tree.
+and verifies the tree in a host-local temporary directory, stages the verified
+tree beside the entry, writes the marker and renames it into place, under a file
+lock, so a failed or concurrent fetch never publishes a partial or unverified
+tree. Cache roots may be on NFS shared by concurrent jobs: the git checkouts and
+their cleanup stay off it, and a temporary directory that NFS will not let go
+(silly-renamed files) never fails a fetch.
 """
 import contextlib
 import fcntl
@@ -125,8 +128,28 @@ def fetch(resource, root):
     with locked(root, resource.entry) as entry:
         if complete(entry, resource.digest):
             return entry
-        with tempfile.TemporaryDirectory(dir=root, prefix=f".{resource.entry}.") as work:
-            publish(_verified_tree(resource, Path(work)), entry, resource.digest)
+        # Checkouts and downloads on host-local storage, the cache root only receives
+        # the verified tree.
+        with tempfile.TemporaryDirectory(
+            prefix=f"finn-{resource.entry}.", ignore_cleanup_errors=True
+        ) as work:
+            tree = _verified_tree(resource, Path(work))
+            with tempfile.TemporaryDirectory(
+                dir=entry.parent, prefix=f".{resource.entry}.", ignore_cleanup_errors=True
+            ) as stage:
+                staged = Path(stage, "tree")
+                if os.stat(tree.parent).st_dev == os.stat(stage).st_dev:
+                    tree.rename(staged)
+                else:
+                    shutil.copytree(tree, staged, symlinks=True)
+                    actual = tree_digest(staged)
+                    if actual != resource.digest:
+                        raise ResourceError(
+                            "copy-corrupted",
+                            f"Copying resource {resource.name} into {root} changed its digest "
+                            f"to {actual}",
+                        )
+                publish(staged, entry, resource.digest)
     return entry
 
 
@@ -177,8 +200,11 @@ def publish(tree, entry, digest):
     """Move a verified tree into place as a complete entry; hold the entry's lock."""
     (tree / MARKER).write_text(digest + "\n")
     if entry.exists():
-        # A leftover without a valid marker, e.g. from an interrupted copy.
-        shutil.rmtree(entry)
+        # A leftover without a valid marker, e.g. from an interrupted copy: moved aside
+        # first, so that what NFS will not delete cannot block the entry.
+        stale = Path(tempfile.mkdtemp(dir=entry.parent, prefix=f".{entry.name}.stale."))
+        entry.rename(stale / "entry")
+        shutil.rmtree(stale, ignore_errors=True)
     tree.rename(entry)
 
 
