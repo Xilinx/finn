@@ -27,8 +27,11 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+from __future__ import annotations
+
 import os
 import qonnx.custom_op.registry as registry
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.base import Transformation
 
 from finn.util.fpgadataflow import is_hls_node, is_rtl_node
@@ -37,10 +40,10 @@ from finn.util.fpgadataflow import is_hls_node, is_rtl_node
 class ReplaceVerilogRelPaths(Transformation):
     """Convert ./ relative file paths to absolute ones for generated Verilog"""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         for node in model.graph.node:
             if is_hls_node(node) or is_rtl_node(node):
                 try:

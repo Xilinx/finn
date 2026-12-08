@@ -27,23 +27,27 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+from __future__ import annotations
+
 import numpy as np
 import warnings
+from collections.abc import Sequence
+from onnx import NodeProto
 from onnx import helper as oh
-from qonnx.custom_op.registry import getCustomOp
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.base import Transformation
 
-from finn.util.fpgadataflow import is_fpgadataflow_node
+from finn.util.fpgadataflow import get_hw_custom_op, is_fpgadataflow_node
 
 
-def _is_fifo_node(node):
+def _is_fifo_node(node: NodeProto) -> bool:
     if node.op_type.startswith("StreamingFIFO"):
         return True
     else:
         return False
 
 
-def _suitable_node(node):
+def _suitable_node(node: NodeProto | None) -> bool:
     if node is not None:
         if is_fpgadataflow_node(node):
             if not _is_fifo_node(node):
@@ -56,10 +60,10 @@ def _suitable_node(node):
         return False
 
 
-def _suitable_folded_shapes(ishape, oshape):
+def _suitable_folded_shapes(ishape: Sequence[int], oshape: Sequence[int]) -> bool:
     matching_stream_width = ishape[-1] == oshape[-1]
     matching_size = np.prod(ishape) == np.prod(oshape)
-    return matching_stream_width and matching_size
+    return bool(matching_stream_width and matching_size)
 
 
 class InsertFIFO(Transformation):
@@ -84,12 +88,12 @@ class InsertFIFO(Transformation):
     The other node attributes necessary to create a FIFO node are taken from the
     node the FIFO node is inserted after: 'folded_shape' and 'dtype'"""
 
-    def __init__(self, create_shallow_fifos=False, ram_style="auto"):
+    def __init__(self, create_shallow_fifos: bool = False, ram_style: str = "auto") -> None:
         super().__init__()
         self.create_shallow_fifos = create_shallow_fifos
         self.ram_style = ram_style
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = -1
         graph_modified = False
@@ -107,7 +111,7 @@ class InsertFIFO(Transformation):
                         )
                     consumer = consumers[0]
                     if _suitable_node(consumer) is True:
-                        n0 = getCustomOp(first_node)
+                        n0 = get_hw_custom_op(first_node)
                         # determine fifo node attributes, from the output this
                         # fifo buffers (a split's outputs differ in shape)
                         fld_shape = n0.get_folded_output_shape(idx_out)
@@ -117,7 +121,7 @@ class InsertFIFO(Transformation):
 
                         # check if folded_shape of output of first node and
                         # input of the second node is equal
-                        n1 = getCustomOp(consumer)
+                        n1 = get_hw_custom_op(consumer)
                         for idx, inp in enumerate(consumer.input):
                             if inp == output_name:
                                 fld_shape_2 = n1.get_folded_input_shape(ind=idx)
@@ -185,7 +189,7 @@ class InsertFIFO(Transformation):
                 ):
                     inp_ind = list(first_node.input).index(graph_in_name)
                     n_input = first_node.input[inp_ind]
-                    n0 = getCustomOp(first_node)
+                    n0 = get_hw_custom_op(first_node)
                     if n0.get_nodeattr("mlo_max_iter") and inp_ind > 0:
                         continue
                     # determine fifo node attributes
@@ -245,7 +249,7 @@ class InsertFIFO(Transformation):
                         final_node.op_type != "TLastMarker_rtl"
                     ), """Insert tlast marker should be done
                         after inserting the FIFOs"""
-                    n0 = getCustomOp(final_node)
+                    n0 = get_hw_custom_op(final_node)
                     out_ind = list(final_node.output).index(graph_out_name)
                     # determine fifo node attributes
                     fld_shape = n0.get_folded_output_shape(out_ind)

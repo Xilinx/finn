@@ -242,7 +242,7 @@ def _beats(k: tuple[int, int, int], b: tuple[int, int, int]) -> bool:
 class _Producer:
     """One schedule computation (VHDL `compute_schedule_add`)."""
 
-    def __init__(self, n: int, w: int, signed: bool, target: int, slice_luts: int):
+    def __init__(self, n: int, w: int, signed: bool, target: int, slice_luts: int) -> None:
         self.np = np_ = _clog2(n) + w
         self.slice_luts = slice_luts
         self.versal = target == _VERSAL

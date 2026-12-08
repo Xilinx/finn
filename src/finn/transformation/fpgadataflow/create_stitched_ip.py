@@ -42,7 +42,7 @@ from finn.transformation.fpgadataflow.replace_verilog_relpaths import (
     ReplaceVerilogRelPaths,
 )
 from finn.util.basic import make_build_dir
-from finn.util.fpgadataflow import is_hls_node, is_rtl_node
+from finn.util.fpgadataflow import get_hw_custom_op, is_hls_node, is_rtl_node
 from finn.util.launcher import run_tool
 
 
@@ -81,7 +81,7 @@ def collect_xdc_files(model: ModelWrapper) -> dict[str, str]:
     raise a ValueError."""
     xdc_files: dict[str, str] = {}
     for node in model.graph.node:
-        for xdc, module in getCustomOp(node).get_xdc_files():
+        for xdc, module in get_hw_custom_op(node).get_xdc_files():
             add_xdc_file(xdc_files, xdc, module, node.name)
     return xdc_files
 

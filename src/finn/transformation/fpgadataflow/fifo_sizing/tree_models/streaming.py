@@ -4,7 +4,12 @@
 """Tree models of the streaming operators: elementwise and other one-to-one
 maps, padding and cropping, pooling, width conversion, split and concat."""
 
+from __future__ import annotations
+
 import numpy as np
+import numpy.typing as npt
+from collections.abc import Sequence
+from typing import Any
 
 from finn.transformation.fpgadataflow.fifo_sizing.tav import (
     CharacteristicNode,
@@ -20,7 +25,7 @@ from finn.util.input_gen import pool_schedule
 
 @register("ElementwiseBinaryOperation")
 class ElementwiseBinaryModel(TreeModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """Token access vector model for every elementwise binary operation.
 
         The simplest shape a tree model takes: one flat phase of
@@ -47,7 +52,7 @@ class ElementwiseBinaryModel(TreeModel):
 
 @register("Requant")
 class RequantModel(TreeModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """One token in and one out per cycle, for as many tokens as a frame has.
 
         Requantization is a scale, a round and a clamp on the token in hand, so
@@ -74,7 +79,7 @@ class RequantModel(TreeModel):
 
 @register("Thresholding")
 class ThresholdingModel(TreeModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """One folded word in and one out every cycle, for the whole frame.
 
         Thresholding is a pure map: ``ImgDim * NumChannels/PE`` folded words per
@@ -102,7 +107,7 @@ class ThresholdingModel(TreeModel):
 
 @register("LayerNorm")
 class LayerNormModel(TreeModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """One beat in and one out per cycle.
 
         The layer streams: the statistics stage runs a beat behind the data and
@@ -150,7 +155,7 @@ class LayerNormHlsModel(LayerNormModel):
     #: stage feeds, in cycles a vector has to be at least as long as
     RSQRT_PATH = 40
 
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """``LayerNormModel``, declined for the two HLS regimes it does not
         describe: a floating-point input and a vector shorter than
         ``RSQRT_PATH`` beats."""
@@ -165,7 +170,7 @@ class LayerNormHlsModel(LayerNormModel):
 
 @register("HWSoftmax")
 class HWSoftmaxModel(TreeModel):
-    def input_window(self, op, ind=0):
+    def input_window(self, op: Any, ind: int = 0) -> tuple[int, int]:
         """A vector is normalized by its maximum and sum, none of its outputs
         leaves before all of it is in."""
         fold = op.get_folded_input_shape()[-2]
@@ -174,7 +179,7 @@ class HWSoftmaxModel(TreeModel):
 
 @register("HWSoftmax_hls")
 class HWSoftmaxHlsModel(HWSoftmaxModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """One beat in and one out per cycle, with a short stall between vectors.
 
         The HLS design is three dataflow stages -- maximum, exponentiate and
@@ -217,7 +222,7 @@ class HWSoftmaxHlsModel(HWSoftmaxModel):
 
 @register("Lookup_hls")
 class LookupHlsModel(TreeModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """An embedding lookup with the embedding dimension unfolded is a wire.
 
         With the embedding unfolded onto a single output word, one index in
@@ -240,7 +245,7 @@ class LookupHlsModel(TreeModel):
 
 @register("HWTopK_hls")
 class HWTopKHlsModel(TreeModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """The HLS ``topk`` schedule: read the frame, then write K.
 
         ``finn-hlslib/topk.hpp`` is a function-pipelined (``II=1``) two-state
@@ -293,7 +298,7 @@ class GlobalAccPoolHlsModel(TreeModel):
     #: fold's result (the synthesized latency of one ``pool_global`` call)
     WRITE_LATENCY = 3
 
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """Read every pixel, write each channel fold with its last pixel.
 
         The function-pipelined ``pool_global`` takes one input word per call,
@@ -322,7 +327,7 @@ class GlobalAccPoolHlsModel(TreeModel):
 
 @register("Pool_hls")
 class PoolHlsModel(TreeModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """The fused ``[pad<>] -> input_gen<> -> pool<F>`` kernel, see
         ``finn.util.input_gen.pool_schedule``.
 
@@ -369,7 +374,7 @@ class PoolHlsModel(TreeModel):
             rd, wr = np.tile(rd, batch), np.tile(wr, batch)
         return flat_characteristic_leaf(rd, wr, "Pool_hls schedule")
 
-    def lazy_pad_start_latency(self, padded_width, padding, cf):
+    def lazy_pad_start_latency(self, padded_width: int, padding: Sequence[int], cf: int) -> int:
         """Shift of the lazy ``pad<>`` inside ``Pool_hls`` against an eager one,
         with the node input always valid.
 
@@ -400,7 +405,7 @@ class PoolHlsModel(TreeModel):
 PAD_INPUT_LATENCY = 1
 
 
-def pad_schedule(fwd, eager):
+def pad_schedule(fwd: npt.ArrayLike, eager: bool) -> tuple[np.ndarray, np.ndarray] | None:
     """Steady-state token schedule of ``finn-rtllib/pad/hdl/pad.sv`` with the
     input always valid and the output always ready.
 
@@ -450,7 +455,7 @@ def pad_schedule(fwd, eager):
     return rd.astype(np.int8), wr
 
 
-def pad_input_need(fwd, eager):
+def pad_input_need(fwd: npt.ArrayLike, eager: bool) -> np.ndarray:
     """``input_need`` of ``pad.sv`` over one frame with position mask ``fwd``:
     an image position needs the input up to its own word, a padding position
     the input up to the last word before it. Leading padding needs no input
@@ -464,7 +469,7 @@ class CropModel(TreeModel):
     #: cycles from reading a kept fold to writing it, per backend (see below)
     latency: int | None = None
 
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """Every input fold is read; the ones inside the crop are written on.
 
         The layer streams its input raster once at one fold per cycle and passes
@@ -537,7 +542,7 @@ class CropRtlModel(CropModel):
 
 @register("SelectToken_rtl")
 class SelectTokenRtlModel(TreeModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """Read all ``NumTokens`` tokens, write the selected one.
 
         The crop core on a ``1 x NumTokens`` feature map of
@@ -567,7 +572,7 @@ class SelectTokenRtlModel(TreeModel):
 
 @register("Pad1D")
 class Pad1DModel(TreeModel):
-    def position_mask(self, op):
+    def position_mask(self, op: Any) -> np.ndarray | None:
         """0/1 mask over the folded output words of one sequence, 1 where a word
         passes an input word through; None for an unsupported configuration."""
         simd = op.get_nodeattr("SIMD")
@@ -582,7 +587,7 @@ class Pad1DModel(TreeModel):
         tokens = np.repeat([0, 1, 0], [pad_left, num_tokens, pad_right])
         return np.repeat(tokens, num_channels // simd)
 
-    def input_need(self, op, ind=0):
+    def input_need(self, op: Any, ind: int = 0) -> np.ndarray | None:
         """See ``pad_input_need``; the pad inputs are constants."""
         mask = self.position_mask(op)
         if ind != 0 or mask is None:
@@ -592,7 +597,7 @@ class Pad1DModel(TreeModel):
 
 @register("Pad1D_rtl")
 class Pad1DRtlModel(Pad1DModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """``pad_schedule`` of the left pad, the input sequence and the right
         pad, each token ``NumChannels / SIMD`` folded words. The period is the
         output sequence, which is what ``get_exp_cycles`` returns.
@@ -614,7 +619,7 @@ class Pad1DRtlModel(Pad1DModel):
 
 @register("StreamingReshape")
 class StreamingReshapeModel(TreeModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """A word in and the same word out on every cycle, for the whole frame.
 
         The layer only re-interprets the shape of its stream. ``StreamingReshape_rtl``
@@ -630,7 +635,7 @@ class StreamingReshapeModel(TreeModel):
 
 @register("StreamingDataWidthConverter")
 class DataWidthConverterModel(TreeModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """Three schedules, chosen by which side of the converter is wider.
 
         A DWC has no compute and no storage beyond one word, so its schedule is
@@ -727,7 +732,7 @@ class SplitHlsModel(TreeModel):
     #: at cycle 4 (node rtlsim of the dataflow top)
     II, FIRST_READ, FIRST_WRITE = 1, 1, 4
 
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """The schedule of the HLS splitter: one word per cycle.
 
         The generated top wraps finn-hlslib's ``StreamingSplit`` (``pipeline
@@ -775,7 +780,7 @@ class ConcatHlsModel(TreeModel):
     #: at cycle 4 (node rtlsim of the dataflow top)
     II, FIRST_READ, FIRST_WRITE = 1, 3, 4
 
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """The schedule of the HLS concatenator.
 
         The mirror image of ``StreamingSplit``: the same dataflow top, one word

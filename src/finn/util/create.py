@@ -29,7 +29,7 @@
 
 import numpy as np
 from collections import defaultdict, deque
-from onnx import TensorProto, helper
+from onnx import NodeProto, TensorProto, helper
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.util.basic import (
@@ -37,7 +37,7 @@ from qonnx.util.basic import (
     gen_finn_dt_tensor,
     qonnx_make_model,
 )
-from typing import Any
+from typing import Any, Callable
 
 
 def hw_random_mlp_maker(layer_spec: list[dict[str, Any]]) -> ModelWrapper:
@@ -170,7 +170,9 @@ def hw_mlp_maker(layer_spec: list[dict[str, Any]]) -> ModelWrapper:
     return model
 
 
-def adjacency_list(model, filter_function):
+def adjacency_list(
+    model: ModelWrapper, filter_function: Callable[[NodeProto], bool]
+) -> dict[str, list[str]]:
     """Returns adjacency list of nodes based on filter function."""
     graph = model.graph
 

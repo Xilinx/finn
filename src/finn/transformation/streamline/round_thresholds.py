@@ -29,7 +29,7 @@
 
 import numpy as np
 from onnx import NodeProto
-from qonnx.core.datatype import DataType
+from qonnx.core.datatype import BaseDataType, DataType, FixedPointType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
@@ -53,13 +53,14 @@ def round_up_to_float(thresholds: np.ndarray, grid: type) -> np.ndarray:
     return rounded.astype(np.float32)
 
 
-def widened_datatype(dtype: DataType) -> DataType:
+def widened_datatype(dtype: BaseDataType) -> BaseDataType:
     """The type of dtype extended by one value above its maximum (max + step)."""
     if dtype.is_integer():
         max_val = dtype.max() + 1
         if not dtype.signed():
             return DataType.get_smallest_possible(max_val)
         return DataType.get_smallest_possible(-(max_val) - 1)
+    assert isinstance(dtype, FixedPointType), f"{dtype} is neither integer nor fixed point"
     # smallest underlying integer representation of max + step
     max_val = dtype.max() / dtype.scale_factor() + 1
     tdt_int = DataType.get_smallest_possible(-max_val - 1)
@@ -109,7 +110,7 @@ class RoundAndClipThresholds(Transformation):
     quantization annotation). Runs InferDataTypes() afterward to propagate any changes to the
     quantization data types."""
 
-    def apply(self, model: ModelWrapper):  # noqa
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:  # noqa
         graph = model.graph
         graph_modified = False
         for index, node in enumerate(graph.node):
@@ -143,7 +144,7 @@ class RoundAndClipThresholds(Transformation):
                 #   introduce extra inaccuracies due to large integers not being
                 #   exactly representable in floating-point representation.
                 #   See for example: np.ceil(np.float32(16777217)) == 16777216
-                step = 1 if dtype.is_integer() else dtype.scale_factor()
+                step = dtype.scale_factor() if isinstance(dtype, FixedPointType) else 1
                 never = dtype.max() + step
                 new_thresholds = np.clip(np.ceil(thresholds / step) * step, dtype.min(), never)
                 runtime = op_type.startswith("Thresholding") and (

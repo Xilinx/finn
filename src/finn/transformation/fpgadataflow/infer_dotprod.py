@@ -10,7 +10,7 @@ from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
 from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from finn.util.dotp_lowering import (
     ConvLowering,
@@ -20,6 +20,19 @@ from finn.util.dotp_lowering import (
     Lowering,
 )
 from finn.util.dotp_match import DotpMatch, match_dotps
+
+if TYPE_CHECKING:
+    from finn.custom_op.fpgadataflow.dotprod import DotProd
+
+
+def _shape(model: ModelWrapper, name: str) -> list[int]:
+    shape = model.get_tensor_shape(name)
+    assert shape is not None, f"no shape for tensor {name}"
+    return shape
+
+
+def _dotprod(node: NodeProto) -> "DotProd":
+    return cast("DotProd", getCustomOp(node))
 
 
 def _attributes(lw: Lowering, nd: int) -> dict[str, Any]:
@@ -107,8 +120,8 @@ class InferDotProd(Transformation):
 
     def _replace_dynamic(self, model: ModelWrapper, mm: NodeProto) -> None:
         a, b = mm.input
-        ishape = [int(d) for d in model.get_tensor_shape(a)]
-        wshape = [int(d) for d in model.get_tensor_shape(b)]
+        ishape = [int(d) for d in _shape(model, a)]
+        wshape = [int(d) for d in _shape(model, b)]
         node = helper.make_node(
             "DotProd",
             [a, b],
@@ -128,7 +141,7 @@ class InferDotProd(Transformation):
         pos = list(model.graph.node).index(mm)
         model.graph.node.remove(mm)
         model.graph.node.insert(pos, node)
-        getCustomOp(model.graph.node[pos]).minimize_accumulator_width(model)
+        _dotprod(model.graph.node[pos]).minimize_accumulator_width(model)
 
     def _supported(self, model: ModelWrapper, m: DotpMatch) -> bool:
         idt = model.get_tensor_datatype(m.inp)
@@ -151,8 +164,8 @@ class InferDotProd(Transformation):
     def _replace(self, model: ModelWrapper, m: DotpMatch) -> None:
         graph = model.graph
         lw = m.lowering
-        ishape = [int(d) for d in model.get_tensor_shape(m.inp)]
-        oshape = [int(d) for d in model.get_tensor_shape(m.out)]
+        ishape = [int(d) for d in _shape(model, m.inp)]
+        oshape = [int(d) for d in _shape(model, m.out)]
         if isinstance(lw, FcLowering):
             nd, lead = 0, ishape[:-1]
         elif m.layout == "NCHW":
@@ -201,7 +214,7 @@ class InferDotProd(Transformation):
             )
 
         # weights in the layout of the DotProd: a new initializer if it differs
-        inst = getCustomOp(node)
+        inst = _dotprod(node)
         w = np.asarray(m.weight, dtype=np.float32)
         wshape = inst.get_weight_shape()
         if len(m.nodes) > 1 or tuple(w.shape) != wshape:
@@ -216,7 +229,7 @@ class InferDotProd(Transformation):
         for i, n in enumerate(new_nodes):
             graph.node.insert(pos + i, n)
         # the graph holds a copy of the node
-        getCustomOp(graph.node[pos + new_nodes.index(node)]).minimize_accumulator_width(model)
+        _dotprod(graph.node[pos + new_nodes.index(node)]).minimize_accumulator_width(model)
 
     def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         # one layer at a time: a replacement invalidates the nodes of other matches

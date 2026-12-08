@@ -26,18 +26,21 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+from __future__ import annotations
+
+from onnx import NodeProto
 from onnx import helper as oh
-from qonnx.custom_op.registry import getCustomOp
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.base import Transformation
 
-from finn.util.fpgadataflow import is_fpgadataflow_node
+from finn.util.fpgadataflow import get_hw_custom_op, is_fpgadataflow_node
 
 
-def _is_dwc_node(node):
+def _is_dwc_node(node: NodeProto) -> bool:
     return node.op_type.startswith("StreamingDataWidthConverter")
 
 
-def _suitable_node(node):
+def _suitable_node(node: NodeProto | None) -> bool:
     if node is not None:
         if is_fpgadataflow_node(node):
             if _is_dwc_node(node):
@@ -57,10 +60,10 @@ def _suitable_node(node):
 class InsertDWC(Transformation):
     """Add data width converters between layers where necessary."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = -1
         graph_modified = False
@@ -76,8 +79,8 @@ class InsertDWC(Transformation):
                     )
                     consumer = consumers[0]
                     if _suitable_node(consumer) is True:
-                        n0 = getCustomOp(n)
-                        n1 = getCustomOp(consumer)
+                        n0 = get_hw_custom_op(n)
+                        n1 = get_hw_custom_op(consumer)
                         n0_out_shape = n0.get_folded_output_shape(out_idx)
                         # get input idx
                         in_idx = None

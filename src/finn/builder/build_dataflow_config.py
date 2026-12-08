@@ -68,7 +68,7 @@ class AutoFIFOSizingMethod(str, Enum):
     LARGEFIFO_RTLSIM = "largefifo_rtlsim"
 
     @classmethod
-    def _missing_(cls, value):
+    def _missing_(cls, value: object) -> "AutoFIFOSizingMethod | None":
         # the deprecation is reported once, by the auto_fifo_strategy_deprecated
         # config check
         if value == "characterize":
@@ -519,14 +519,14 @@ class DataflowBuildConfig(DataClassJsonMixin):
     #: Example (step):  inject_steps_before={"step_convert_to_hw": [my_custom_analysis]}
     inject_steps_before: Dict[str, List[Callable]] = field(default_factory=dict)
 
-    def _resolve_hls_clk_period(self):
+    def _resolve_hls_clk_period(self) -> float:
         if self.hls_clk_period_ns is None:
             # use same clk for synth and hls if not explicitly specified
             return self.synth_clk_period_ns
         else:
             return self.hls_clk_period_ns
 
-    def _resolve_driver_platform(self):
+    def _resolve_driver_platform(self) -> str:
         shell_flow_type = self._resolve_shell_flow_type()
         if shell_flow_type in (ShellFlowType.VIVADO_ZYNQ, ShellFlowType.VIVADO_VERSAL):
             return "pynq-iodma"
@@ -537,25 +537,23 @@ class DataflowBuildConfig(DataClassJsonMixin):
         else:
             raise Exception("Couldn't resolve driver platform for " + str(shell_flow_type))
 
-    def _resolve_fpga_part(self):
+    def _resolve_fpga_part(self) -> str:
         if self.fpga_part is None:
             # lookup from part map if not specified
-            try:
-                fpga_part = part_map[self.board]
-                return fpga_part
-            except KeyError:
-                raise Exception("Couldn't resolve fpga_part for " + self.board)
+            if self.board is None or self.board not in part_map:
+                raise Exception(f"Couldn't resolve fpga_part for {self.board}")
+            return part_map[self.board]
         else:
             # return as-is when explicitly specified
             return self.fpga_part
 
-    def _resolve_mem_type(self):
+    def _resolve_mem_type(self) -> str:
         """Resolve the memory type used to stream weights from the memories
         available on the target board. When a board exposes more than one memory
         type, HBM takes precedence over DDR."""
         return "HBM" if self.board in hbm_boards else "DDR"
 
-    def _resolve_cycles_per_frame(self):
+    def _resolve_cycles_per_frame(self) -> Optional[int]:
         if self.target_fps is None:
             return None
         else:
@@ -563,14 +561,14 @@ class DataflowBuildConfig(DataClassJsonMixin):
             n_cycles_per_frame = n_clock_cycles_per_sec / self.target_fps
             return int(n_cycles_per_frame)
 
-    def _resolve_auto_fifo_strategy(self):
+    def _resolve_auto_fifo_strategy(self) -> AutoFIFOSizingMethod:
         """The ``AutoFIFOSizingMethod`` for ``auto_fifo_strategy``, which may be
         given as the enum or its string value. Maps the deprecated
         ``"characterize"`` to ``HEURISTIC_RTLSIM``; raises ValueError for an
         unknown strategy."""
         return AutoFIFOSizingMethod(self.auto_fifo_strategy)
 
-    def _resolve_clk2x_gen(self, shell_kernel):
+    def _resolve_clk2x_gen(self, shell_kernel: bool) -> bool:
         """Whether an IP derives ap_clk2x by an internal clock generator
         (CreateStitchedIP clk2x_gen): a shell kernel if `shell_kernel`, else the
         delivered stitched IP. Without a clk2x_source, only shell kernels do."""
@@ -578,7 +576,7 @@ class DataflowBuildConfig(DataClassJsonMixin):
             return shell_kernel
         return Clk2xSource(self.clk2x_source) == Clk2xSource.GENERATOR
 
-    def _resolve_vitis_opt_strategy(self):
+    def _resolve_vitis_opt_strategy(self) -> VitisOptStrategy:
         # convert human-readable enum to value expected by v++
         name_to_strategy = {
             VitisOptStrategyCfg.DEFAULT: VitisOptStrategy.DEFAULT,
@@ -588,9 +586,10 @@ class DataflowBuildConfig(DataClassJsonMixin):
             VitisOptStrategyCfg.SIZE: VitisOptStrategy.SIZE,
             VitisOptStrategyCfg.BUILD_SPEED: VitisOptStrategy.BUILD_SPEED,
         }
+        assert self.vitis_opt_strategy is not None, "vitis_opt_strategy unset"
         return name_to_strategy[self.vitis_opt_strategy]
 
-    def _resolve_vitis_platform(self):
+    def _resolve_vitis_platform(self) -> str:
         if self.vitis_platform is not None:
             return self.vitis_platform
         elif (self.vitis_platform is None) and (self.board is not None):
@@ -600,7 +599,7 @@ class DataflowBuildConfig(DataClassJsonMixin):
                 "Could not resolve Vitis platform:" " need either board or vitis_platform specified"
             )
 
-    def _resolve_shell_flow_type(self):
+    def _resolve_shell_flow_type(self) -> ShellFlowType:
         """Resolve the shell flow from an explicit setting, else from the board.
 
         When shell_flow_type is unset, infer it from the board's membership in
@@ -623,24 +622,25 @@ class DataflowBuildConfig(DataClassJsonMixin):
             "Could not resolve shell_flow_type: need either board or shell_flow_type specified"
         )
 
-    def _resolve_verification_steps(self):
+    def _resolve_verification_steps(self) -> List[VerificationStepType]:
         if self.verify_steps is None:
             return []
         else:
             return self.verify_steps
 
-    def _resolve_verification_io_pair(self):
+    def _resolve_verification_io_pair(self) -> Optional[tuple[Any, Any]]:
         if self.verify_steps is None:
             return None
         else:
-            assert os.path.isfile(self.verify_input_npy), (
-                "verify_input_npy not found: " + self.verify_input_npy
-            )
-            verify_input_npy = np.load(self.verify_input_npy)
-            assert os.path.isfile(self.verify_expected_output_npy), (
-                "verify_expected_output_npy not found: " + self.verify_expected_output_npy
-            )
-            verify_expected_output_npy = np.load(self.verify_expected_output_npy)
+            in_path, out_path = self.verify_input_npy, self.verify_expected_output_npy
+            assert in_path is not None and os.path.isfile(
+                in_path
+            ), f"verify_input_npy not found: {in_path}"
+            verify_input_npy = np.load(in_path)
+            assert out_path is not None and os.path.isfile(
+                out_path
+            ), f"verify_expected_output_npy not found: {out_path}"
+            verify_expected_output_npy = np.load(out_path)
             return (
                 verify_input_npy,
                 verify_expected_output_npy,

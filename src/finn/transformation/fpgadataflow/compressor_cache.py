@@ -33,7 +33,7 @@ class WriteCompressorCache(Transformation):
     this transformation before the code generation.
     """
 
-    def __init__(self, fpgapart: str):
+    def __init__(self, fpgapart: str) -> None:
         super().__init__()
         self.fpgapart = fpgapart
 

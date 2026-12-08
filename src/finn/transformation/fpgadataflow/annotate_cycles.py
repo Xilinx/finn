@@ -27,12 +27,12 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-import qonnx.custom_op.registry as registry
+from __future__ import annotations
+
 from qonnx.core.modelwrapper import ModelWrapper
-from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
 
-from finn.util.fpgadataflow import is_hls_node, is_rtl_node
+from finn.util.fpgadataflow import get_hw_custom_op, is_hls_node, is_rtl_node
 
 
 class AnnotateCycles(Transformation):
@@ -41,21 +41,21 @@ class AnnotateCycles(Transformation):
     sample through it (latency_estimate) as attributes on the node.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         # annotate node cycles
         for node in graph.node:
             if is_hls_node(node) or is_rtl_node(node):
-                op_inst = registry.getCustomOp(node)
+                op_inst = get_hw_custom_op(node)
                 cycles = op_inst.get_exp_cycles()
                 op_inst.set_nodeattr("cycles_estimate", int(cycles))
                 op_inst.set_nodeattr("latency_estimate", int(op_inst.get_exp_latency()))
             elif node.op_type == "StreamingDataflowPartition":
                 # recurse into model to manually annotate per-layer cycles
-                sdp_model_filename = getCustomOp(node).get_nodeattr("model")
+                sdp_model_filename = get_hw_custom_op(node).get_nodeattr("model")
                 sdp_model = ModelWrapper(sdp_model_filename)
                 sdp_model = sdp_model.transform(AnnotateCycles())
                 # save transformed model

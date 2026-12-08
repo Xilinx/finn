@@ -29,8 +29,10 @@
 
 import math
 import numpy as np
-from onnx import TensorProto, helper
-from qonnx.core.datatype import DataType
+from numpy.typing import NDArray
+from onnx import NodeProto, TensorProto, helper
+from qonnx.core.datatype import BaseDataType, DataType
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.general.quant import max_int, min_int
 from qonnx.custom_op.general.trunc import trunc_v2
 from qonnx.custom_op.registry import getCustomOp
@@ -38,6 +40,7 @@ from qonnx.transformation.base import Transformation
 from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
 from qonnx.util.basic import get_by_name
+from typing import Any
 
 # Largest window-sum width for which a non-FLOOR Trunc is expressed as thresholds:
 # the thresholds are stored as float32, which represents every integer exactly
@@ -45,7 +48,9 @@ from qonnx.util.basic import get_by_name
 MAX_TRUNC_THRESHOLD_SUM_BITS = 24
 
 
-def _get_trunc_v2_thresholds(model, trunc_node, sum_dt):
+def _get_trunc_v2_thresholds(
+    model: ModelWrapper, trunc_node: NodeProto, sum_dt: BaseDataType
+) -> tuple[NDArray[np.float32], int]:
     """
     Compute MultiThreshold thresholds that reproduce a Trunc (v2) node applied
     to the integer sum of an average pooling window.
@@ -69,7 +74,7 @@ def _get_trunc_v2_thresholds(model, trunc_node, sum_dt):
     signed = get_by_name(trunc_node.attribute, "signed")
     signed = signed.i if signed is not None else 1
 
-    def trunc_level(window_sums):
+    def trunc_level(window_sums: NDArray[Any]) -> NDArray[Any]:
         # The Trunc input is the window average, i.e. the window sum times the
         # Trunc input scale
         out = trunc_v2(
@@ -101,7 +106,7 @@ def _get_trunc_v2_thresholds(model, trunc_node, sum_dt):
     return lo.astype(np.float32).reshape(1, -1), min_level
 
 
-def _get_signed_from_upstream(model, trunc_node):
+def _get_signed_from_upstream(model: ModelWrapper, trunc_node: NodeProto) -> bool:
     """
     Find out what the sign of the input to the trunc node is,
     by looking at the upstream nodes.
@@ -145,7 +150,7 @@ def _get_signed_from_upstream(model, trunc_node):
                 signed = True
                 break
             if next_node.op_type == "Quant":
-                q_inst = getCustomOp(next_node, onnx_opset_version=9)
+                q_inst: Any = getCustomOp(next_node, onnx_opset_version=9)
                 out_dt = q_inst.get_integer_datatype(model)
                 if out_dt is not None and out_dt != DataType["FLOAT32"]:
                     signed = out_dt.signed()
@@ -191,7 +196,7 @@ class AvgPoolAndTruncToQuantAvgPool(Transformation):
     To the FINN op: QuantAvgPool2d
     """
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         opset_imports = model.get_opset_imports()
         if "qonnx.custom_op.general" in opset_imports:
             trunc_opset = opset_imports["qonnx.custom_op.general"]
@@ -219,7 +224,7 @@ class AvgPoolAndTruncv1ToQuantAvgPool(Transformation):
     To the FINN op: Div -> QuantAvgPool2d -> Mul
     """
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         for n in graph.node:
@@ -402,7 +407,7 @@ class AvgPoolAndTruncv2ToQuantAvgPool(Transformation):
     Trunc rounding: Div -> QuantAvgPool2d -> MultiThreshold -> Mul
     """
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         for node in graph.node:
@@ -561,7 +566,7 @@ class AvgPoolAndTruncv2ToQuantAvgPool(Transformation):
                         # Output the full window sum (no shift) and round it with a
                         # MultiThreshold. The sum is sized for its actual range, and at
                         # least the QuantAvgPool2d accumulator so its shift is zero.
-                        pool_inst = getCustomOp(QuantAvgPool2d_node)
+                        pool_inst: Any = getCustomOp(QuantAvgPool2d_node)
                         sum_bits = max(
                             int(sum_max).bit_length(), int(-sum_min - 1).bit_length()
                         ) + int(signed)

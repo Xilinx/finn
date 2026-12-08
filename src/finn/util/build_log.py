@@ -21,6 +21,7 @@ import os
 import sys
 import warnings
 from collections.abc import Iterator
+from typing import TextIO
 
 #: Pass as ``extra`` to send a record to the log file only, unless ``verbose``.
 FILE_ONLY = {"finn_console": False}
@@ -58,7 +59,7 @@ class _Console(logging.Filter):
     """The records one console stream shows: stdout takes INFO, stderr (``errors``)
     WARNING and above."""
 
-    def __init__(self, runner: str, verbose: bool, errors: bool):
+    def __init__(self, runner: str, verbose: bool, errors: bool) -> None:
         super().__init__()
         self.runner = runner
         self.verbose = verbose
@@ -145,7 +146,14 @@ def log_run(path: str, *, runner: str, verbose: bool = False) -> Iterator[None]:
     python.setLevel(python.level or logging.WARNING)
     saved_hook = warnings.showwarning
 
-    def showwarning(message, category, filename, lineno, file=None, line=None):
+    def showwarning(
+        message: Warning | str,
+        category: type[Warning],
+        filename: str,
+        lineno: int,
+        file: TextIO | None = None,
+        line: str | None = None,
+    ) -> None:
         if file is not None:
             saved_hook(message, category, filename, lineno, file, line)
         else:

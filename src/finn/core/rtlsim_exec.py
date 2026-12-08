@@ -32,7 +32,6 @@ import os
 from collections.abc import Callable
 from onnx import NodeProto
 from qonnx.core.modelwrapper import ModelWrapper
-from qonnx.custom_op.registry import getCustomOp
 from typing import Any
 
 from finn import xsi
@@ -44,6 +43,7 @@ from finn.util.basic import (
     make_build_dir,
 )
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
+from finn.util.fpgadataflow import get_hw_custom_op
 from finn.util.launcher import run_tool
 from finn.util.rtlsim import dat_file_to_numpy_array, mlo_prehook_func_factory
 
@@ -59,7 +59,7 @@ def has_s_axis_port(node_onnx: NodeProto, node_inp_ind: int) -> bool:
     not consume an s_axis_<n> index. Requant_rtl in MLO mode is such a case, as
     it packs its bias (input[2]) into the input[1] parameter memstream.
     """
-    s_axis_names = getCustomOp(node_onnx).get_verilog_top_module_intf_names()["s_axis"]
+    s_axis_names = get_hw_custom_op(node_onnx).get_verilog_top_module_intf_names()["s_axis"]
     return node_inp_ind < len(s_axis_names)
 
 
@@ -80,7 +80,7 @@ def prep_rtlsim_io_dict(
         i += 1
         i_tensor = execution_context[i_name]
         i_dt = model.get_tensor_datatype(i_name)
-        first_node = getCustomOp(first_node_onnx)
+        first_node = get_hw_custom_op(first_node_onnx)
         node_inp_ind = list(first_node_onnx.input).index(i_name)
         if node_inp_ind == 0:
             # default node input (input 0)
@@ -96,8 +96,7 @@ def prep_rtlsim_io_dict(
             batchsize = 1
         else:
             batchsize = i_tensor.shape[0]
-            i_folded_shape = list(i_folded_shape)
-            i_folded_shape[0] = batchsize
+            i_folded_shape = (batchsize, *i_folded_shape[1:])
             # override batch size for input
         i_folded_shape = tuple(i_folded_shape)
 
@@ -119,22 +118,20 @@ def prep_rtlsim_io_dict(
         o_name = o_vi.name
         o_shape = model.get_tensor_shape(o_name)
         o_dt = model.get_tensor_datatype(o_name)
-        last_node = getCustomOp(model.find_producer(o_name))
+        last_node = get_hw_custom_op(model.find_producer(o_name))
         o_folded_shape = last_node.get_folded_output_shape()
         # override batch size from actual input
-        o_shape = list(o_shape)
         if o_shape[0] != batchsize and (first_node.onnx_node.op_type != "InnerShuffle_rtl"):
-            o_shape[0] = batchsize
+            o_shape = [batchsize, *o_shape[1:]]
             num_out_values[if_name] = batchsize * last_node.get_number_output_values()
         else:
             num_out_values[if_name] = last_node.get_number_output_values()
-        o_shape = tuple(o_shape)
-        o_folded_shape = list(o_folded_shape)
+        o_shape_t = tuple(o_shape)
         if o_folded_shape[0] != batchsize and (first_node.onnx_node.op_type != "InnerShuffle_rtl"):
-            o_folded_shape[0] = batchsize
+            o_folded_shape = (batchsize, *o_folded_shape[1:])
         o_folded_shape = tuple(o_folded_shape)
         o_stream_w = last_node.get_outstream_width()
-        o_tensor_info.append((o_stream_w, o_dt, o_folded_shape, o_shape))
+        o_tensor_info.append((o_stream_w, o_dt, o_folded_shape, o_shape_t))
     if len(num_out_values.keys()) == 1:
         num_out_values = num_out_values[if_name]
     return io_dict, if_dict, num_out_values, o_tensor_info, batchsize
@@ -235,7 +232,7 @@ def rtlsim_exec_cppxsi(
         iname = top_inp.name
         first_node = model.find_consumer(iname)
         assert first_node is not None, "Failed to find consumer for " + iname
-        fnode_inst = getCustomOp(first_node)
+        fnode_inst = get_hw_custom_op(first_node)
         top_ind = list(first_node.input).index(iname)
         # skip inputs without an s_axis port to stay aligned with ifnames below
         if not has_s_axis_port(first_node, top_ind):
@@ -246,7 +243,7 @@ def rtlsim_exec_cppxsi(
         oname = top_out.name
         last_node = model.find_producer(oname)
         assert last_node is not None, "Failed to find producer for " + oname
-        lnode_inst = getCustomOp(last_node)
+        lnode_inst = get_hw_custom_op(last_node)
         top_ind = list(last_node.output).index(oname)
         oshape_folded = lnode_inst.get_folded_output_shape(ind=top_ind)
         outstream_iters.append(np.prod(oshape_folded[:-1]))
@@ -441,9 +438,8 @@ def rtlsim_exec_finnxsi(
             )
     if pre_hook is not None:
         pre_hook(sim)
-    liveness_estimate = model.get_metadata_prop("rtlsim_liveness_estimate")
-    if liveness_estimate is not None:
-        liveness_estimate = int(liveness_estimate)
+    liveness_prop = model.get_metadata_prop("rtlsim_liveness_estimate")
+    liveness_estimate = int(liveness_prop) if liveness_prop is not None else None
     liveness_threshold = get_watchdog_timeout_cycles(liveness_estimate) * batchsize
     if liveness_estimate is not None:
         liveness_estimate *= batchsize

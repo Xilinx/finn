@@ -47,7 +47,8 @@ class HWTopK_hls(HWTopK, HLSBackend):
         my_attrs.update(HLSBackend.get_nodeattr_types(self))
         return my_attrs
 
-    def verify_node(self) -> list[str]:
+    # FINN ops report their checks as messages; qonnx's base declares None
+    def verify_node(self) -> list[str]:  # type: ignore[override]
         info_messages = []
         # verify that "backend" is set to "fpgadataflow"
         backend_value = self.get_nodeattr("backend")

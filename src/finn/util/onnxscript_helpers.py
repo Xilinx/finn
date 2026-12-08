@@ -32,7 +32,13 @@ class SubGraphView(ir.GraphView):
             subgraph nodes as part of the subgraph.
     """
 
-    def __init__(self, graph, name, nodes, include_initializers=False):
+    def __init__(
+        self,
+        graph: ir.Graph,
+        name: str,
+        nodes: List[ir.Node],
+        include_initializers: bool = False,
+    ) -> None:
         self._assert_graph_subset(graph, nodes)
         self.include_initializers = include_initializers
         super().__init__(
@@ -43,12 +49,12 @@ class SubGraphView(ir.GraphView):
             nodes=nodes,
         )
 
-    def _assert_graph_subset(self, graph, nodes):
+    def _assert_graph_subset(self, graph: ir.Graph, nodes: List[ir.Node]) -> None:
         for node in nodes:
             if node.graph != graph:
                 raise ValueError("All nodes must belong to the same graph")
 
-    def _identify_inputs(self, nodes):
+    def _identify_inputs(self, nodes: List[ir.Node]) -> List[ir.Value]:
         inputs = set()
         for node in nodes:
             for input in node.inputs:
@@ -58,7 +64,7 @@ class SubGraphView(ir.GraphView):
                     inputs.add(input)
         return list(inputs)
 
-    def _identify_initializers(self, nodes):
+    def _identify_initializers(self, nodes: List[ir.Node]) -> List[ir.Value]:
         initializers = set()
         if self.include_initializers:
             for node in nodes:
@@ -67,7 +73,7 @@ class SubGraphView(ir.GraphView):
                         initializers.add(input)
         return list(initializers)
 
-    def _identify_outputs(self, nodes):
+    def _identify_outputs(self, nodes: List[ir.Node]) -> List[ir.Value]:
         outputs = set()
         for node in nodes:
             for output in node.outputs:
@@ -89,7 +95,7 @@ class PytorchMetadataNode:
     querying instance/class names at different nesting depths.
     """
 
-    def __init__(self, node):
+    def __init__(self, node: ir.Node) -> None:
         self._node = node
 
         if self.check_node_metadata_exists():
@@ -100,7 +106,7 @@ class PytorchMetadataNode:
                 self._node.metadata_props["pkg.torch.onnx.class_hierarchy"]
             )
 
-    def check_node_metadata_exists(self):
+    def check_node_metadata_exists(self) -> bool:
         if (
             "pkg.torch.onnx.name_scopes" in self._node.metadata_props
             and "pkg.torch.onnx.class_hierarchy" in self._node.metadata_props
@@ -109,19 +115,19 @@ class PytorchMetadataNode:
         else:
             return False
 
-    def is_last_level(self, level):
+    def is_last_level(self, level: int) -> bool:
         if len(self.instance_metadata) - 1 == level:
             return True
         else:
             return False
 
-    def get_instance_name(self, depth=0):
+    def get_instance_name(self, depth: int = 0) -> Optional[str]:
         if depth >= len(self.instance_metadata):
             return None
         else:
             return self.instance_metadata[depth]
 
-    def get_class_name(self, depth=0):
+    def get_class_name(self, depth: int = 0) -> Optional[str]:
         if depth >= len(self.instance_metadata):
             return None
         else:
@@ -154,13 +160,13 @@ class PytorchHierarchyNode:
     depth matches the length of the serialized ``name_scopes`` list.
     """
 
-    def __init__(self):
-        self.instance_name = None
-        self.module_type = None
-        self.children = []
-        self.nodes = []
+    def __init__(self) -> None:
+        self.instance_name: Optional[str] = None
+        self.module_type: Optional[str] = None
+        self.children: List[PytorchHierarchyNode] = []
+        self.nodes: List[PytorchMetadataNode] = []
 
-    def print_hierarchy(self, instance_hierarchy: Optional[List[str]] = None):
+    def print_hierarchy(self, instance_hierarchy: Optional[List[str]] = None) -> None:
         if instance_hierarchy is None:
             instance_hierarchy = []
         if self.instance_name is not None:
@@ -175,14 +181,14 @@ class PytorchHierarchyNode:
                 f" Module: {self.module_type}"
             )
 
-    def get_unwrapped_nodes(self):
+    def get_unwrapped_nodes(self) -> List[ir.Node]:
         # Return _node from self._nodes
         return [node._node for node in self.nodes]
 
     # Checks if the search hierarchy matches the instance hierarchy
     def hierarchy_matches(
         self, search_hierarchy: List[str], instance_hierarchy: Optional[List[str]] = None
-    ):
+    ) -> bool:
         if instance_hierarchy is None:
             instance_hierarchy = []
         search_length = min(len(search_hierarchy), len(instance_hierarchy))
@@ -194,7 +200,7 @@ class PytorchHierarchyNode:
     # Return all nodes from the given name hierarchy on down
     def get_nodes(
         self, search_hierarchy: List[str], instance_hierarchy: Optional[List[str]] = None
-    ):
+    ) -> List[ir.Node]:
         if instance_hierarchy is None:
             instance_hierarchy = []
 
@@ -216,7 +222,7 @@ class PytorchHierarchyNode:
 
         return nodes_to_return
 
-    def add_node(self, node, level=0):
+    def add_node(self, node: "ir.Node | PytorchMetadataNode", level: int = 0) -> bool:
         if not isinstance(node, PytorchMetadataNode):
             node = PytorchMetadataNode(node)
             if node.check_node_metadata_exists() is False:
@@ -251,7 +257,7 @@ class PytorchHierarchyNode:
             return new_child.add_node(node, level + 1)
 
 
-def direct_convert_ir_graph_to_pattern(graph):
+def direct_convert_ir_graph_to_pattern(graph: ir.Graph) -> GraphPattern:
     """Convert an IR graph into an ONNX Script ``GraphPattern``.
 
     The conversion walks nodes in order, mapping each IR ``Value`` to the
@@ -302,16 +308,16 @@ def direct_convert_ir_graph_to_pattern(graph):
     return GraphPattern(inputs=pinputs, outputs=poutputs, nodes=builder.nodes())
 
 
-def remove_input_from_node(node, inp):
+def remove_input_from_node(node: ir.Node, inp: ir.Value) -> None:
     node._inputs = [x for x in node._inputs if x is not inp]
     inp._remove_usage(node)
 
 
-def same(input_list):
+def same(input_list: Iterable[object]) -> bool:
     return len(set(input_list)) == 1
 
 
-def vdisconnect(value):
+def vdisconnect(value: ir.Value) -> ir.Value:
     value._uses = {}
     value._producer = None
     value._index = None
@@ -319,7 +325,7 @@ def vdisconnect(value):
     return value
 
 
-def is_fpgadataflow_onnxir_node(node):
+def is_fpgadataflow_onnxir_node(node: ir.Node | None) -> bool:
     """Returns True if given node is fpgadataflow node. Otherwise False."""
     is_node = False
     if node is not None:
@@ -341,7 +347,7 @@ class ReplacementPatternGraph(ReplacementPatternFunction):
     match result.
     """
 
-    def __init__(self, ir_graph):
+    def __init__(self, ir_graph: ir.Graph) -> None:
         self._graph = ir_graph
 
     def get_replacement(self, match: MatchResult) -> ReplacementSubgraph | None:
@@ -384,7 +390,7 @@ class ReplacementPatternGraph(ReplacementPatternFunction):
         )
 
 
-def find_nodes_of_optype(graph, layername):
+def find_nodes_of_optype(graph: ir.Graph, layername: str) -> List[ir.Node]:
     nodes = []
     for node in ir.traversal.RecursiveGraphIterator(graph):
         if node.op_type == layername:
@@ -392,7 +398,7 @@ def find_nodes_of_optype(graph, layername):
     return nodes
 
 
-def build_constant_from_tensor(name, tensor):
+def build_constant_from_tensor(name: str, tensor: ir.TensorProtocol) -> ir.Node:
     value_attribute = ir.Attr(name="value", type=ir.AttributeType.TENSOR, value=tensor)
     ir_value_out = ir.Value(name=name + "_out", type=ir.TensorType(tensor.dtype))
     return ir.Node(
@@ -400,7 +406,7 @@ def build_constant_from_tensor(name, tensor):
     )
 
 
-def build_concat_node_from_inputs(inputs):
+def build_concat_node_from_inputs(inputs: List[ir.Value]) -> ir.Node:
     axis = ir.Attr(name="axis", type=ir.AttributeType.INT, value=0)
 
     ndim = len(inputs) * inputs[0].shape.dims[0]
@@ -409,12 +415,12 @@ def build_concat_node_from_inputs(inputs):
     return ir.Node("", "Concat", inputs=inputs, attributes=[axis], outputs=[output])
 
 
-def build_reshape_node(inp, reshape_shape):
+def build_reshape_node(inp: ir.Value, reshape_shape: ir.Value) -> ir.Node:
     reshape_out = ir.Value(name=f"{inp.name}_reshape", type=inp.type)
     return ir.Node("", "Reshape", inputs=[inp, reshape_shape], outputs=[reshape_out])
 
 
-def tensor_type_to_finn_datatype_string(tensor_type):
+def tensor_type_to_finn_datatype_string(tensor_type: ir.TypeProtocol) -> str:
     if tensor_type == ir.TensorType(_enums.DataType.FLOAT):
         return "FLOAT32"
     elif tensor_type == ir.TensorType(_enums.DataType.INT8):
