@@ -337,12 +337,22 @@ Backend selection
 ``SpecializeLayers`` chooses ``DotProd_rtl`` where ``dotp_axi`` can compute the
 layer on the DSP slices of the part: signed integer weights and integer
 activations within the DSP datapath, and streamed weights. Without a
-``preferred_impl_style``, layers with operands of w * a <= 16 bits take
-``DotProd_rtl`` with fabric dot products (``dotpImpl = "fabric"``, below);
-wider layers take the DSP slices if both operands have at least 4 bits, else
-``DotProd_hls`` with ``resType = "lut"``. Otherwise, e.g. for XNOR popcounts,
-unsigned weights or ``internal_embedded``, it chooses ``DotProd_hls`` as well;
-an XNOR popcount with ``preferred_impl_style = "rtl"`` takes the fabric.
+``preferred_impl_style``, layers with operands of w * a <= 16 bits and XNOR
+popcounts take ``DotProd_rtl`` with fabric dot products (``dotpImpl =
+"fabric"``, below); wider layers take the DSP slices if both operands have at
+least 4 bits, else ``DotProd_hls`` with ``resType = "lut"``. Otherwise, e.g.
+for unsigned weights or ``internal_embedded``, it chooses ``DotProd_hls`` as
+well.
+
+The bound of 16 bits is a default, not a boundary: the fabric trades up to
+about 1.5 x the LUTs of the DSP path for all of its DSPs at 4 x 4 bits and
+more LUTs per saved DSP beyond. ``DataflowBuildConfig.fabric_dotp_max_bits``
+(``SpecializeLayers(fpgapart, fabric_max_bits)``) sets it per build: raise it
+where DSPs are scarce, lower it where LUTs are, 0 disables the automatic
+fabric choice. Per layer, ``preferred_impl_style`` in the
+``specialize_layers_config_file`` overrides the automatic choice, and
+``dotpImpl`` in the folding config selects the fabric or the DSP slices of a
+``DotProd_rtl`` layer.
 With ``preferred_impl_style = "rtl"``, ``DotProd_rtl`` takes operands from 2
 bits on the DSP slices unless ``dotpImpl`` says otherwise; a request that
 cannot be fulfilled falls back to HLS with a warning. See
@@ -360,9 +370,9 @@ correction of the K products of a dot product. The schedules are computed by
 ``finn.util.compressor_dotp`` and read by the VHDL elaboration from the
 project cache (``WriteCompressorCache``, an index of its own beside the
 ``add_multi`` one); ``compressorSim`` selects behavioral multiplications or
-the trees in rtlsim. On UltraScale+ and Versal the trees need no internal
-pipeline registers at 100 MHz; on 7-series a register layer follows every
-compression stage. Neither tiling (TH > 1) nor ``pumpedCompute`` is supported
+the trees in rtlsim. The trees are fully pipelined on every family: a register
+follows every compression stage, and the latency is the schedule's stage count.
+Neither tiling (TH > 1) nor ``pumpedCompute`` is supported
 on the fabric. Placed and routed, the fabric takes no more LUTs than the DSP
 cores up to 3 x 3 bits and 1.25 to 1.4 x at 4 x 4 bits, without DSPs and with
 half the FFs; it takes 0.33 to 0.55 x the LUTs of the HLS LUT multipliers and

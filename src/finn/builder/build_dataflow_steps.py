@@ -765,7 +765,8 @@ def step_specialize_layers(model: ModelWrapper, cfg: DataflowBuildConfig):
         model = model.transform(
             ApplyConfig(cfg.specialize_layers_config_file, apply_to_subgraphs=True)
         )
-    model = model.transform(SpecializeLayers(cfg._resolve_fpga_part()))
+    fabric_max_bits = 16 if cfg.fabric_dotp_max_bits is None else cfg.fabric_dotp_max_bits
+    model = model.transform(SpecializeLayers(cfg._resolve_fpga_part(), fabric_max_bits))
     model = model.transform(GiveUniqueNodeNames())
     model = model.transform(InferShapes())
     model = model.transform(InferDataTypes())

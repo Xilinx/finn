@@ -278,16 +278,45 @@ def test_specialize_dotprod(layer: dict, mem_mode: str, impl: str) -> None:
 
 @pytest.mark.fpgadataflow
 def test_specialize_dotprod_xnor() -> None:
-    """An XNOR popcount (BIPOLAR x BIPOLAR) takes DotProd_hls by default and
-    the fabric dot products of DotProd_rtl when RTL is requested."""
-    for style, impl in (("", "hls"), ("rtl", "rtl")):
+    """An XNOR popcount (BIPOLAR x BIPOLAR) with streamed weights takes the
+    fabric dot products of DotProd_rtl, with embedded weights DotProd_hls."""
+    for mem_mode, impl in (("internal_decoupled", "rtl"), ("internal_embedded", "hls")):
         model = _layer("MatMul", "BIPOLAR", "BIPOLAR").transform(ConvertBipolarToXnorPopcount())
         model = model.transform(InferDotProd())
-        getCustomOp(_dotprods(model)[0]).set_nodeattr("preferred_impl_style", style)
+        getCustomOp(_dotprods(model)[0]).set_nodeattr("mem_mode", mem_mode)
         model = model.transform(SpecializeLayers(PART))
         assert [n.op_type for n in _dotprods(model)] == ["DotProd_" + impl]
         if impl == "rtl":
             assert getCustomOp(_dotprods(model)[0]).get_nodeattr("dotpImpl") == "fabric"
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.parametrize(
+    "layer,max_bits,style,exp",
+    [
+        # the lever: the widest w * a on the fabric
+        (dict(op="Conv", wdt="INT4", idt="INT4"), 16, "", "fabric"),
+        (dict(op="Conv", wdt="INT4", idt="INT4"), 8, "", "dsp"),
+        (dict(op="Conv", wdt="INT2", idt="UINT2"), 0, "", "hls"),
+        (dict(op="Conv", wdt="INT8", idt="INT8"), 64, "", "fabric"),
+        # an explicit preferred_impl_style takes precedence over it
+        (dict(op="Conv", wdt="INT4", idt="INT4"), 16, "hls", "hls"),
+        (dict(op="Conv", wdt="INT4", idt="INT4"), 16, "rtl", "dsp"),
+    ],
+)
+def test_specialize_dotprod_fabric_lever(layer: dict, max_bits: int, style: str, exp: str) -> None:
+    """SpecializeLayers' fabric_max_bits (DataflowBuildConfig
+    fabric_dotp_max_bits) bounds the automatic fabric dot products; a
+    layer's preferred_impl_style overrides the automatic choice."""
+    model = _layer(**layer).transform(InferDotProd())
+    getCustomOp(_dotprods(model)[0]).set_nodeattr("preferred_impl_style", style)
+    model = model.transform(SpecializeLayers(PART, fabric_max_bits=max_bits))
+    inst = getCustomOp(_dotprods(model)[0])
+    if exp == "hls":
+        assert _dotprods(model)[0].op_type == "DotProd_hls"
+    else:
+        assert _dotprods(model)[0].op_type == "DotProd_rtl"
+        assert inst.get_nodeattr("dotpImpl") == exp
 
 
 @pytest.mark.fpgadataflow

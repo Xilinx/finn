@@ -36,8 +36,12 @@ from finn.custom_op.fpgadataflow.rtl import custom_op as rtl_variants
 from finn.custom_op.fpgadataflow.rtl.dotprod_rtl import dotprod_rtl_unsupported
 from finn.util.basic import get_dsp_block, is_versal
 
+#: Default of SpecializeLayers' fabric_max_bits (DataflowBuildConfig
+#: fabric_dotp_max_bits): the widest w * a of automatic fabric dot products
+FABRIC_MAX_BITS = 16
 
-def _determine_impl_style(node, fpgapart, model):
+
+def _determine_impl_style(node, fpgapart, model, fabric_max_bits=FABRIC_MAX_BITS):
     optype = node.op_type
 
     # check if there is an HLS or RTL variant or both
@@ -64,7 +68,7 @@ def _determine_impl_style(node, fpgapart, model):
             if optype == "DotProd":
                 # below 4 bits, LUT multipliers in HLS beat the DSPs of dotp_axi
                 # (re-evaluate with a compressor-based fabric dot product)
-                if _dotprod_fabric(node, fpgapart):
+                if _dotprod_fabric(node, fpgapart, fabric_max_bits):
                     return "rtl"
                 if _dotprod_low_precision(node) or not _dotprod_rtl_possible(node, fpgapart):
                     return "hls"
@@ -220,24 +224,24 @@ def _dotprod_low_precision(n):
     return min(node_inst.get_input_datatype(i).bitwidth() for i in (0, 1)) < 4
 
 
-def _dotprod_fabric(n, fpgapart):
-    """Whether a DotProd layer takes fabric dot products (DotProd_rtl with
-    dotpImpl fabric, compressor trees absorbing the bit products): operands of
-    w * a <= 16 bits that dotp_axi supports. Placed and routed (sweep
-    2026-12-07, UltraScale+ and Versal, SIMD 8 and 32, PE 1 and 4): against
-    the DSP cores, the fabric takes no more LUTs up to 3 x 3 bits and 1.25 to
-    1.47 x the LUTs at 4 x 4 bits, no DSPs and half the FFs; beyond 16 bits
-    the LUTs per saved DSP rise to 16-79 (UltraScale+) and 70-173 (Versal,
-    DSP58 INT8). Against the HLS LUT multipliers it takes 0.33 to 0.59 x the
-    LUTs. XNOR popcounts stay on HLS unless RTL is requested
-    (preferred_impl_style), although the fabric takes 0.4 to 0.54 x their
-    LUTs, until the binarized end-to-end flows are validated on it."""
+def _dotprod_fabric(n, fpgapart, fabric_max_bits=None):
+    """Whether a DotProd layer takes fabric dot products automatically
+    (DotProd_rtl with dotpImpl fabric, compressor trees absorbing the bit
+    products): operands of w * a <= fabric_max_bits bits (FABRIC_MAX_BITS by
+    default; 0 disables the automatic choice) that the fabric computes, XNOR
+    popcounts counting as 1 x 1 bits. Placed and routed (sweep 2026-12-07,
+    UltraScale+ and Versal, SIMD 8 and 32, PE 1 and 4): against the DSP cores,
+    the fabric takes no more LUTs up to 3 x 3 bits and 1.25 to 1.47 x the LUTs
+    at 4 x 4 bits, no DSPs and half the FFs; beyond 16 bits the LUTs per saved
+    DSP rise to 16-79 (UltraScale+) and 70-173 (Versal, DSP58 INT8). Against
+    the HLS LUT multipliers it takes 0.33 to 0.59 x the LUTs, against the HLS
+    XNOR path 0.4 to 0.54 x."""
+    if fabric_max_bits is None:
+        fabric_max_bits = FABRIC_MAX_BITS
     node_inst = getCustomOp(n)
     w = node_inst.get_input_datatype(1).bitwidth()
     a = node_inst.get_input_datatype(0).bitwidth()
-    if node_inst.is_xnor():
-        return False
-    return w * a <= 16 and _dotprod_rtl_possible(n, fpgapart, fabric=True)
+    return w * a <= fabric_max_bits and _dotprod_rtl_possible(n, fpgapart, fabric=True)
 
 
 def _dotprod_rtl_possible(n, fpgapart, fabric=False):
@@ -349,9 +353,13 @@ def _requant_rtl_possible(n, fpgapart):
 class SpecializeLayers(Transformation):
     """Specialize all layers to either HLS or RTL variants"""
 
-    def __init__(self, fpgapart):
+    def __init__(self, fpgapart, fabric_max_bits=FABRIC_MAX_BITS):
+        """fabric_max_bits: the widest operand product w * a of DotProd layers
+        that the automatic choice puts on fabric dot products (0: none);
+        a layer's preferred_impl_style takes precedence."""
         super().__init__()
         self.fpgapart = fpgapart
+        self.fabric_max_bits = fabric_max_bits
 
     def apply(self, model):
         graph = model.graph
@@ -367,13 +375,13 @@ class SpecializeLayers(Transformation):
             if node.op_type == "Shuffle":
                 continue
             node_ind += 1
-            impl_style = _determine_impl_style(node, self.fpgapart, model)
+            impl_style = _determine_impl_style(node, self.fpgapart, model, self.fabric_max_bits)
             # the automatic choice also picks the fabric dot products, an
             # explicit RTL choice where only the fabric can compute the layer
             fabric = False
             if node.op_type == "DotProd" and impl_style == "rtl":
                 if getCustomOp(node).get_nodeattr("preferred_impl_style") == "":
-                    fabric = _dotprod_fabric(node, self.fpgapart)
+                    fabric = _dotprod_fabric(node, self.fpgapart, self.fabric_max_bits)
                 else:
                     fabric = not _dotprod_rtl_possible(node, self.fpgapart)
             optype = node.op_type + "_" + impl_style
