@@ -70,6 +70,9 @@ TREE_CASES = [
     ("fc", "rtl", "external_mem"),
     ("fc_th", "rtl", "external_mem"),
     ("conv_th", "rtl", "external_mem"),
+    # fabric dot products: the latency of the fully pipelined compressor trees
+    ("fc", "fabric", "internal_decoupled"),
+    ("conv", "fabric", "internal_decoupled"),
 ]
 
 

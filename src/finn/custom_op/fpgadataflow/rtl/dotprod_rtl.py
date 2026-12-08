@@ -105,10 +105,10 @@ FABRIC_LUTS_PER_XNOR = 1.2
 #: compress_dotp's FAMILY generic per compressor_sched family
 FAMILY_CODES = {"7series": 0, "versal": 1, "ultrascale": 2}
 
-#: compression stages between register layers of the fabric dot products: none
-#: at the targeted clocks on Versal and UltraScale+, one on 7-series, which
-#: misses 10 ns from 3x3 bits on without (profiling 2026-12-04)
-FABRIC_COMB_DEPTH = {"7series": 1, "versal": 0, "ultrascale": 0}
+#: compression stages between register layers of the fabric dot products: one,
+#: the trees are fully pipelined on every family (the registers at the stage
+#: outputs share the slices of the stage LUTs)
+FABRIC_COMB_DEPTH = {"7series": 1, "versal": 1, "ultrascale": 1}
 
 _BANK_KEYS = ("NB", "K", "SKEW", "Q", "G", "PHASE", "ROW_OR", "ADDR_REG", "CAP")
 
