@@ -3,6 +3,10 @@
 
 """FINN's two directories. Standard library only: the resource cache and docker/run use
 them without FINN's dependencies."""
+# docker/run loads this file with the host's Python, so annotations must not be
+# evaluated at import.
+from __future__ import annotations
+
 import os
 from collections.abc import Mapping
 from pathlib import Path
