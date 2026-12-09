@@ -271,24 +271,24 @@ def test_the_host_name(tmp_path):
     assert "FINN_HOSTNAME" not in variables and "--hostname" not in argv
 
 
-# The FINN job's FINN_DOCKER_EXTRA (CSE jenkins-deploy, jobs/finn.dsl), as it sets it.
+# A CI job's FINN_DOCKER_EXTRA, as a site might set it.
 JOB_EXTRA = (
-    " -v /proj/xbuilds/licenses:/proj/xbuilds/licenses"
-    " -e XILINXD_LICENSE_FILE=/proj/xbuilds/licenses"
+    " -v /opt/licenses:/opt/licenses"
+    " -e XILINXD_LICENSE_FILE=/opt/licenses"
     " --network=host"
-    " -v /group/cdc_ir/members_noer/cse_jenkins/finn-lsf/current:/opt/finn-lsf:ro"
-    " -v /group/cdc_ir:/group/cdc_ir"
-    " -v /group/sw:/group/sw:ro"
-    " -v /group/xirfarm:/group/xirfarm:ro"
-    " -v /tool/sysadmin:/tool/sysadmin:ro"
-    " -v /tools/local:/tools/local:ro"
+    " -v /srv/kit/current:/opt/kit:ro"
+    " -v /srv/shared:/srv/shared"
+    " -v /srv/sw:/srv/sw:ro"
+    " -v /srv/farm:/srv/farm:ro"
+    " -v /srv/admin:/srv/admin:ro"
+    " -v /srv/tools:/srv/tools:ro"
     " -e FINN_XILINX_VERSION=2024.2"
-    " -e LSF_XSITE=xir"
+    " -e LSF_XSITE=example"
     " -e FINN_USE_LSF=1"
-    " -e BASH_ENV=/opt/finn-lsf/enable.sh"
-    " -e FINN_TOOL_DIR_OVERRIDE=/opt/finn-lsf/shim"
-    " -e LSF_QUEUE=bigmem"
-    " -e FINN_LSF_NFS_STAGING=/group/cdc_ir/members_noer/cse_jenkins/lsf_vivado_staging "
+    " -e BASH_ENV=/opt/kit/enable.sh"
+    " -e FINN_TOOL_DIR_OVERRIDE=/opt/kit/shim"
+    " -e LSF_QUEUE=long"
+    " -e FINN_LSF_NFS_STAGING=/srv/shared/staging "
 )
 
 
@@ -343,19 +343,19 @@ KIT_SITE = """\
 [container]
 network = host
 mounts =
-    {site}:/opt/finn-lsf:ro
+    {site}:/opt/kit:ro
     LICENCES:ro
     GROUP
 pass = LSF_QUEUE
 
 [env]
 XILINXD_LICENSE_FILE = LICENCES
-LSF_XSITE = xir
+LSF_XSITE = example
 FINN_USE_LSF = 1
-LSF_QUEUE = bigmem
+LSF_QUEUE = long
 
 [tools]
-dir = /opt/finn-lsf/shim
+dir = /opt/kit/shim
 remote = nfs nfs4
 """
 
@@ -373,17 +373,17 @@ def filesystem(path):
 
 def kit(tmp_path, text=KIT_SITE):
     """A kit released under a version directory and selected through `current`, as
-    finn-lsf-sync deploys it: (the site file through `current`, the version directory,
+    a kit's sync script deploys it: (the site file through `current`, the version directory,
     the licence and group directories)."""
-    version = tmp_path / "finn-lsf" / "v7"
+    version = tmp_path / "kit" / "v7"
     (version / "shim").mkdir(parents=True)
-    (tmp_path / "finn-lsf" / "current").symlink_to("v7")
+    (tmp_path / "kit" / "current").symlink_to("v7")
     licences, group = tmp_path / "licences", tmp_path / "group"
     licences.mkdir()
     group.mkdir()
     text = text.replace("LICENCES", str(licences)).replace("GROUP", str(group))
     (version / "finn-site.conf").write_text(text)
-    return tmp_path / "finn-lsf/current/finn-site.conf", version, licences, group
+    return tmp_path / "kit/current/finn-site.conf", version, licences, group
 
 
 def test_a_site_file_brings_the_kits_settings(tmp_path):
@@ -405,17 +405,17 @@ def test_a_site_file_brings_the_kits_settings(tmp_path):
     assert "IGNORED=1" not in argv
     # The site's network replaces FINN's; the kit is mounted by its version, resolved once.
     assert argv.count("--network") == 1 and argv[argv.index("--network") + 1] == "host"
-    assert f"{version}:/opt/finn-lsf:ro" in volumes(argv)
+    assert f"{version}:/opt/kit:ro" in volumes(argv)
     assert f"{licences}:{licences}:ro" in volumes(argv) and f"{group}:{group}" in volumes(argv)
     # The job's queue over the file's; the wrappers come with the tools.
-    assert "LSF_QUEUE=medium" in argv and "LSF_QUEUE=bigmem" not in argv
-    assert "FINN_TOOL_DIR_OVERRIDE=/opt/finn-lsf/shim" in argv and "LSF_XSITE=xir" in argv
+    assert "LSF_QUEUE=medium" in argv and "LSF_QUEUE=long" not in argv
+    assert "FINN_TOOL_DIR_OVERRIDE=/opt/kit/shim" in argv and "LSF_XSITE=example" in argv
     # docker/run's own arguments still come last.
     assert argv[argv.index("--hostname") + 1] == "agent7"
-    assert argv.index("--hostname") > argv.index("LSF_XSITE=xir")
+    assert argv.index("--hostname") > argv.index("LSF_XSITE=example")
     # Without the tools, the variables and mounts apply, the wrappers do not.
     _, argv = dry_run(tmp_path, "--no-tools", env={"FINN_SITE": str(site)})
-    assert "LSF_XSITE=xir" in argv
+    assert "LSF_XSITE=example" in argv
     assert not [a for a in argv if a.startswith("FINN_TOOL_DIR_OVERRIDE")]
 
 
@@ -478,16 +478,16 @@ def test_a_site_whose_tools_run_elsewhere_needs_shared_storage(tmp_path):
     [
         (("[tools]", "[tool]"), "unknown section [tool]"),
         (("pass = LSF_QUEUE", "passes = LSF_QUEUE"), "unknown key in [container]: passes"),
-        (("LSF_XSITE = xir", "BASH_ENV = /opt/finn-lsf/enable.sh"), "[env] sets BASH_ENV"),
+        (("LSF_XSITE = example", "BASH_ENV = /opt/kit/enable.sh"), "[env] sets BASH_ENV"),
         (("    GROUP\n", "    /nonexistent/dir\n"), "the mount source /nonexistent/dir"),
         (("    GROUP\n", "    relative/dir\n"), "not SOURCE[:TARGET][:ro|rw]: relative/dir"),
-        (("    GROUP\n", "    GROUP\n    /tmp:/opt/finn-lsf\n"), "two mounts on /opt/finn-lsf"),
+        (("    GROUP\n", "    GROUP\n    /tmp:/opt/kit\n"), "two mounts on /opt/kit"),
         (
-            ("    GROUP\n", "    GROUP\n    /tmp:/x/../opt/finn-lsf/\n"),
-            "two mounts on /opt/finn-lsf",
+            ("    GROUP\n", "    GROUP\n    /tmp:/x/../opt/kit/\n"),
+            "two mounts on /opt/kit",
         ),
         (
-            ("LSF_XSITE = xir", "FINN_BUILD_DIR = /elsewhere"),
+            ("LSF_XSITE = example", "FINN_BUILD_DIR = /elsewhere"),
             "[env] sets FINN_BUILD_DIR: set it on",
         ),
         (("pass = LSF_QUEUE", "pass = LSF_QUEUE BASH_ENV"), "pass names BASH_ENV: it would"),
@@ -502,7 +502,7 @@ def test_a_site_file_docker_run_cannot_use_stops_it(tmp_path, change, message):
 
 
 def test_a_site_file_that_does_not_parse_is_named_by_line_never_quoted(tmp_path):
-    site, *_ = kit(tmp_path, KIT_SITE.replace("LSF_XSITE = xir", "LIC 2100@secret-server"))
+    site, *_ = kit(tmp_path, KIT_SITE.replace("LSF_XSITE = example", "LIC 2100@secret-server"))
     for command in ("--dry-run", "--explain-site"):
         error = dry_run(tmp_path, env={"FINN_SITE": str(site)}, command=command)
         assert "is not NAME = VALUE" in error and "secret" not in error
@@ -542,7 +542,7 @@ def test_a_site_file_is_read_once_through_its_link(tmp_path):
     other.mkdir()
     (other / "finn-site.conf").write_text("[env]\nLSF_XSITE = other\n")
     _, argv = dry_run(tmp_path, "--no-tools", env={"FINN_SITE": str(site)})
-    assert f"{version}:/opt/finn-lsf:ro" in volumes(argv) and "LSF_XSITE=xir" in argv
+    assert f"{version}:/opt/kit:ro" in volumes(argv) and "LSF_XSITE=example" in argv
 
 
 def test_the_paths_docker_run_mounts_come_from_the_shell(tmp_path):

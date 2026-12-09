@@ -2,17 +2,17 @@ import pytest
 
 import os
 
-from finn.util.basic import get_finn_root
-
 # the notebooks group, which a pip install of finn[brevitas] lacks
 nbformat = pytest.importorskip("nbformat")
 ExecutePreprocessor = pytest.importorskip("nbconvert.preprocessors").ExecutePreprocessor
 
 notebook_timeout_seconds = 3600
-notebook_basic_dir = get_finn_root() + "/notebooks/basics/"
-notebook_advanced_dir = get_finn_root() + "/notebooks/advanced/"
-notebook_cyber_dir = get_finn_root() + "/notebooks/end2end_example/cybersecurity/"
-notebook_bnn_dir = get_finn_root() + "/notebooks/end2end_example/bnn-pynq/"
+# the notebooks of the checkout these tests are in
+checkout = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+notebook_basic_dir = checkout + "/notebooks/basics/"
+notebook_advanced_dir = checkout + "/notebooks/advanced/"
+notebook_cyber_dir = checkout + "/notebooks/end2end_example/cybersecurity/"
+notebook_bnn_dir = checkout + "/notebooks/end2end_example/bnn-pynq/"
 
 basics_notebooks = [
     pytest.param(

@@ -20,6 +20,7 @@ from qonnx.core.datatype import DataType
 from finn import resources
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.data_packing import hls_datatype_str
+from finn.util.launcher import hls_root
 from finn.util.weight_layout import WeightLayout
 
 PASSES = 3
@@ -184,7 +185,7 @@ def _run(cfg: tuple) -> str:
     with open(os.path.join(build_dir, "main.cpp"), "w") as f:
         f.write(MAIN)
 
-    hls_inc = os.path.join(os.environ["XILINX_HLS"], "include")
+    hls_inc = os.path.join(hls_root(), "include")
     qnn_cpp = resources.join("qnn-data", "cpp")
     hlslib = resources.path("hlslib")
     cmd = ["g++", "--std=c++17", "-O1", "-I", qnn_cpp, "-I", hlslib, "-I", hls_inc]

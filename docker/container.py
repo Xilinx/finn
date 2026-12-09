@@ -75,7 +75,7 @@ def explain(environ):
 #   network = host
 #   mounts =                     # SOURCE[:TARGET][:ro|rw], one per line; {site} is
 #       {site}:/opt/kit:ro       # this file's directory, symlinks resolved
-#       /proj/licences:ro
+#       /opt/licenses:ro
 #   pass = LSF_QUEUE             # host variables passed on when set, over [env]'s
 #   [env]
 #   NAME = value

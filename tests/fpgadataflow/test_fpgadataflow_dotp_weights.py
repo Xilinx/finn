@@ -24,6 +24,7 @@ from finn import resources
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
 from finn.util.weight_layout import WeightLayout, to_hex
+from finn_test_helpers import prj_word
 
 RTLLIB = resources.path("rtllib")
 
@@ -230,15 +231,15 @@ def _simulate(c: dict) -> tuple[list, str]:
     sources.append(os.path.join(RTLLIB, "dotp", "tb", "dotp_weights_tb.sv"))
     with open(os.path.join(sim_dir, "tb.prj"), "w") as f:
         for src in sources:
-            f.write("sv work %s\n" % src)
-        f.write("verilog work %s\n" % os.path.join(sim_dir, "server.v"))
-        f.write("verilog work %s\n" % glbl)
+            f.write("sv work %s\n" % prj_word(src))
+        f.write("verilog work %s\n" % prj_word(os.path.join(sim_dir, "server.v")))
+        f.write("verilog work %s\n" % prj_word(glbl))
     cmd = ["xelab", "-relax", "-prj", "tb.prj", "-L", "unisims_ver"]
     cmd += ["work.dotp_weights_tb", "work.glbl", "-s", "tb", "-R"]
     for key, value in generics.items():
         cmd += ["-generic_top", "%s=%s" % (key, value)]
     # The transcript goes outside sim_dir: a tool dispatcher may run xelab in a
-    # copy of its working directory and copy that back afterwards (finn-lsf).
+    # copy of its working directory and copy that back afterwards (a batch-farm wrapper).
     log_dir = make_build_dir("dotp_weights_tb_log_")
     run_tool(
         cmd,

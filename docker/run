@@ -25,6 +25,9 @@ A site's settings (its mounts, variables, network and tool wrappers, such as an 
 kit's) come from the site file FINN_SITE names; --explain-site summarizes them without
 their values. FINN_DOCKER_EXTRA, run-docker.sh's extra `docker run` arguments, is
 still appended as given when FINN_SITE is unset, and is deprecated.
+
+docker/run runs with the host's python3, which must be Python 3.9 or later; it uses
+the standard library only.
 """
 import argparse
 import container
