@@ -27,9 +27,12 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 from qonnx.custom_op.base import CustomOp
+from typing import TypeVar
 
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
+
+_Op = TypeVar("_Op", bound=type[HWCustomOp])
 
 # Dictionary of HLSBackend implementations
 custom_op: dict[str, type[CustomOp]] = dict()
@@ -38,7 +41,7 @@ custom_op: dict[str, type[CustomOp]] = dict()
 # Registers a class into the custom_op dictionary
 # Note: This must be defined first, before importing any custom op
 # implementation to avoid "importing partially initialized module" issues.
-def register_custom_op(cls):
+def register_custom_op(cls: _Op) -> _Op:
     # The class must actually implement HWCustomOp
     assert issubclass(cls, HWCustomOp), f"{cls} must subclass {HWCustomOp}"
     # The class must also implement the HLSBackend

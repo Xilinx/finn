@@ -26,6 +26,10 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+import numpy as np
+from onnx import GraphProto
+from typing import Any
+
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
 from finn.custom_op.fpgadataflow.pool import Pool
 from finn.util.data_packing import hls_datatype_str
@@ -41,20 +45,20 @@ class Pool_hls(Pool, HLSBackend):
     Channels can be folded using PE.
     """
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {}
         my_attrs.update(Pool.get_nodeattr_types(self))
         my_attrs.update(HLSBackend.get_nodeattr_types(self))
         return my_attrs
 
-    def global_includes(self):
+    def global_includes(self) -> None:
         includes = ['#include "pool.hpp"', '#include "input_gen.hpp"']
         pad = self.get_nodeattr("Padding")
         if any(p != 0 for p in pad):
             includes.append('#include "pad.hpp"')
         self.code_gen_dict["$GLOBALS$"] = includes
 
-    def defines(self, var):
+    def defines(self, var: str) -> None:
         pe = self.get_nodeattr("PE")
         ch = self.get_nodeattr("Channels")
         cf = ch // pe
@@ -95,7 +99,7 @@ class Pool_hls(Pool, HLSBackend):
             ]
         self.code_gen_dict["$DEFINES$"] = defines
 
-    def docompute(self):
+    def docompute(self) -> None:
         pe = self.get_nodeattr("PE")
         fxn = self.get_nodeattr("Function")
         idt = self.get_input_datatype()
@@ -154,13 +158,13 @@ class Pool_hls(Pool, HLSBackend):
 
         self.code_gen_dict["$DOCOMPUTE$"] = lines
 
-    def pragmas(self):
+    def pragmas(self) -> None:
         super().pragmas()
         self.code_gen_dict["$PRAGMAS$"].append("#pragma HLS dataflow disable_start_propagation")
         self.code_gen_dict["$PRAGMAS$"].append("#pragma HLS aggregate variable=in0_V compact=bit")
         self.code_gen_dict["$PRAGMAS$"].append("#pragma HLS aggregate variable=out0_V compact=bit")
 
-    def timeout_value(self):
+    def timeout_value(self) -> None:
         """The cppsim loop stops after this many consecutive calls without
         output.  input_gen must buffer up to (KH-1) padded rows of CF folds
         before the first window completes, which exceeds the default of 1000
@@ -168,11 +172,11 @@ class Pool_hls(Pool, HLSBackend):
         forever.  Bound it by the expected cycle count instead."""
         self.code_gen_dict["$TIMEOUT_VALUE$"] = [str(self.get_exp_cycles() + 1000)]
 
-    def ipgen_extra_directives(self):
+    def ipgen_extra_directives(self) -> list[str]:
         "Return a list of extra tcl directives for HLS synthesis."
         return ["config_compile -pipeline_style flp"]
 
-    def blackboxfunction(self):
+    def blackboxfunction(self) -> None:
         pe = self.get_nodeattr("PE")
         idt = self.get_input_datatype()
         odt = self.get_output_datatype()
@@ -184,5 +188,5 @@ class Pool_hls(Pool, HLSBackend):
             % (self.onnx_node.name, i_tensor_dt, o_tensor_dt)
         ]
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         HLSBackend.execute_node(self, context, graph)

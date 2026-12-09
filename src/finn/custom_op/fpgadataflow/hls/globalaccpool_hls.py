@@ -26,6 +26,10 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+import numpy as np
+from onnx import GraphProto, NodeProto
+from typing import Any
+
 from finn.custom_op.fpgadataflow.globalaccpool import GlobalAccPool
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
 from finn.util.data_packing import hls_datatype_str
@@ -34,16 +38,16 @@ from finn.util.data_packing import hls_datatype_str
 class GlobalAccPool_hls(GlobalAccPool, HLSBackend):
     """Class that corresponds to finn-hlslib pool_global function."""
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {}
         my_attrs.update(GlobalAccPool.get_nodeattr_types(self))
         my_attrs.update(HLSBackend.get_nodeattr_types(self))
         return my_attrs
 
-    def verify_node(self):
+    def verify_node(self) -> list[str]:
         info_messages = []
         # verify that "backend" is set to "fpgadataflow"
         backend_value = self.get_nodeattr("backend")
@@ -70,13 +74,13 @@ class GlobalAccPool_hls(GlobalAccPool, HLSBackend):
 
         return info_messages
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         HLSBackend.execute_node(self, context, graph)
 
-    def global_includes(self):
+    def global_includes(self) -> None:
         self.code_gen_dict["$GLOBALS$"] = ['#include "pool.hpp"']
 
-    def defines(self, var):
+    def defines(self, var: str) -> None:
         pe = self.get_nodeattr("PE")
         ch = self.get_nodeattr("NumChannels")
         cf = ch // pe
@@ -88,7 +92,7 @@ class GlobalAccPool_hls(GlobalAccPool, HLSBackend):
             "static constexpr unsigned PIXELS = {};".format(pixels),
         ]
 
-    def docompute(self):
+    def docompute(self) -> None:
         pe = self.get_nodeattr("PE")
         odt = self.get_output_datatype()
         o_tensor_dt = "tensor<%s, %d>" % (hls_datatype_str(odt), pe)
@@ -96,7 +100,7 @@ class GlobalAccPool_hls(GlobalAccPool, HLSBackend):
             "pool_global<SumPool<%s>, CF, PIXELS>(in0_V, out0_V);" % (o_tensor_dt)
         ]
 
-    def timeout_value(self):
+    def timeout_value(self) -> None:
         """pool_global is function-pipelined and processes one input per call.
         It needs CF * PIXELS calls before the first output, so the
         default timeout of 1000 is insufficient for large configurations."""
@@ -107,11 +111,11 @@ class GlobalAccPool_hls(GlobalAccPool, HLSBackend):
         total_inputs = (num_ch // pe) * pixels
         self.code_gen_dict["$TIMEOUT_VALUE$"] = [str(total_inputs + 1000)]
 
-    def ipgen_extra_directives(self):
+    def ipgen_extra_directives(self) -> list[str]:
         "Return a list of extra tcl directives for HLS synthesis."
         return ["config_compile -pipeline_style flp"]
 
-    def blackboxfunction(self):
+    def blackboxfunction(self) -> None:
         pe = self.get_nodeattr("PE")
         idt = hls_datatype_str(self.get_input_datatype())
         odt = hls_datatype_str(self.get_output_datatype())
