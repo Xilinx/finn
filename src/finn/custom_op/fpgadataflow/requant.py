@@ -3,15 +3,24 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
+from __future__ import annotations
+
 import numpy as np
 import warnings
-from qonnx.core.datatype import DataType
+from collections.abc import Callable, Sequence
+from onnx import GraphProto, NodeProto
+from qonnx.core.datatype import BaseDataType, DataType
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.general.quant import max_int, min_int
+from typing import TYPE_CHECKING, Any, cast
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
+if TYPE_CHECKING:
+    from finn.transformation.fpgadataflow.loop_rolling import LoopBodyInputType
 
-def float32_literal(value):
+
+def float32_literal(value: float) -> str:
     """The shortest decimal literal that converts back to exactly ``value`` as a
     float32, in scientific notation with at least one digit after the point, so
     that it is valid in C++ and as a SystemVerilog real literal alike."""
@@ -35,10 +44,10 @@ class Requant(HWCustomOp):
         input[2]: Bias tensor (per-channel or scalar, stored as initializer)
     """
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {
             # parallelization; channels processed per cycle
             "PE": ("i", False, 1),
@@ -59,7 +68,7 @@ class Requant(HWCustomOp):
         my_attrs.update(super().get_nodeattr_types())
         return my_attrs
 
-    def adapt_for_loop_body(self, input_types):
+    def adapt_for_loop_body(self, input_types: Sequence[LoopBodyInputType]) -> None:
         """Reject per-iteration scale/bias outside the RTL backend.
 
         LoopRolling flags a node whose parameters vary per loop iteration by
@@ -77,7 +86,9 @@ class Requant(HWCustomOp):
                 "node was specialized to %s." % (self.onnx_node.name, self.onnx_node.op_type)
             )
 
-    def _flat_param(self, lookup, ind, default):
+    def _flat_param(
+        self, lookup: Callable[[str], np.ndarray | None], ind: int, default: float
+    ) -> np.ndarray:
         """Input ``ind`` (scale: 1, bias: 2) flattened, as returned by ``lookup``
         (an initializer or execution-context getter), or ``default`` if absent."""
         if len(self.onnx_node.input) > ind:
@@ -86,22 +97,22 @@ class Requant(HWCustomOp):
                 return np.asarray(value).flatten()
         return np.array([default], dtype=np.float32)
 
-    def get_scale(self, model):
+    def get_scale(self, model: ModelWrapper) -> np.ndarray:
         """Get scale tensor from model initializer (input[1]), default 1.0."""
         return self._flat_param(model.get_initializer, 1, 1.0)
 
-    def get_bias(self, model):
+    def get_bias(self, model: ModelWrapper) -> np.ndarray:
         """Get bias tensor from model initializer (input[2]), default 0.0."""
         return self._flat_param(model.get_initializer, 2, 0.0)
 
-    def is_per_channel(self, model):
+    def is_per_channel(self, model: ModelWrapper) -> bool:
         """Check if scale/bias are per-channel (vs per-tensor)."""
         scale = self.get_scale(model)
         bias = self.get_bias(model)
         return scale.size > 1 or bias.size > 1
 
     @staticmethod
-    def _derive_mul_widths(version, k):
+    def _derive_mul_widths(version: int, k: int) -> tuple[int, int]:
         """Python port of ``derive_MUL_WIDTHS`` in finn-rtllib/requant/hdl/requant.sv.
 
         Returns (s, x): the multiplier operand widths implied by the DSP
@@ -118,7 +129,7 @@ class Requant(HWCustomOp):
             return 25, k
         return bw, (aw if aw < k else k)
 
-    def get_core_input_bitwidth(self):
+    def get_core_input_bitwidth(self) -> int:
         """Input precision of the integer RTL core (``KC`` in requant_axi.sv).
 
         The core computes on signed inputs, so unsigned inputs are zero-extended
@@ -126,7 +137,7 @@ class Requant(HWCustomOp):
         idt = self.get_input_datatype(0)
         return idt.bitwidth() + (0 if idt.signed() else 1)
 
-    def decompose_params(self, scale, bias, version):
+    def decompose_params(self, scale: np.ndarray, bias: np.ndarray, version: int) -> dict[str, Any]:
         """Port of ``derive_PARAMS`` in finn-rtllib/requant/hdl/requant.sv.
 
         Decomposes the float32 scale/bias per channel into the fixed-point
@@ -233,7 +244,7 @@ class Requant(HWCustomOp):
             "x_width": x_width,
         }
 
-    def infer_node_datatype(self, model):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         node = self.onnx_node
         idt = model.get_tensor_datatype(node.input[0])
         if idt != self.get_input_datatype():
@@ -248,10 +259,10 @@ class Requant(HWCustomOp):
         odt = self.get_output_datatype()
         model.set_tensor_datatype(node.output[0], odt)
 
-    def verify_node(self):
+    def verify_node(self) -> None:
         pass
 
-    def get_input_datatype(self, ind=0):
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         """Returns FINN DataType of input."""
         if ind == 0:
             return DataType[self.get_nodeattr("inputDataType")]
@@ -259,21 +270,21 @@ class Requant(HWCustomOp):
             # Scale and bias are float
             return DataType["FLOAT32"]
 
-    def get_output_datatype(self, ind=0):
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         """Returns FINN DataType of output."""
         return DataType[self.get_nodeattr("outputDataType")]
 
-    def get_normal_input_shape(self, ind=0):
+    def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         """Returns input shape in format [N, H, W, C] or [N, C]."""
         num_input_vecs = self.get_nodeattr("numInputVectors")
         num_channels = self.get_nodeattr("NumChannels")
         return tuple(num_input_vecs + [num_channels])
 
-    def get_normal_output_shape(self, ind=0):
+    def get_normal_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         """Returns output shape."""
         return self.get_normal_input_shape(0)
 
-    def get_folded_input_shape(self, ind=0):
+    def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         """Returns folded input shape."""
         if ind == 0:
             normal_shape = self.get_normal_input_shape(0)
@@ -284,15 +295,16 @@ class Requant(HWCustomOp):
         else:
             return self.get_normal_input_shape(ind)
 
-    def get_folded_output_shape(self, ind=0):
+    def get_folded_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         """Returns folded output shape."""
         return self.get_folded_input_shape(0)
 
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         """Returns expected number of cycles for execution."""
-        return self.get_number_output_values()
+        # single output: the base method returns the int count
+        return cast(int, self.get_number_output_values())
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         """Execute the requant operation."""
         node = self.onnx_node
         x = context[node.input[0]]
@@ -325,7 +337,7 @@ class Requant(HWCustomOp):
 
         context[node.output[0]] = x_clipped.astype(np.float32)
 
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         """Returns input stream width."""
         if ind == 0:
             pe = self.get_nodeattr("PE")
@@ -335,7 +347,7 @@ class Requant(HWCustomOp):
             # Scale and bias (inputs 1, 2) are embedded, not streamed
             return 0
 
-    def get_outstream_width(self, ind=0):
+    def get_outstream_width(self, ind: int = 0) -> int:
         """Returns output stream width."""
         pe = self.get_nodeattr("PE")
         odt = self.get_output_datatype()

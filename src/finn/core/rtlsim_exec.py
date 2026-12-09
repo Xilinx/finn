@@ -108,7 +108,7 @@ def prep_rtlsim_io_dict(
         if_name = if_dict["s_axis"][i][0]
         io_dict["inputs"][if_name] = packed_input
     # go over outputs to determine how many values will be produced
-    num_out_values = {}
+    num_out_values: dict[str, int] = {}
     o_tensor_info = []
     for o, o_vi in enumerate(model.graph.output):
         # output in io_dict just needs an empty list
@@ -118,22 +118,30 @@ def prep_rtlsim_io_dict(
         o_name = o_vi.name
         o_shape = model.get_tensor_shape(o_name)
         o_dt = model.get_tensor_datatype(o_name)
-        last_node = get_hw_custom_op(model.find_producer(o_name))
-        o_folded_shape = last_node.get_folded_output_shape()
+        last_node_onnx = model.find_producer(o_name)
+        last_node = get_hw_custom_op(last_node_onnx)
+        # the producer's output stream that drives this graph output
+        o_ind = list(last_node_onnx.output).index(o_name)
+        o_folded_shape = last_node.get_folded_output_shape(o_ind)
+        o_num_out = last_node.get_number_output_values()
+        if isinstance(o_num_out, dict):
+            # multi-output nodes (DuplicateStreams, StreamingSplit) count per stream
+            o_num_out = int(o_num_out["out%d" % o_ind])
         # override batch size from actual input
         if o_shape[0] != batchsize and (first_node.onnx_node.op_type != "InnerShuffle_rtl"):
             o_shape = [batchsize, *o_shape[1:]]
-            num_out_values[if_name] = batchsize * last_node.get_number_output_values()
+            num_out_values[if_name] = batchsize * o_num_out
         else:
-            num_out_values[if_name] = last_node.get_number_output_values()
+            num_out_values[if_name] = o_num_out
         o_shape_t = tuple(o_shape)
         if o_folded_shape[0] != batchsize and (first_node.onnx_node.op_type != "InnerShuffle_rtl"):
             o_folded_shape = (batchsize, *o_folded_shape[1:])
         o_folded_shape = tuple(o_folded_shape)
-        o_stream_w = last_node.get_outstream_width()
+        o_stream_w = last_node.get_outstream_width(o_ind)
         o_tensor_info.append((o_stream_w, o_dt, o_folded_shape, o_shape_t))
+    # a single output stream takes the plain count
     if len(num_out_values.keys()) == 1:
-        num_out_values = num_out_values[if_name]
+        return io_dict, if_dict, num_out_values[if_name], o_tensor_info, batchsize
     return io_dict, if_dict, num_out_values, o_tensor_info, batchsize
 
 

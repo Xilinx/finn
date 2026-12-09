@@ -8,6 +8,8 @@
 ############################################################################
 
 import numpy as np
+from onnx import GraphProto, NodeProto
+from typing import Any
 
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
 from finn.custom_op.fpgadataflow.hwsoftmax import HWSoftmax
@@ -15,16 +17,16 @@ from finn.util.data_packing import hls_datatype_str
 
 
 class HWSoftmax_hls(HWSoftmax, HLSBackend):
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {}
         my_attrs.update(HWSoftmax.get_nodeattr_types(self))
         my_attrs.update(HLSBackend.get_nodeattr_types(self))
         return my_attrs
 
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         # SoftMax is a 3-stage dataflow pipeline (max, exp+sum, divide) with
         # depth=N/SIMD FIFOs between stages. Each vector incurs pipeline stall
         # overhead as stages wait for max/sum values before proceeding.
@@ -37,12 +39,12 @@ class HWSoftmax_hls(HWSoftmax, HLSBackend):
         # Per-vector stalls (max/sum reads) + pipeline fill + FP operation latencies
         return n_beats + 2 * num_vectors + 2 * beats_per_vec + 30
 
-    def global_includes(self):
+    def global_includes(self) -> None:
         self.code_gen_dict["$GLOBALS$"] = [
             '#include "softmax.hpp"',
         ]
 
-    def defines(self, var):
+    def defines(self, var: str) -> None:
         simd = self.get_nodeattr("SIMD")
         idtype = self.get_input_datatype()
         w = self.get_nodeattr("ifm_dim")[-1]
@@ -55,7 +57,7 @@ class HWSoftmax_hls(HWSoftmax, HLSBackend):
            """
         ]
 
-    def docompute(self):
+    def docompute(self) -> None:
         self.code_gen_dict["$DOCOMPUTE$"] = [
             """
                 static hls::stream<tensor<TI,SIMD>>  src0;
@@ -67,7 +69,7 @@ class HWSoftmax_hls(HWSoftmax, HLSBackend):
         """
         ]
 
-    def blackboxfunction(self):
+    def blackboxfunction(self) -> None:
         self.code_gen_dict["$BLACKBOXFUNCTION$"] = [
             f"""
             void {self.onnx_node.name}(
@@ -77,7 +79,7 @@ class HWSoftmax_hls(HWSoftmax, HLSBackend):
             """
         ]
 
-    def pragmas(self):
+    def pragmas(self) -> None:
         self.code_gen_dict["$PRAGMAS$"] = [
             """
             #pragma HLS interface AXIS port=in0_V
@@ -90,9 +92,9 @@ class HWSoftmax_hls(HWSoftmax, HLSBackend):
             """
         ]
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         HLSBackend.execute_node(self, context, graph)
 
-    def timeout_value(self):
+    def timeout_value(self) -> None:
         """Set timeout value for HLS functions defined for one clock cycle"""
         self.code_gen_dict["$TIMEOUT_VALUE$"] = [str(np.prod(self.get_normal_input_shape()))]

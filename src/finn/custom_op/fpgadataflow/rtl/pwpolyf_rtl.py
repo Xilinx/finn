@@ -3,7 +3,10 @@
 
 import numpy as np
 import os
+from onnx import GraphProto, NodeProto
 from qonnx.core.datatype import DataType
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
 from finn import resources
 from finn.custom_op.fpgadataflow.pwpolyf import PWPolyF
@@ -18,7 +21,7 @@ from finn.util.basic import fifo_rtl_files, tcl_list
 from finn.util.data_packing import array2hexstring
 
 
-def _generate_coeffs_pkg_data(K, degree=2, num_samples=1000):
+def _generate_coeffs_pkg_data(K: int, degree: int = 2, num_samples: int = 1000) -> str:
     """Generate the pwpolyf_pkg.sv package content for a given K value.
 
     Produces a SystemVerilog package with a func_cfg_t struct per activation
@@ -86,21 +89,21 @@ def _generate_coeffs_pkg_data(K, degree=2, num_samples=1000):
 class PWPolyF_rtl(PWPolyF, RTLBackend):
     """RTL variant of PWPolyF, wraps the finn-rtllib pwpolyf IP."""
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {}
         my_attrs.update(PWPolyF.get_nodeattr_types(self))
         my_attrs.update(RTLBackend.get_nodeattr_types(self))
         return my_attrs
 
-    def _generate_coeffs_pkg(self, num_samples=1000):
+    def _generate_coeffs_pkg(self, num_samples: int = 1000) -> str:
         K = self.get_nodeattr("K")
         degree = self.get_nodeattr("degree")
         return _generate_coeffs_pkg_data(K, degree=degree, num_samples=num_samples)
 
-    def generate_hdl(self, model, fpgapart, clk):
+    def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
         rtllib_dir = resources.join("rtllib", "pwpolyf/hdl/")
         template_path = rtllib_dir + "pwpolyf_template_wrapper.v"
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
@@ -136,7 +139,7 @@ class PWPolyF_rtl(PWPolyF, RTLBackend):
         self.set_nodeattr("ipgen_path", code_gen_dir)
         self.set_nodeattr("ip_path", code_gen_dir)
 
-    def get_rtl_file_list(self, abspath=False):
+    def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
         if abspath:
             code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen") + "/"
             rtllib_dir = resources.join("rtllib", "pwpolyf/hdl/")
@@ -151,14 +154,14 @@ class PWPolyF_rtl(PWPolyF, RTLBackend):
         ]
         return verilog_files + fifo_rtl_files(abspath=abspath)
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         mode = self.get_nodeattr("exec_mode")
         if mode == "cppsim":
             PWPolyF.execute_node(self, context, graph)
         elif mode == "rtlsim":
             RTLBackend.execute_node(self, context, graph)
 
-    def code_generation_ipi(self):
+    def code_generation_ipi(self) -> list[str]:
         """Constructs and returns the TCL for node instantiation in Vivado IPI."""
         cmd = []
         for f in self.get_rtl_file_list(abspath=True):

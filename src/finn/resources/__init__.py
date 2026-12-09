@@ -35,7 +35,7 @@ import os
 from dataclasses import dataclass
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional, Union, cast
 
 from . import _declare, _store
 from ._declare import PREFIX, DeclarationError, Resource, ResourceError
@@ -74,7 +74,7 @@ def declarations() -> dict[str, Resource]:
     return dict(_declared)
 
 
-def _get(name):
+def _get(name: str) -> Resource:
     try:
         return declarations()[name]
     except KeyError:
@@ -83,11 +83,12 @@ def _get(name):
         ) from None
 
 
-def _package_path(resource):
+def _package_path(resource: Resource) -> str:
     """A directory inside an installed module. FINN is a namespace package, which may
     have several portions; the directory is in the first portion that holds it."""
+    # Called for package resources only (the declaration sets package)
     try:
-        spec = find_spec(resource.package)
+        spec = find_spec(cast(str, resource.package))
     except ModuleNotFoundError:
         spec = None
     if spec is None:
@@ -95,7 +96,8 @@ def _package_path(resource):
             "package-not-installed",
             f"Resource {resource.name}: {resource.package} is not installed",
         )
-    portions = spec.submodule_search_locations or [os.path.dirname(spec.origin)]
+    # A spec without search locations is a plain module, which has an origin
+    portions = spec.submodule_search_locations or [os.path.dirname(cast(str, spec.origin))]
     for portion in portions:
         location = os.path.join(portion, resource.subdir or "")
         if os.path.isdir(location):
@@ -107,7 +109,7 @@ def _package_path(resource):
     )
 
 
-def status(name) -> Status:
+def status(name: str) -> Status:
     """Where a resource is, without fetching it."""
     resource = _get(name)
     override = os.environ.get(resource.env)
@@ -161,7 +163,7 @@ def paths(kind: str) -> list[str]:
     return [path(r.name) for r in declarations().values() if kind in r.kind]
 
 
-def fetch(names, dest=None) -> list[str]:
+def fetch(names: Iterable[str], dest: Union[str, "os.PathLike[str]", None] = None) -> list[str]:
     """Fetch git resources into a cache root (default: the first writable one).
 
     Unlike path(), this ignores overrides and copies elsewhere: it fills one cache,

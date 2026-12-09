@@ -20,7 +20,7 @@ import shutil
 import sys
 import sysconfig
 from dataclasses import asdict, dataclass
-from typing import Optional
+from typing import Optional, Sequence
 
 from finn.util import launcher, releases
 from finn.util.launcher import ToolchainMismatch, ToolUnavailable
@@ -38,12 +38,12 @@ class Finding:
 
 
 class Report:
-    def __init__(self):
+    def __init__(self) -> None:
         self.findings: list[Finding] = []
         self.release: Optional[Release] = None
         self.tools: dict[str, bool] = {}
 
-    def add(self, section, label, state, detail=""):
+    def add(self, section: str, label: str, state: str, detail: str = "") -> bool:
         self.findings.append(Finding(section, label, state, detail))
         return state == OK
 
@@ -51,7 +51,7 @@ class Report:
         return any(f.state == FAIL for f in self.findings)
 
 
-def _tool(report, name) -> bool:
+def _tool(report: Report, name: str) -> bool:
     try:
         return report.add("AMD tools", name, OK, launcher.xilinx_tool(name))
     except ToolchainMismatch as error:
@@ -60,7 +60,7 @@ def _tool(report, name) -> bool:
         return report.add("AMD tools", name, WARN, error.reason)
 
 
-def _first_line(command) -> str:
+def _first_line(command: Sequence[str]) -> str:
     try:
         out = launcher.run_tool(command).stdout.decode()
     except (OSError, launcher.ToolFailed, ToolUnavailable):
@@ -68,7 +68,7 @@ def _first_line(command) -> str:
     return out.splitlines()[0] if out else ""
 
 
-def check_tools(report):
+def check_tools(report: Report) -> dict[str, bool]:
     section = "AMD tools"
     set_up = {name: launcher.amd_path(name) for name in launcher.AMD_VARIABLES}
     if not any(set_up.values()):
@@ -88,7 +88,7 @@ def check_tools(report):
     override = os.environ.get(launcher.TOOL_DIR_ENV)
     if override:
         report.add(section, launcher.TOOL_DIR_ENV, NOTE, f"tools run through {override}")
-    found = {}
+    found: dict[str, bool] = {}
     found["vivado"] = _tool(report, "vivado") if set_up["XILINX_VIVADO"] else False
     found["xelab"] = _tool(report, "xelab") if set_up["XILINX_VIVADO"] else False
     hls_tool = "vitis-run" if releases.affects("hls-via-vitis-run", report.release) else "vitis_hls"
@@ -107,9 +107,9 @@ def check_tools(report):
     return found
 
 
-def check_host(report):
+def check_host(report: Report) -> dict[str, bool]:
     section = "Host"
-    found = {}
+    found: dict[str, bool] = {}
     compiler = shutil.which("g++")
     found["g++"] = report.add(
         section,
@@ -152,12 +152,12 @@ def check_host(report):
     return found
 
 
-def _inside(path, directory) -> bool:
+def _inside(path: str, directory: str) -> bool:
     path, directory = os.path.realpath(path), os.path.realpath(directory)
     return os.path.commonpath([path, directory]) == directory
 
 
-def check_xsi(report) -> Optional[str]:
+def check_xsi(report: Report) -> Optional[str]:
     """The XSim binding's state: 'built', 'first-use', 'failed', or None without Vivado."""
     if not launcher.amd_path("XILINX_VIVADO"):
         return None
@@ -184,7 +184,7 @@ def check_xsi(report) -> Optional[str]:
     return "first-use"
 
 
-def check_resources(report):
+def check_resources(report: Report) -> None:
     from finn import resources  # noqa: PLC0415
 
     try:
@@ -204,7 +204,9 @@ def check_resources(report):
             report.add("Resources", name, OK, f"{status.state}: {status.path}")
 
 
-def check_capabilities(report, tools, host, xsi):
+def check_capabilities(
+    report: Report, tools: dict[str, bool], host: dict[str, bool], xsi: bool
+) -> None:
     section = "FINN can run"
     report.add(section, "transformations, estimates, code generation", OK)
     hls = tools.get("headers", False)
@@ -229,11 +231,11 @@ def check_capabilities(report, tools, host, xsi):
     _can(report, section, "Alveo builds", not alveo, "needs " + ", ".join(alveo))
 
 
-def _can(report, section, label, available, needs):
+def _can(report: Report, section: str, label: str, available: Optional[bool], needs: str) -> None:
     report.add(section, label, OK if available else NOTE, "" if available else needs)
 
 
-def check_finn(report):
+def check_finn(report: Report) -> None:
     try:
         version = importlib.metadata.version("finn")
     except importlib.metadata.PackageNotFoundError:
@@ -284,11 +286,11 @@ REQUIRED_TOOLS = {
 }
 
 
-def missing_tools(report) -> list[str]:
+def missing_tools(report: Report) -> list[str]:
     return [name for key, name in REQUIRED_TOOLS.items() if not report.tools.get(key)]
 
 
-def render(report) -> str:
+def render(report: Report) -> str:
     sections: dict[str, list[str]] = {}
     for f in report.findings:
         line = f"  {_MARK[f.state]}  {f.label}" + (f": {f.detail}" if f.detail else "")
@@ -296,7 +298,7 @@ def render(report) -> str:
     return "\n\n".join("\n".join([name, *lines]) for name, lines in sections.items())
 
 
-def main(argv=None) -> int:
+def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="finn doctor",
         description="Report what this environment gives FINN. Changes nothing.",

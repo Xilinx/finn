@@ -28,7 +28,10 @@
 
 import numpy as np
 import warnings
-from qonnx.core.datatype import DataType
+from onnx import GraphProto
+from qonnx.core.datatype import BaseDataType, DataType
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
@@ -46,7 +49,7 @@ class Pool(HWCustomOp):
     Channels can be folded using PE (SIMD from the input perspective).
     """
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {
             "Channels": ("i", True, 0),
             "PE": ("i", True, 1),
@@ -79,11 +82,11 @@ class Pool(HWCustomOp):
         my_attrs.update(super().get_nodeattr_types())
         return my_attrs
 
-    def get_input_datatype(self, ind=0):
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         """Returns FINN DataType of input."""
         return DataType[self.get_nodeattr("InputDataType")]
 
-    def get_output_datatype(self, ind=0):
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         """Returns FINN DataType of output."""
         fxn = self.get_nodeattr("Function")
         odt = DataType[self.get_nodeattr("OutputDataType")]
@@ -103,14 +106,14 @@ class Pool(HWCustomOp):
 
         return odt
 
-    def get_normal_input_shape(self, ind=0):
+    def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         ifm_ch = self.get_nodeattr("Channels")
         ifm_dims = self.get_nodeattr("IFMDim")
         batch_size = self.get_nodeattr("BatchSize")
         ishape = (batch_size, *ifm_dims, ifm_ch)
         return ishape
 
-    def get_folded_input_shape(self, ind=0):
+    def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         normal_ishape = list(self.get_normal_input_shape())
         ifm_ch = self.get_nodeattr("Channels")
         pe = self.get_nodeattr("PE")
@@ -119,14 +122,14 @@ class Pool(HWCustomOp):
         folded_ishape = normal_ishape[:-1] + [fold, pe]
         return tuple(folded_ishape)
 
-    def get_normal_output_shape(self, ind=0):
+    def get_normal_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         ofm_ch = self.get_nodeattr("Channels")
         odims = self.get_nodeattr("OutImgDims")
         batch_size = self.get_nodeattr("BatchSize")
         oshape = (batch_size, *odims, ofm_ch)
         return oshape
 
-    def get_folded_output_shape(self, ind=0):
+    def get_folded_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         normal_oshape = list(self.get_normal_output_shape())
         ifm_ch = self.get_nodeattr("Channels")
         pe = self.get_nodeattr("PE")
@@ -135,7 +138,7 @@ class Pool(HWCustomOp):
         folded_oshape = normal_oshape[:-1] + [fold, pe]
         return tuple(folded_oshape)
 
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         # Fused kernel: [pad] -> input_gen -> pool<F> in HLS dataflow.
         #
         # Output bound: input_gen reads elements from a circular buffer
@@ -170,7 +173,7 @@ class Pool(HWCustomOp):
         # Total output elements from input_gen
         total_out = ofm_dim_h * ofm_dim_w * k_h * k_w * cf
 
-        def slack(oh, ow, c, kh, kw):
+        def slack(oh: int, ow: int, c: int, kh: int, kw: int) -> int:
             addr = ((oh * s_h + kh) * w_padded + (ow * s_w + kw)) * cf + c
             idx = (((oh * ofm_dim_w + ow) * cf + c) * k_h + kh) * k_w + kw
             return addr - idx
@@ -195,19 +198,19 @@ class Pool(HWCustomOp):
         exp_cycles = max(out_bound, in_bound) * batch_size
         return int(exp_cycles)
 
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         dt_bits = self.get_input_datatype().bitwidth()
         pe = self.get_nodeattr("PE")
         in_width = int(dt_bits * pe)
         return in_width
 
-    def get_outstream_width(self, ind=0):
+    def get_outstream_width(self, ind: int = 0) -> int:
         dt_bits = self.get_output_datatype().bitwidth()
         pe = self.get_nodeattr("PE")
         out_width = int(dt_bits * pe)
         return out_width
 
-    def infer_node_datatype(self, model):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         node = self.onnx_node
         idt = model.get_tensor_datatype(node.input[0])
         if idt != self.get_input_datatype():
@@ -225,7 +228,9 @@ class Pool(HWCustomOp):
         odt = self.get_output_datatype()
         model.set_tensor_datatype(node.output[0], odt)
 
-    def minimize_accumulator_width(self, model, datatype_only=False):
+    def minimize_accumulator_width(
+        self, model: ModelWrapper, datatype_only: bool = False
+    ) -> BaseDataType | None:
         """Minimize accumulator width for QuantAvgPool.
 
         Parameters
@@ -235,7 +240,7 @@ class Pool(HWCustomOp):
         """
         fxn = self.get_nodeattr("Function")
         if fxn != "QuantAvgPool":
-            return  # MaxPool doesn't need accumulator
+            return None  # MaxPool doesn't need accumulator
 
         idt = self.get_input_datatype()
         k = self.get_nodeattr("KernelSize")
@@ -258,7 +263,7 @@ class Pool(HWCustomOp):
         self.set_nodeattr("AccumBits", adt.bitwidth())
         return adt
 
-    def verify_node(self):
+    def verify_node(self) -> list[str]:
         info_messages = []
         # verify that "backend" is set to "fpgadataflow"
         backend_value = self.get_nodeattr("backend")
@@ -281,7 +286,7 @@ class Pool(HWCustomOp):
             info_messages.append("Attribute Function contains an unsupported pool function")
         return info_messages
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         # simulate behavior with Python functionality
         node = self.onnx_node
         fnx = self.get_nodeattr("Function")
