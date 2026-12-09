@@ -31,7 +31,7 @@ import numpy as np
 import os
 from collections.abc import Callable
 from onnx import GraphProto, NodeProto
-from qonnx.core.datatype import BaseDataType, DataType
+from qonnx.core.datatype import BaseDataType, DataType, FixedPointType
 from qonnx.core.modelwrapper import ModelWrapper
 from typing import Any
 
@@ -97,8 +97,9 @@ class Thresholding_hls(Thresholding, HLSBackend):
             )
         if not idt.is_integer() and tdt.is_integer():
             raise ValueError("Floating-point inputs and integer thresholds are not supported.")
-        if (idt.is_fixed_point() or tdt.is_fixed_point()) and (
-            idt.is_fixed_point() != tdt.is_fixed_point() or idt.scale_factor() != tdt.scale_factor()
+        if (isinstance(idt, FixedPointType) or isinstance(tdt, FixedPointType)) and (
+            not (isinstance(idt, FixedPointType) and isinstance(tdt, FixedPointType))
+            or idt.scale_factor() != tdt.scale_factor()
         ):
             raise ValueError(
                 "Fixed-point inputs need fixed-point thresholds of the same scale "
