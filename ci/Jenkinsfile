@@ -821,7 +821,10 @@ List<String> expectedStashes() {
 }
 
 // One canonical board zip per (testType, board) across all active rows.
-// Iterates a LinkedHashSet so per-board parallel order is stable.
+// Iterates a LinkedHashSet so per-board parallel order is stable. A zip that
+// fails to publish does not hold back the others: each failure is reported,
+// and the build turns UNSTABLE once all were tried (CI #475 lost six zips to
+// one duplicate deployment). An abort still stops the loop.
 void aggregatePublishedBoardZips() {
   catchError(buildResult: null, stageResult: null,
              message: 'aggregatePublishedBoardZips failed, non-fatal') {
@@ -830,9 +833,22 @@ void aggregatePublishedBoardZips() {
       pairs << "${art.hwTestType}/${art.board}"
     }
     def pairsList = pairs as List
+    def failed = []
     for (int p = 0; p < pairsList.size(); p++) {
-      def parts = (pairsList[p] as String).split('/', 2)
-      publishBoardZip(parts[0], parts[1])
+      String pair = pairsList[p] as String
+      def parts = pair.split('/', 2)
+      try {
+        publishBoardZip(parts[0], parts[1])
+      } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException e) {
+        throw e
+      } catch (Exception e) {
+        echo "aggregatePublishedBoardZips: ${pair} not published: ${e.message}"
+        failed << pair
+      }
+    }
+    if (!failed.isEmpty()) {
+      unstable "aggregatePublishedBoardZips: ${failed.size()} board zip(s) failed to publish: " +
+               failed.join(', ')
     }
   }
 }
