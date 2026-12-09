@@ -4,9 +4,12 @@ node('finn-build || built-in') {
         /* Let's make sure we have the repository cloned to our workspace */
         checkout scm
     }
+    // The release comes from the job's environment: XILINX_VIVADO names its Vivado
+    // installation, as the release's settings64.sh sets it.
+    if (!env.XILINX_VIVADO?.trim()) {
+        error('XILINX_VIVADO is not set: set it in the job to the Vivado installation to use, as its settings64.sh does (<root>/<release>/Vivado, or <root>/Vivado/<release> before 2025.1)')
+    }
     withEnv([
-        // 2022.2's install layout: <root>/Vivado/<release>.
-        "XILINX_VIVADO=/proj/xbuilds/SWIP/2022.2_1014_8888/installs/lin64/Vivado/2022.2",
         "FINN_RUNTIMES=xrt",
         "FINN_BUILD_DIR=/scratch/users/finn_ci",
         "PLATFORM_REPO_PATHS=/opt/xilinx/platforms"

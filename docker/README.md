@@ -63,6 +63,7 @@ paths; the caller's uid; with the AMD tools, the install root of `XILINX_VIVADO`
 read-only, and AMD's own variables. `docker/run` derives its variables from the host
 and starts it with plain `docker run`, which needs no Docker Compose (Ubuntu's
 `docker.io` ships none); `--dry-run` prints the variables and the command.
+`docker/run` runs with the host's `python3`, which must be Python 3.9 or later.
 
 AMD tools follow the shell, as natively: with `XILINX_VIVADO` set (a sourced
 `settings64.sh`, a site module, a CI job), the install root is mounted and the
@@ -95,15 +96,15 @@ which any host Python reads:
 [container]
 network = host
 mounts =                     # SOURCE[:TARGET][:ro|rw], one per line
-    {site}:/opt/finn-lsf:ro  # {site}: this file's directory, symlinks resolved once
-    /proj/licences:ro
+    {site}:/opt/kit:ro       # {site}: this file's directory, symlinks resolved once
+    /opt/licenses:ro
 pass = LSF_QUEUE             # host variables passed on when set, over [env]'s
 
 [env]
-LSF_QUEUE = bigmem
+LSF_QUEUE = long
 
 [tools]                      # applies when the AMD tools come in
-dir = /opt/finn-lsf/shim     # wrappers first on PATH (FINN_TOOL_DIR_OVERRIDE)
+dir = /opt/kit/shim          # wrappers first on PATH (FINN_TOOL_DIR_OVERRIDE)
 remote = nfs nfs4            # the wrapped tools run on hosts that see only these
 ```
 

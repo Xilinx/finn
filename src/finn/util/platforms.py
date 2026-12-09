@@ -60,7 +60,7 @@ HBM_RESOURCE_REQUIREMENTS = {
 }
 
 # we assume use of VNx Alveo UDP stack
-# see: https://gitenterprise.xilinx.com/mruiznog/vitis_network_layer
+# see: https://github.com/Xilinx/xup_vitis_network_example
 ETH_RESOURCE_REQUIREMENTS = {
     "LUT": 35219,
     "FF": 86269,

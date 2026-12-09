@@ -52,7 +52,7 @@ def unavailable_reason() -> Optional[str]:
 _adapter_module: Optional[Any] = None
 _sim_engine_module: Optional[Any] = None
 _xsi_module: Optional[Any] = None
-# Why the built extension did not import, if it did not.
+# Why the built extension did not import (the exception, with its type), if it did not.
 _import_error: Optional[str] = None
 # Whether this process built the extension on first use, and whether that failed.
 _build_attempted = False
@@ -155,15 +155,17 @@ def _import_built() -> bool:
         _adapter_module = finn_xsi.adapter
         _sim_engine_module = finn_xsi.sim_engine
 
+        _import_error = None
         return True
     except ImportError as e:
         # Log the specific import error for debugging
         logging.debug(f"Failed to import finn_xsi modules: {e}")
-        _import_error = str(e)
+        _import_error = f"{type(e).__name__}: {e}"
         return False
     except Exception as e:
         # Catch any unexpected errors during module loading
         logging.warning(f"Unexpected error loading finn_xsi: {type(e).__name__}: {e}")
+        _import_error = f"{type(e).__name__}: {e}"
         return False
     finally:
         if source_added:

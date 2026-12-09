@@ -20,9 +20,10 @@ from typing import Any
 
 from finn.custom_op.fpgadataflow.dotprod import STREAMED_MEM_MODES, DotProd
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
-from finn.util.basic import get_vivado_version
+from finn.util import releases
 from finn.util.data_packing import hls_datatype_str
 from finn.util.dotp_lowering import Border, FcLowering, Nest
+from finn.util.launcher import expected_release
 from finn.util.resource_models import resolve_memory_style
 from finn.util.weight_layout import to_hex
 from finn.util.window import Window
@@ -299,15 +300,15 @@ def _split_border(b: Border) -> tuple[Border, Border]:
 
 
 # the widest ap_int of Vitis HLS (ap_int.h) from 2026.1, taken by a streamed
-# weight tile; older releases reject bitwidths above 8191
+# weight tile; older releases reject bitwidths above 8191 (releases "wide-ap-int")
 AP_INT_MAX_W_STREAMED = 32768
 
 
 def ap_int_max_w_streamed() -> int:
-    """The widest streamed weight tile the installed Vitis HLS supports:
+    """The widest streamed weight tile the Vitis HLS set up supports:
     AP_INT_MAX_W_STREAMED from 2026.1, 8191 before (and if unknown)."""
-    version = get_vivado_version()
-    return AP_INT_MAX_W_STREAMED if version is not None and version >= (2026, 1) else 8191
+    wide = releases.affects("wide-ap-int", expected_release())
+    return AP_INT_MAX_W_STREAMED if wide else 8191
 
 
 class DotProd_hls(DotProd, HLSBackend):

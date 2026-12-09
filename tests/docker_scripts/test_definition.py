@@ -27,12 +27,12 @@ DOCKER_RUN = {
     "FINN_BUILD_DIR": "/scratch/finn_build",
 }
 TOOLS = {
-    "FINN_XILINX_ROOT": "/proj/xbuilds/SWIP/2024.2_1113_1001/installs/lin64",
-    "FINN_XILINX_PATH": "/proj/xbuilds/SWIP/2024.2_1113_1001/installs/lin64",
+    "FINN_XILINX_ROOT": "/opt/builds/2024.2_0000_0000/lin64",
+    "FINN_XILINX_PATH": "/opt/builds/2024.2_0000_0000/lin64",
     "FINN_XILINX_VERSION": "2024.2",
     "XILINXD_LICENSE_FILE": SECRET,
     "LM_LICENSE_FILE": "",
-    "FINN_TOOL_DIR_OVERRIDE": "/opt/finn-lsf/shim",
+    "FINN_TOOL_DIR_OVERRIDE": "/opt/kit/shim",
 }
 
 
@@ -101,11 +101,11 @@ def test_docker_run_orders_own_definition_then_extra_then_docker_runs_arguments(
         "--env", "FINN_ROOT=/work/finn",
         "--env", "FINN_HOME=/nfs/agent7/finn_home",
         "--env", "FINN_BUILD_DIR=/scratch/finn_build",
-        "--env", "FINN_XILINX_PATH=/proj/xbuilds/SWIP/2024.2_1113_1001/installs/lin64",
+        "--env", "FINN_XILINX_PATH=/opt/builds/2024.2_0000_0000/lin64",
         "--env", "FINN_XILINX_VERSION=2024.2",
         "--env", f"XILINXD_LICENSE_FILE={SECRET}",
         "--env", "LM_LICENSE_FILE=",
-        "--env", "FINN_TOOL_DIR_OVERRIDE=/opt/finn-lsf/shim",
+        "--env", "FINN_TOOL_DIR_OVERRIDE=/opt/kit/shim",
         "--network", "bridge",
         "--platform", "linux/amd64",
         "--user", "1234:5678",
@@ -169,5 +169,5 @@ def test_the_readmes_site_file_reads(tmp_path):
     (tmp_path / "finn-site.conf").write_text(example)
     site = container.read_site(tmp_path / "finn-site.conf")
     assert site["container"]["network"] == "host"
-    assert site["container"]["mounts"].split() == ["{site}:/opt/finn-lsf:ro", "/proj/licences:ro"]
+    assert site["container"]["mounts"].split() == ["{site}:/opt/kit:ro", "/opt/licenses:ro"]
     assert site["tools"]["remote"].split() == ["nfs", "nfs4"]

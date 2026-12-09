@@ -114,7 +114,7 @@ AMD_VARIABLES = ("XILINX_VIVADO", "XILINX_HLS", "XILINX_VITIS")
 # tools which settings64.sh to source; it never uses what it finds.
 INSTALL_ROOTS = ("/tools/Xilinx", "/opt/Xilinx", "~/Xilinx")
 # A release in a path: the last one, since a site's install root may name a build of
-# it too (/proj/xbuilds/SWIP/2022.2_1014_8888/installs/lin64/Vivado/2022.2).
+# it too (/opt/builds/2022.2_0000_0000/lin64/Vivado/2022.2).
 _RELEASE = re.compile(r"(?<![\d.])(20\d\d)\.([12])(?![\d.])")
 
 

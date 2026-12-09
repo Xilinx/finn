@@ -43,7 +43,7 @@ def bare(monkeypatch, tmp_path):
     [
         ("/tools/Xilinx/2025.2/Vivado", (2025, 2)),
         ("/opt/Xilinx/Vivado/2024.2", (2024, 2)),
-        ("/proj/xbuilds/SWIP/2022.2_1014_8888/installs/lin64/Vivado/2022.2", (2022, 2)),
+        ("/opt/builds/2022.2_0000_0000/lin64/Vivado/2022.2", (2022, 2)),
         ("/opt/Xilinx/Vivado/current", None),
         ("/opt/Xilinx/2025.21/Vivado", None),
     ],

@@ -80,7 +80,7 @@ def run_vivado_tcl(tcl, prefix, files={}):
         replay=work_dir + "/check.sh",
     )
     # Read Vivado's own log rather than the transcript: a tool dispatcher may hand
-    # back the tool's standard output incompletely (finn-lsf copies the LSF job
+    # back the tool's standard output incompletely (a batch-farm wrapper copies the job
     # output before it is complete on NFS).
     with open(work_dir + "/vivado.log") as f:
         return f.read()
@@ -659,7 +659,7 @@ def test_clk2x_gen_gates_axi_lite_and_mm():
         f.write("verilog work %s\n" % glbl)
     # The transcript goes outside sim_dir: a tool dispatcher may run xelab in a
     # copy of its working directory and copy that back afterwards, which would
-    # replace the transcript written meanwhile by its stale copy (finn-lsf).
+    # replace the transcript written meanwhile by its stale copy (a batch-farm wrapper).
     log_dir = make_build_dir("clk2x_gate_tb_log_")
     run_tool(
         ["xelab", "-relax", "-prj", "tb.prj", "-L", "unisims_ver", "-L", "xpm"]
@@ -669,7 +669,7 @@ def test_clk2x_gen_gates_axi_lite_and_mm():
         transcript=log_dir + "/sim",
     )
     # Read the simulator's own log rather than the transcript: a tool dispatcher may
-    # hand back the tool's standard output incompletely (finn-lsf copies the LSF job
+    # hand back the tool's standard output incompletely (a batch-farm wrapper copies the job
     # output before it is complete on NFS), but it copies the working directory back.
     with open(sim_dir + "/xsim.log") as f:
         log = f.read()

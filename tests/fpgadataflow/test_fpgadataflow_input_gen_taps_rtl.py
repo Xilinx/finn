@@ -16,6 +16,7 @@ from finn import resources
 from finn.util import taps
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
+from finn_test_helpers import prj_word
 
 RTLLIB = resources.path("rtllib")
 SOURCES = ["input_gen/hdl/input_gen.sv", "input_gen/tb/input_gen_taps_tb.sv"]
@@ -92,7 +93,7 @@ def test_fpgadataflow_input_gen_taps_rtl(case, full_rate, finn_test_seed):
     sim_dir = make_build_dir("input_gen_taps_tb_")
     with open(os.path.join(sim_dir, "tb.prj"), "w") as f:
         for src in SOURCES:
-            f.write("sv work %s/%s\n" % (RTLLIB, src))
+            f.write("sv work %s\n" % prj_word(os.path.join(RTLLIB, src)))
     cmd = ["xelab", "-relax", "-prj", "tb.prj", "work.input_gen_taps_tb", "-s", "tb", "-R"]
     for name, value in generics.items():
         cmd += ["-generic_top", f"{name}={value}"]
