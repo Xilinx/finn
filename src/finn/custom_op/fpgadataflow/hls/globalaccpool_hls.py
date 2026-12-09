@@ -67,10 +67,9 @@ class GlobalAccPool_hls(GlobalAccPool, HLSBackend):
         except Exception:
             info_messages.append("""The required GlobalAccPool attributes do not exist.""")
 
-        # verify that input data is 2D
-        if len(self.get_nodeattr("numInputVectors")) != 3:
-            info_messages.append("""GlobalAccPool requires 2D data input.""")
-            raise Exception
+        # the batch and at least one spatial dimension
+        if len(self.get_nodeattr("numInputVectors")) < 2:
+            info_messages.append("GlobalAccPool needs at least one spatial dimension.")
 
         return info_messages
 
@@ -84,8 +83,7 @@ class GlobalAccPool_hls(GlobalAccPool, HLSBackend):
         pe = self.get_nodeattr("PE")
         ch = self.get_nodeattr("NumChannels")
         cf = ch // pe
-        ishape = self.get_normal_input_shape()
-        pixels = ishape[1] * ishape[2]
+        pixels = self.get_num_pixels()
         self.code_gen_dict["$DEFINES$"] = [
             "static constexpr unsigned PE = {};".format(pe),
             "static constexpr unsigned CF = {};".format(cf),
@@ -104,8 +102,7 @@ class GlobalAccPool_hls(GlobalAccPool, HLSBackend):
         """pool_global is function-pipelined and processes one input per call.
         It needs CF * PIXELS calls before the first output, so the
         default timeout of 1000 is insufficient for large configurations."""
-        ishape = self.get_normal_input_shape()
-        pixels = ishape[1] * ishape[2]
+        pixels = self.get_num_pixels()
         num_ch = self.get_nodeattr("NumChannels")
         pe = self.get_nodeattr("PE")
         total_inputs = (num_ch // pe) * pixels

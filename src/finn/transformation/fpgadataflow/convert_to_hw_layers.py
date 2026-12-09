@@ -1132,6 +1132,23 @@ class InferTopKLayer(Transformation):
         return (model, graph_modified)
 
 
+def _to_channels_last(t: str, model: ModelWrapper, idx: int, reverse: bool = False) -> str:
+    """nchw_to_nhwc for 4D tensors, its NCW <-> NWC counterpart for 3D ones:
+    inserts the Transpose at idx and returns the new tensor."""
+    if len(model.get_tensor_shape(t)) == 4:
+        return nchw_to_nhwc(t, model, idx, reverse)
+    bs, ch, width = model.get_tensor_shape(t)
+    t_trans = helper.make_tensor_value_info(
+        model.make_new_valueinfo_name(), TensorProto.FLOAT, (bs, width, ch)
+    )
+    model.graph.value_info.append(t_trans)
+    model.set_tensor_datatype(t_trans.name, model.get_tensor_datatype(t))
+    model.set_tensor_layout(t_trans.name, DataLayout.NWC)
+    src, dst = (t_trans.name, t) if reverse else (t, t_trans.name)
+    model.graph.node.insert(idx, helper.make_node("Transpose", [src], [dst], perm=[0, 2, 1]))
+    return t_trans.name
+
+
 class InferGlobalAccPoolLayer(Transformation):
     """Convert any GlobalAveragePool into a GlobalAccPool HW layer and a scalar Mul."""
 
@@ -1152,12 +1169,25 @@ class InferGlobalAccPoolLayer(Transformation):
                 if not idt.is_integer():
                     continue
 
-                # check layout and convert if necessary
+                # check layout and convert if necessary: GlobalAccPool is
+                # channels-last over one or two spatial dimensions
                 in0_layout = model.get_tensor_layout(in0)
                 result_layout = model.get_tensor_layout(result)
+                channels_first = {4: DataLayout.NCHW, 3: DataLayout.NCW}
+                channels_last = {4: DataLayout.NHWC, 3: DataLayout.NWC}
+                rank = len(in0_shape)
+                if rank not in channels_first or in0_layout not in (
+                    channels_first[rank],
+                    channels_last[rank],
+                ):
+                    warnings.warn(
+                        "%s: GlobalAveragePool over %s with layout %s is not converted"
+                        % (node.name, str(in0_shape), str(in0_layout))
+                    )
+                    continue
 
-                if in0_layout == DataLayout.NCHW:
-                    in0 = nchw_to_nhwc(in0, model, node_ind)
+                if in0_layout == channels_first[rank]:
+                    in0 = _to_channels_last(in0, model, node_ind)
                     node_ind += 1
                     in0_shape = model.get_tensor_shape(in0)
 
@@ -1165,8 +1195,8 @@ class InferGlobalAccPoolLayer(Transformation):
                 # it has to be ahead of the output transform
                 insert_point = node_ind
 
-                if result_layout == DataLayout.NCHW:
-                    result = nchw_to_nhwc(result, model, node_ind, reverse=True)
+                if result_layout == channels_first[rank]:
+                    result = _to_channels_last(result, model, node_ind, reverse=True)
                     node_ind += 1
 
                 num_ch = int(in0_shape[-1])
@@ -1203,7 +1233,7 @@ class InferGlobalAccPoolLayer(Transformation):
                 )
                 model.graph.value_info.append(mul_value)
                 model.set_initializer(
-                    mul_value.name, np.array(1 / (vecs[1] * vecs[2]), dtype=np.float32)
+                    mul_value.name, np.array(1 / np.prod(vecs[1:]), dtype=np.float32)
                 )
                 new_mul = helper.make_node(
                     "Mul",
