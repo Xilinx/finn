@@ -4,6 +4,7 @@
 import numpy as np
 import os
 
+from finn import resources
 from finn.custom_op.fpgadataflow.requant import Requant, float32_literal
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
 from finn.util.basic import (
@@ -12,6 +13,7 @@ from finn.util.basic import (
     make_build_dir,
     resolve_dsp_block,
     roundup_to_integer_multiple,
+    tcl_list,
 )
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 from finn.util.mlo import mlo_set_select_bits
@@ -379,7 +381,7 @@ class Requant_rtl(Requant, RTLBackend):
         out_stream_width = ((pe * n + 7) // 8) * 8
 
         top_module_name = self.get_verilog_top_module_name()
-        rtllib_dir = os.environ["FINN_ROOT"] + "/finn-rtllib/requant/hdl/"
+        rtllib_dir = resources.join("rtllib", "requant/hdl/")
 
         # Generate SystemVerilog implementation module (with _impl suffix)
         sv_template_path = rtllib_dir + "requant_wrapper_template.sv"
@@ -457,7 +459,7 @@ class Requant_rtl(Requant, RTLBackend):
         out_stream_width = ((pe * n + 7) // 8) * 8
 
         top_module_name = self.get_verilog_top_module_name()
-        rtllib_dir = os.environ["FINN_ROOT"] + "/finn-rtllib/requantf/hdl/nonlin/"
+        rtllib_dir = resources.join("rtllib", "requantf/hdl/nonlin/")
 
         # Generate SystemVerilog implementation module (with _impl suffix)
         sv_template_path = rtllib_dir + "requantf_wrapper_template.sv"
@@ -519,7 +521,7 @@ class Requant_rtl(Requant, RTLBackend):
         odt = self.get_output_datatype()
 
         if self.get_input_datatype(0) == "FLOAT32":
-            rtllib_dir = os.environ["FINN_ROOT"] + "/finn-rtllib/requantf/hdl/nonlin/"
+            rtllib_dir = resources.join("rtllib", "requantf/hdl/nonlin/")
             template_name = "requantf_wrapper_decoupled_template.v"
             subst = {
                 "$TOP_MODULE_NAME$": top_module_name,
@@ -530,7 +532,7 @@ class Requant_rtl(Requant, RTLBackend):
             }
         else:
             idt = self.get_input_datatype(0)
-            rtllib_dir = os.environ["FINN_ROOT"] + "/finn-rtllib/requant/hdl/"
+            rtllib_dir = resources.join("rtllib", "requant/hdl/")
             template_name = "requant_wrapper_decoupled_template.v"
             subst = {
                 "$TOP_MODULE_NAME$": top_module_name,
@@ -587,7 +589,7 @@ class Requant_rtl(Requant, RTLBackend):
 
         if self.get_input_datatype(0) == "FLOAT32":
             # requantf core (DSPFP32 via fmaf); Versal only.
-            rtllib_dir = os.environ["FINN_ROOT"] + "/finn-rtllib/requantf/hdl/"
+            rtllib_dir = resources.join("rtllib", "requantf/hdl/")
             if decoupled:
                 rtl_files = [
                     rtllib_dir + "nonlin/requantf_decoupled.sv",
@@ -606,7 +608,7 @@ class Requant_rtl(Requant, RTLBackend):
                     os.path.join(code_gen_dir, top_module + ".v"),
                 ] + fifo_rtl_files()
         else:
-            rtllib_dir = os.environ["FINN_ROOT"] + "/finn-rtllib/requant/hdl/"
+            rtllib_dir = resources.join("rtllib", "requant/hdl/")
             if decoupled:
                 rtl_files = [
                     rtllib_dir + "requant_decoupled.sv",
@@ -637,7 +639,7 @@ class Requant_rtl(Requant, RTLBackend):
 
         cmd = []
         for f in sourcefiles:
-            cmd += ["add_files -norecurse %s" % (f)]
+            cmd += ["add_files -norecurse %s" % tcl_list(f)]
         cmd += [
             "create_bd_cell -type module -reference %s %s"
             % (self.get_nodeattr("gen_top_module"), self.onnx_node.name)
@@ -677,7 +679,7 @@ class Requant_rtl(Requant, RTLBackend):
 
         # Compute core
         for f in self.get_rtl_file_list(abspath=True):
-            cmd.append("add_files -norecurse %s" % f)
+            cmd.append("add_files -norecurse %s" % tcl_list(f))
         cmd.append(
             "create_bd_cell -type module -reference %s /%s/%s" % (top_module, node_name, node_name)
         )
@@ -699,10 +701,10 @@ class Requant_rtl(Requant, RTLBackend):
         )
 
         # Shared memstream sources
-        axi_dir = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/axi/hdl/")
-        ms_dir = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/memstream/hdl/")
+        axi_dir = resources.join("rtllib", "axi/hdl/")
+        ms_dir = resources.join("rtllib", "memstream/hdl/")
         for f in [axi_dir + "axilite.sv", ms_dir + "memstream_axi.sv", ms_dir + "memstream.sv"]:
-            cmd.append("add_files -norecurse %s" % f)
+            cmd.append("add_files -norecurse %s" % tcl_list(f))
 
         # Unified param memstreamer feeding the core's s_params_V port.
         # In MLO mode the external set-select pin (in1_V) drives the

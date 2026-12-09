@@ -13,12 +13,13 @@ import os
 import os.path
 import shutil
 import xsi
+from finn_xsi.kernel_loader import load_kernel, load_needed
 from finn_xsi.sim_engine import SimEngine
-from finn_xsi.srcutil import order_pkg_first
+from finn_xsi.srcutil import DATA_SUFFIXES, prj_text
 from typing import Optional
 
 from finn.util.basic import get_rtlsim_timeout_error_message
-from finn.util.launcher import ToolUnavailable, run_tool
+from finn.util.launcher import ToolUnavailable, amd_path, not_set_up, run_tool
 
 
 def locate_glbl() -> Optional[str]:
@@ -35,48 +36,13 @@ def locate_glbl() -> Optional[str]:
     return None
 
 
-#: Files that HDL elaboration reads (e.g. the compressor schedule cache read
-#: by VHDL textio): copied into the simulation directory, xelab's working
-#: directory, so that the HDL finds them by plain name.
-DATA_SUFFIXES = (".idx", ".hex")
-
-
 def compile_sim_obj(top_module_name, source_list, sim_out_dir, debug=False, behav=False):
     for src in source_list:
         if src.endswith(DATA_SUFFIXES):
             shutil.copy(src, sim_out_dir)
     # create a .prj file with the source files
     with open(sim_out_dir + "/rtlsim.prj", "w") as f:
-        glbl = locate_glbl()
-        if glbl is not None:
-            f.write(f"verilog work {glbl}\n")
-
-        # extract (unique, by using a set) verilog headers for inclusion
-        verilog_headers = {
-            os.path.dirname(x) for x in source_list if x.endswith(".vh") or x.endswith(".svh")
-        }
-        verilog_header_incl_str = " ".join(["--include " + x for x in verilog_headers])
-
-        # packages must come before the modules that import them
-        srcs_list = order_pkg_first(source_list)
-        for src_line in srcs_list:
-            if src_line.endswith(".v"):
-                f.write(f"verilog work {verilog_header_incl_str} {src_line}\n")
-            elif src_line.endswith(".vhd"):
-                # note that Verilog header incls are not added for VHDL
-                f.write(f"vhdl2008 work {src_line}\n")
-            elif src_line.endswith(".vhdl"):
-                # finn-rtllib's VHDL sources are VHDL-2019
-                f.write(f"vhdl2019 work {src_line}\n")
-            elif src_line.endswith(".sv"):
-                f.write(f"sv work {verilog_header_incl_str} {src_line}\n")
-            elif src_line.endswith(DATA_SUFFIXES):
-                continue
-            elif src_line.endswith(".vh") or src_line.endswith(".svh"):
-                # skip adding Verilog headers directly (see verilog_header_incl_str)
-                continue
-            else:
-                raise Exception(f"Unknown extension for .prj file sources: {src_line}")
+        f.write(prj_text(source_list, locate_glbl()))
 
     # now call xelab to generate the .so for the design to be simulated
     # list of libs for xelab retrieved from Vitis HLS cosim cmdline
@@ -153,9 +119,9 @@ def get_simkernel_so():
     """Return the file name of the XSI simulation kernel library of the Vivado
     installation in XILINX_VIVADO. Vivado 2024.2 renamed it from
     librdi_simulator_kernel.so to libxv_simulator_kernel.so."""
-    vivado_path = os.environ.get("XILINX_VIVADO")
+    vivado_path = amd_path("XILINX_VIVADO")
     if not vivado_path:
-        raise ToolUnavailable("vivado", "XILINX_VIVADO is not set")
+        raise not_set_up("vivado", "XILINX_VIVADO is not set")
     lib_dir = os.path.join(vivado_path, "lib", "lnx64.o")
     for simkernel_so in ("libxv_simulator_kernel.so", "librdi_simulator_kernel.so"):
         if os.path.isfile(os.path.join(lib_dir, simkernel_so)):
@@ -166,6 +132,7 @@ def get_simkernel_so():
 def load_sim_obj(sim_out_dir, out_so_relative_path, tracefile=None, simkernel_so=None):
     if simkernel_so is None:
         simkernel_so = get_simkernel_so()
+    load_kernel(amd_path("XILINX_VIVADO"), simkernel_so)
     # The xsim kernel opens some snapshot files lazily during simulation, e.g.
     # xsim.dir/<top>/xsim.svtype on the first executed $readmemh (XPM memories with
     # a MEMORY_INIT_FILE do so at #10). With a relative design path, these lookups
@@ -173,6 +140,7 @@ def load_sim_obj(sim_out_dir, out_so_relative_path, tracefile=None, simkernel_so
     # is no longer sim_out_dir. Hence, load by absolute paths and pass the snapshot
     # directory as xsimDir, which does not change the CWD at all.
     sim_out_dir = os.path.abspath(sim_out_dir)
+    load_needed(amd_path("XILINX_VIVADO"), os.path.join(sim_out_dir, out_so_relative_path))
     transcript = os.path.join(sim_out_dir, "rtlsim.log")
     if tracefile:
         # relative trace files land in sim_out_dir

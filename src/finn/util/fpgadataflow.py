@@ -34,6 +34,18 @@ from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp, is_custom_op
 from qonnx.util.basic import get_by_name
+from typing import TYPE_CHECKING, Sequence, cast
+
+if TYPE_CHECKING:
+    from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
+
+
+def get_hw_custom_op(node: NodeProto) -> "HWCustomOp":
+    """getCustomOp for a node known to be a hardware layer, typed as HWCustomOp.
+
+    Like getCustomOp it does not check the node's type: the cast only informs mypy
+    (qonnx types getCustomOp as returning CustomOp)."""
+    return cast("HWCustomOp", getCustomOp(node))
 
 
 def is_mlo(model: ModelWrapper) -> bool:
@@ -106,12 +118,14 @@ def find_clk2x_nodes(model: ModelWrapper) -> list[str]:
             sub = ModelWrapper(getCustomOp(node).get_nodeattr("model"))
             names += [f"{node.name}/{n}" for n in find_clk2x_nodes(sub)]
         elif is_fpgadataflow_node(node):
-            if getCustomOp(node).get_verilog_top_module_intf_names().get("clk2x"):
+            if get_hw_custom_op(node).get_verilog_top_module_intf_names().get("clk2x"):
                 names.append(node.name)
     return names
 
 
-def detect_hls_rtl_dsp_conflict(model, check_subgraphs=True):
+def detect_hls_rtl_dsp_conflict(
+    model: ModelWrapper, check_subgraphs: bool = True
+) -> tuple[bool, list[str], list[str]]:
     """
     Detect if model contains both floating-point HLS ops and RTL LayerNorm.
 
@@ -152,7 +166,7 @@ def detect_hls_rtl_dsp_conflict(model, check_subgraphs=True):
     hls_fp_ops = []
     rtl_dsp_ops = []
 
-    def check_nodes(nodes, prefix=""):
+    def check_nodes(nodes: Sequence[NodeProto], prefix: str = "") -> None:
         for node in nodes:
             full_name = f"{prefix}{node.name}" if prefix else node.name
 
@@ -198,7 +212,9 @@ def detect_hls_rtl_dsp_conflict(model, check_subgraphs=True):
     return has_conflict, hls_fp_ops, rtl_dsp_ops
 
 
-def warn_hls_rtl_dsp_conflict(model, verification_type, output_dir=None):
+def warn_hls_rtl_dsp_conflict(
+    model: ModelWrapper, verification_type: str, output_dir: str | None = None
+) -> bool:
     """
     Check for HLS+RTL DSP conflict and issue warning if detected.
 
@@ -215,6 +231,7 @@ def warn_hls_rtl_dsp_conflict(model, verification_type, output_dir=None):
     Returns:
         bool: True if conflict was detected (and verification should be skipped)
     """
+    # Release note xsim-dsp-conflict.
     has_conflict, hls_ops, rtl_ops = detect_hls_rtl_dsp_conflict(model)
 
     if has_conflict:

@@ -26,11 +26,15 @@
 # CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+from __future__ import annotations
+
 import qonnx.custom_op.registry as registry
+from collections.abc import Callable
 from functools import partial
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
+from typing import Any
 
 from finn.analysis.fpgadataflow.hls_synth_res_estimation import hls_synth_res_estimation
 from finn.analysis.fpgadataflow.post_synth_res import post_synth_res
@@ -49,16 +53,18 @@ class AnnotateResources(Transformation):
     chosen mode (e.g. HLSSynthIP for hls) was previously run.
     """
 
-    def __init__(self, mode, fpgapart, override_res_dict=None):
+    def __init__(
+        self, mode: str, fpgapart: str, override_res_dict: dict[str, Any] | None = None
+    ) -> None:
         super().__init__()
         self.mode = mode
         self.fpgapart = fpgapart
         self.res_dict = override_res_dict
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         if self.mode == "estimate":
-            res_fxn = partial(res_estimation, fpgapart=self.fpgapart)
+            res_fxn: Callable[..., dict[str, Any]] = partial(res_estimation, fpgapart=self.fpgapart)
         elif self.mode == "hls":
             res_fxn = hls_synth_res_estimation
         elif self.mode == "synth":
@@ -89,7 +95,7 @@ class AnnotateResources(Transformation):
                 getCustomOp(node).set_nodeattr("res_" + self.mode, str(sdp_dict))
                 children_dict[node.name] = sdp_dict
         self.res_dict.update(children_dict)
-        total_dict = {}
+        total_dict: dict[str, Any] = {}
         for lname in children_dict.keys():
             layer_res_dict = self.res_dict[lname]
             for r_type in layer_res_dict.keys():

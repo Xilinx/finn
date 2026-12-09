@@ -32,7 +32,7 @@ from abc import abstractmethod
 from qonnx.custom_op.base import CustomOp
 from qonnx.util.basic import roundup_to_integer_multiple
 
-from finn import xsi
+from finn import resources, xsi
 from finn.transformation.fpgadataflow.fifo_sizing.tav import save_tav_npy
 from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import get_tree_model
 from finn.util.basic import get_watchdog_timeout_cycles, is_versal
@@ -447,9 +447,7 @@ class HWCustomOp(CustomOp):
         ``init_file`` and ``ram_style`` to emit a named streamer without relying
         on the op-specific defaults."""
         if self.supports_memstream():
-            template_path = (
-                os.environ["FINN_ROOT"] + "/finn-rtllib/memstream/hdl/memstream_wrapper_template.v"
-            )
+            template_path = resources.join("rtllib", "memstream/hdl/memstream_wrapper_template.v")
             mname = name if name is not None else self.onnx_node.name
             sets = 1
             mlo_max_iter = self.get_nodeattr("mlo_max_iter")

@@ -27,6 +27,7 @@ from finn.transformation.fpgadataflow.fifo_sizing.derive_fifo_sizes import (
 )
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.fpgadataflow import is_hls_node, is_rtl_node
+from finn.util.paths import scratch
 
 FPGA_PART = "xczu3eg-sbva484-1-e"
 CLK_NS = 5.0
@@ -223,7 +224,7 @@ def test_fifosizing_elementwise_join(op_type):
         fps, depths = build_and_measure(model_file, build_dir, strategy)
         results[strategy] = {"fps": fps, "depths": depths}
 
-    summary_dir = os.path.join(os.environ["FINN_BUILD_DIR"], "fifosizing_elementwise_join")
+    summary_dir = os.path.join(str(scratch()), "fifosizing_elementwise_join")
     os.makedirs(summary_dir, exist_ok=True)
     with open(os.path.join(summary_dir, op_type + ".json"), "w") as f:
         json.dump(dict(results, build_dir=build_dir), f, indent=2)

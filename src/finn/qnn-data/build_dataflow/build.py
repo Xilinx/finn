@@ -28,8 +28,10 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 # This file is intended to serve as an example showing how to set up custom builds
-# using FINN. The custom build can be launched like this:
-# ./run-docker.sh build_custom /path/to/folder
+# using FINN. The custom build can be launched from its folder like this:
+# cd /path/to/folder && python build.py
+# or, in FINN's container:
+# cd /path/to/folder && /path/to/finn/docker/run -- python build.py
 
 
 import finn.builder.build_dataflow as build

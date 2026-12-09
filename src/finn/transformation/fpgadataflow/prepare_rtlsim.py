@@ -27,13 +27,21 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-import qonnx.custom_op.registry as registry
+from __future__ import annotations
+
+from onnx import NodeProto
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.base import NodeLocalTransformation
+from typing import TYPE_CHECKING, cast
 
 from finn.transformation.fpgadataflow.replace_verilog_relpaths import (
     ReplaceVerilogRelPaths,
 )
-from finn.util.fpgadataflow import is_hls_node, is_rtl_node
+from finn.util.fpgadataflow import get_hw_custom_op, is_hls_node, is_rtl_node
+
+if TYPE_CHECKING:
+    from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
+    from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
 
 
 class PrepareRTLSim(NodeLocalTransformation):
@@ -50,21 +58,21 @@ class PrepareRTLSim(NodeLocalTransformation):
       NodeLocalTransformation for more details.
     """
 
-    def __init__(self, behav=False, num_workers=None):
+    def __init__(self, behav: bool | None = False, num_workers: int | None = None) -> None:
         super().__init__(num_workers=num_workers)
         self.behav = behav
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         model = model.transform(ReplaceVerilogRelPaths())
         return super().apply(model)
 
-    def applyNodeLocal(self, node):
+    def applyNodeLocal(self, node: NodeProto) -> tuple[NodeProto, bool]:
         op_type = node.op_type
         if is_hls_node(node) or is_rtl_node(node):
             try:
                 # lookup op_type in registry of CustomOps
-                inst = registry.getCustomOp(node)
-                inst.prepare_rtlsim(self.behav)
+                inst = get_hw_custom_op(node)
+                cast("HLSBackend | RTLBackend", inst).prepare_rtlsim(self.behav)
                 # ensure that executable path is now set
                 assert (
                     inst.get_nodeattr("rtlsim_so") != ""

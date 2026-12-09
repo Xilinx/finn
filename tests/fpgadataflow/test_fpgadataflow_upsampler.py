@@ -61,7 +61,7 @@ from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.transformation.qonnx.convert_qonnx_to_finn import ConvertQONNXtoFINN
 from finn.transformation.streamline.reorder import MakeScaleResizeNHWC
 from finn.util.basic import make_build_dir, robust_rmtree
-from finn.util.test import tree_model_test_up_to_rotation
+from finn_test_helpers import tree_model_test_up_to_rotation
 
 
 class ForceDataTypeForTensors(Transformation):
@@ -196,7 +196,13 @@ def test_fpgadataflow_upsampler(dt, IFMDim, scale, NumChannels, exec_mode, SIMD,
     # Get golden PyTorch and ONNX inputs
     golden_torch_float = torch_model(test_in)
     export_path = f"{tmpdir}/Upsample_exported.onnx"
-    export_qonnx(torch_model, torch.randn(input_shape), export_path, opset_version=opset_version)
+    export_qonnx(
+        torch_model,
+        torch.randn(input_shape),
+        export_path,
+        opset_version=opset_version,
+        dynamo=False,
+    )
     qonnx_cleanup(export_path, out_file=export_path)
     model = ModelWrapper(export_path)
     model = model.transform(ConvertQONNXtoFINN())

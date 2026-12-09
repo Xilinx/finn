@@ -58,7 +58,11 @@ from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.transformation.general import ApplyConfig
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.fpgadataflow import find_clk2x_nodes
-from finn.util.test import cppsim_reference, make_dotprod_node, make_pumped_chain_model
+from finn_test_helpers import (
+    cppsim_reference,
+    make_dotprod_node,
+    make_pumped_chain_model,
+)
 
 # DSP58 compute pumping needs a Versal part
 versal_part = "xcvc1902-vsva2197-2MP-e-S"
@@ -210,7 +214,7 @@ def test_stitcher_detects_clk2x_by_interface():
 
     stitcher = CreateStitchedIP(versal_part, clk_ns)
     with patch(
-        "finn.transformation.fpgadataflow.create_stitched_ip.getCustomOp",
+        "finn.transformation.fpgadataflow.create_stitched_ip.get_hw_custom_op",
         side_effect=get_custom_op,
     ):
         for node in nodes:
@@ -226,7 +230,7 @@ def test_stitcher_detects_clk2x_by_interface():
     stitcher = CreateStitchedIP(versal_part, clk_ns, clk2x_gen=True)
     stitcher.clk2x_gen_active = True
     with patch(
-        "finn.transformation.fpgadataflow.create_stitched_ip.getCustomOp",
+        "finn.transformation.fpgadataflow.create_stitched_ip.get_hw_custom_op",
         side_effect=get_custom_op,
     ):
         for node in nodes:

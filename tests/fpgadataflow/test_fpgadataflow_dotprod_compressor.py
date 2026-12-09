@@ -25,6 +25,7 @@ from test_fpgadataflow_dotprod import CLK_NS, LAYERS, PART, PART_DSP58, _prepare
 from test_fpgadataflow_dotprod_stitched import fold, prepare, random_input, run, stitch
 
 import finn.core.onnx_exec as oxe
+from finn import resources
 from finn.custom_op.fpgadataflow.rtl.dotprod_rtl import COMPRESSOR_FILES
 from finn.transformation.fpgadataflow.create_stitched_ip import CreateStitchedIP
 from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
@@ -169,6 +170,10 @@ def _ooc_luts(name: str, part: str, compressor: bool) -> tuple[dict, str]:
     return parse_ooc_synth_results(proj), proj
 
 
+# Shape Builder messages of relative placement sets that collide or do not fit
+SHAPE_WARNINGS = ("[Shape Builder 18-137]", "[Shape Builder 18-146]")
+
+
 @pytest.mark.fpgadataflow
 @pytest.mark.vivado
 @pytest.mark.slow
@@ -177,7 +182,8 @@ def test_fpgadataflow_dotprod_compressor_luts() -> None:
     on Versal: the compressor trees read their schedules from the cache in
     the Vivado runs too, and the LUTs of the layer with compressor trees
     against those with binary adder trees (recorded in
-    dotprod_compressor_luts.jsonl in the build directory)."""
+    dotprod_compressor_luts.jsonl in the build directory), and the relative
+    placement of the compressors honoured in the stitched design."""
     name, part = "conv64_s144", PART_DSP58
     tree, _ = _ooc_luts(name, part, False)
     comp, proj = _ooc_luts(name, part, True)
@@ -193,6 +199,17 @@ def test_fpgadataflow_dotprod_compressor_luts() -> None:
         os.path.join(os.environ["FINN_BUILD_DIR"], "dotprod_compressor_luts.jsonl"), "a"
     ) as f:
         f.write(json.dumps(result) + "\n")
+    # the relative placement shapes of the compressors (HU_SET per compressor
+    # instance) build in placement: no shapes over a slice's capacity and no
+    # overlapping instances of different compressors in one shape
+    # the stitched project's own log carries the placement of run_pnr
+    impl_log = os.path.join(proj, "vivado.log")
+    assert os.path.isfile(impl_log), f"no implementation log in {proj}"
+    for log in logs + [impl_log]:
+        with open(log, errors="replace") as f:
+            text = f.read()
+        for msg in SHAPE_WARNINGS:
+            assert msg not in text, f"{msg} in {log}"
     assert comp["DSP"] == tree["DSP"], (tree, comp)
 
 
@@ -224,7 +241,7 @@ def test_dotp_add_multi_compressor_luts(case: tuple[str, str, int, int, bool]) -
     the binary adder tree (recorded in dotp_add_multi_luts.jsonl in the build
     directory)."""
     family, part, n, w, signed = case
-    rtllib = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib")
+    rtllib = resources.path("rtllib")
     build_dir = make_build_dir("test_dotp_add_multi_luts_")
     try:
         index = os.path.join(build_dir, "cache", "add_multi.idx")
@@ -304,7 +321,7 @@ def test_fpgadataflow_dotprod_compressor_behavioral() -> None:
 def test_dotp_add_multi_tb_compressor(family: str, behavioral: int) -> None:
     """dotp_add_multi_tb with the compressor trees as synthesized (schedules
     computed at elaboration) and with their behavioral sum."""
-    rtllib = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib")
+    rtllib = resources.path("rtllib")
     sources = [os.path.join(rtllib, "dotp/hdl", f) for f in ("dotp_pkg.sv", "dotp_add_multi.sv")]
     sources += [os.path.join(rtllib, f) for f in COMPRESSOR_FILES]
     sources += [os.path.join(rtllib, "dotp/tb/dotp_add_multi_tb.sv")]

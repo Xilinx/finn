@@ -30,7 +30,10 @@
 [run]
 branch = True
 source = finn
-# omit = bad_file.py
+# modules generated into pytest's tmp_path (the driver tests import a trimmed
+# finn tree from there) are gone when the reports are combined
+omit =
+    */pytest-of-*/*
 
 [paths]
 source =

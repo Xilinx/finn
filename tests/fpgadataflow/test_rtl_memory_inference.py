@@ -12,15 +12,16 @@ import pytest
 
 import os
 
+from finn import resources
 from finn.util.basic import make_build_dir
-from finn.util.test import assert_memory_inferred
 from finn.util.vivado import synth_ooc_utilization
+from finn_test_helpers import assert_memory_inferred
 
 PART = "xczu7ev-ffvc1156-2-e"  # UltraScale+ with URAM
 
 
 def rtllib(*path):
-    return os.path.join(os.environ["FINN_ROOT"], "finn-rtllib", *path)
+    return resources.join("rtllib", *path)
 
 
 # input_gen takes array parameters, which synth_design cannot override: a

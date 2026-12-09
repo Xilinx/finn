@@ -61,7 +61,7 @@ from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.transformation.streamline.round_thresholds import RoundAndClipThresholds
 from finn.util.basic import make_build_dir
 from finn.util.create import hw_mlp_maker
-from finn.util.test import make_runtime_weight_stream, tree_model_test
+from finn_test_helpers import make_runtime_weight_stream, tree_model_test
 
 test_fpga_part = "xczu3eg-sbva484-1-e"
 target_clk_ns = 5

@@ -50,8 +50,16 @@ from finn_ci.rng_seed import (  # noqa: E402  # (needs to come after ci/ on sys.
 )
 
 from finn.util.launcher import xilinx_tool  # noqa: E402
+from finn.util.paths import scratch  # noqa: E402
 
 pytest_plugins = ["finn_ci.plugin"]
+
+
+def pytest_configure(config):
+    """FINN's build directory exists before any test runs: several test modules
+    write their checkpoints straight into ``scratch()``, which finn.util.paths
+    leaves to be created by its users (on a fresh runner it does not exist yet)."""
+    scratch().mkdir(parents=True, exist_ok=True)
 
 
 @pytest.fixture

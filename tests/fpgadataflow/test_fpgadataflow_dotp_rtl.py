@@ -12,7 +12,10 @@ The regression net of the dot-product library underneath the DotProd layer:
 - ``colbuf_window_tb`` (finn-rtllib/window): the column buffers serving the
   dense windows of DotProd, against im2col under random gaps and
   backpressure, and their cycles at full rate against
-  ``finn.util.window.Window.colbuf_run``.
+  ``finn.util.window.Window.colbuf_run``,
+- ``pad_tb`` (finn-rtllib/pad): the padding stage in front of DotProd, 2D and
+  1D, eager and lazy, pads beyond the image, under random gaps and
+  backpressure.
 """
 
 import pytest
@@ -20,11 +23,12 @@ import pytest
 import os
 import re
 
+from finn import resources
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
 from finn.util.window import Window
 
-RTLLIB = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib")
+RTLLIB = resources.path("rtllib")
 
 
 def _hdl(lib: str, *names: str) -> list:
@@ -45,9 +49,10 @@ TESTBENCHES = {
     "dotp_8sx9_dsp58_tb": _hdl("dotp", "dotp_8sx9_dsp58.sv"),
     "dotp_axi_tb": DOTP_AXI,
     "colbuf_window_tb": _hdl("delay", "delay_line.sv") + _hdl("window", "colbuf_window.sv"),
+    "pad_tb": _hdl("pad", "pad.sv"),
 }
 # library of a testbench outside dotp
-TB_LIB = {"colbuf_window_tb": "window"}
+TB_LIB = {"colbuf_window_tb": "window", "pad_tb": "pad"}
 
 
 @pytest.mark.parametrize("tb", list(TESTBENCHES))

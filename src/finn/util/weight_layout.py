@@ -48,12 +48,12 @@ from __future__ import annotations
 
 import math
 import numpy as np
-import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from qonnx.core.datatype import BaseDataType, DataType
 
-from finn.util.basic import get_finn_root, least_divisor_at_most
+from finn import resources
+from finn.util.basic import least_divisor_at_most
 from finn.util.data_packing import hls_datatype_str
 from finn.util.mlo import DMA_DATA_BITS
 
@@ -73,7 +73,7 @@ def to_hex(words: Sequence[int], bits: int) -> list[str]:
 def _fill_template(template: str, values: dict[str, int | str], path: str) -> None:
     """Write the finn-rtllib template (path relative to finn-rtllib) to path
     with every $KEY$ replaced by its value."""
-    with open(os.path.join(get_finn_root(), "finn-rtllib", template)) as f:
+    with open(resources.join("rtllib", template)) as f:
         text = f.read()
     for key, value in values.items():
         text = text.replace("$%s$" % key, str(value))

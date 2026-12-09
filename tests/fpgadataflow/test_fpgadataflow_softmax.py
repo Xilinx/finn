@@ -34,7 +34,7 @@ from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.set_fifo_depths import InsertAndSetFIFODepths
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.util.basic import make_build_dir, robust_rmtree
-from finn.util.test import tree_model_test
+from finn_test_helpers import tree_model_test
 
 test_fpga_part: str = "xcvc1902-vsva2197-2MP-e-S"
 target_clk_ns = 5
@@ -57,7 +57,7 @@ def create_softmax_model(io_shape, idt, build_dir):
     export_onnx_path = f"{build_dir}/pytest_softmax_dut.onnx"
     dut = SoftMaxSimple()
     input = torch.rand(io_shape)
-    export_qonnx(dut, input, export_onnx_path, opset_version=11)
+    export_qonnx(dut, input, export_onnx_path, opset_version=11, dynamo=False)
     qonnx_cleanup(export_onnx_path, out_file=export_onnx_path)
     model = ModelWrapper(export_onnx_path)
     model.set_tensor_datatype(model.graph.input[0].name, idt)

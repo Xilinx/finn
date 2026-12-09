@@ -46,7 +46,7 @@ from finn.transformation.fpgadataflow.set_fifo_depths import InsertAndSetFIFODep
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.transformation.streamline.extract_norm_scale_bias import ExtractNormScaleBias
 from finn.util.basic import make_build_dir
-from finn.util.test import tree_model_test
+from finn_test_helpers import tree_model_test
 
 test_fpga_part = "xcvc1902-vsva2197-2MP-e-S"
 target_clk_ns = 5
@@ -333,7 +333,9 @@ def test_extract_norm_scale_bias(idt, ishape, has_scale, has_bias):
     input_t = {model.graph.input[0].name: input}
 
     y_out = oxe.execute_onnx(model, input_t)[model.graph.output[0].name]
-    assert (y_ref == y_out).all()
+    # Scale and bias inside LayerNormalization round differently from a separate Mul
+    # and Add (onnxruntime 1.30 and later), so the results agree to float32 precision.
+    assert np.allclose(y_ref, y_out, rtol=1e-6, atol=1e-6)
 
 
 def create_mul_layernorm_model(idt, ishape, mul_param_shape):

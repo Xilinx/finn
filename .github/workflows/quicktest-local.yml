@@ -23,13 +23,14 @@ jobs:
         run: |
           sudo ./scripts/install-system-deps.sh
 
-      - name: Setup local FINN environment
-        run: |
-          export FINN_HOST_BUILD_DIR=/tmp/finn_gha
-          ./setup-local.sh --skip-xsi
+      # The uv version is pyproject.toml's required-version.
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install FINN
+        run: uv sync --locked
 
       - name: Run quicktest
         run: |
-          export FINN_HOST_BUILD_DIR=/tmp/finn_gha
-          source scripts/finn-env.sh
+          export FINN_BUILD_DIR=/tmp/finn_gha
+          source .venv/bin/activate
           ./scripts/quicktest-local.sh

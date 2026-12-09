@@ -31,8 +31,10 @@ import numpy as np
 import os
 from qonnx.core.datatype import DataType
 
+from finn import resources
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
 from finn.custom_op.fpgadataflow.thresholding import Thresholding
+from finn.util.basic import tcl_list
 from finn.util.data_packing import (
     hls_datatype_str,
     npy_to_rtlsim_input,
@@ -127,9 +129,7 @@ class Thresholding_hls(Thresholding, HLSBackend):
         """Fill the Verilog wrapper of axilite_stream that turns AXI-lite accesses
         into the kernel's configuration requests and responses."""
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-        template_path = os.path.join(
-            os.environ["FINN_ROOT"], "finn-rtllib/axi/hdl/axilite_stream_template.v"
-        )
+        template_path = resources.join("rtllib", "axi/hdl/axilite_stream_template.v")
         with open(template_path, "r") as f:
             template = f.read()
         addr_bits = self.get_cfg_addr_bits(model)
@@ -317,7 +317,8 @@ class Thresholding_hls(Thresholding, HLSBackend):
 
     def dataoutstrm(self):
         code_gen_dir = self.get_nodeattr("code_gen_dir_cppsim")
-        shape_cpp_str = str(self.get_folded_output_shape()).replace("(", "{").replace(")", "}")
+        shape = self.get_folded_output_shape()
+        shape_cpp_str = str(tuple(int(x) for x in shape)).replace("(", "{").replace(")", "}")
         self.code_gen_dict["$DATAOUTSTREAM$"] = [
             'tensorstream2npy<float>(strm0, %s, "%s/output_0.npy");' % (shape_cpp_str, code_gen_dir)
         ]
@@ -368,7 +369,7 @@ class Thresholding_hls(Thresholding, HLSBackend):
         axilite_name = intf["axilite"][0]
         bridge = self.get_axilite_bridge_name()
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-        axi_dir = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/axi/hdl/")
+        axi_dir = resources.join("rtllib", "axi/hdl/")
         cmd = [
             "create_bd_cell -type hier %s" % node_name,
             "create_bd_pin -dir I -type clk /%s/%s" % (node_name, clk_name),
@@ -387,7 +388,7 @@ class Thresholding_hls(Thresholding, HLSBackend):
             axi_dir + "axilite_stream.sv",
             os.path.join(code_gen_dir, bridge + ".v"),
         ]:
-            cmd.append("add_files -norecurse %s" % f)
+            cmd.append("add_files -norecurse %s" % tcl_list(f))
         cmd.append("create_bd_cell -type module -reference %s /%s/%s" % (bridge, node_name, bridge))
         for cell in [node_name, bridge]:
             cmd.append(

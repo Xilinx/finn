@@ -27,10 +27,13 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import List, Mapping, Optional, Sequence, Tuple, Union
+from types import FrameType
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
 
 from finn.util import vivado
 from finn.util.build_log import FILE_ONLY, in_run
+from finn.util.releases import Release
+from finn.util.releases import name as release_name
 
 StrPath = Union[str, os.PathLike]
 
@@ -66,7 +69,14 @@ class ToolRun(subprocess.CompletedProcess):
     file that received the standard output (the standard error file is beside it), or
     None if the output was kept in memory only."""
 
-    def __init__(self, args, returncode, stdout, stderr, transcript=None):
+    def __init__(
+        self,
+        args: Any,
+        returncode: int,
+        stdout: Any,
+        stderr: Any,
+        transcript: Optional[Path] = None,
+    ) -> None:
         super().__init__(args, returncode, stdout, stderr)
         self.transcript = transcript
 
@@ -97,28 +107,143 @@ XILINX_TOOLS = frozenset({"vivado", "vitis_hls", "vitis-run", "v++", "xelab", "s
 TOOL_DIR_ENV = "FINN_TOOL_DIR_OVERRIDE"
 
 
+# FINN reads the AMD tools' own environment, as a release's settings64.sh (or a site's
+# environment module) sets it, and never builds it: whoever starts FINN does.
+AMD_VARIABLES = ("XILINX_VIVADO", "XILINX_HLS", "XILINX_VITIS")
+# Where AMD's installer puts releases. FINN only looks here to tell a user without the
+# tools which settings64.sh to source; it never uses what it finds.
+INSTALL_ROOTS = ("/tools/Xilinx", "/opt/Xilinx", "~/Xilinx")
+# A release in a path: the last one, since a site's install root may name a build of
+# it too (/proj/xbuilds/SWIP/2022.2_1014_8888/installs/lin64/Vivado/2022.2).
+_RELEASE = re.compile(r"(?<![\d.])(20\d\d)\.([12])(?![\d.])")
+
+
+def amd_path(name: str) -> Optional[str]:
+    """Return the directory that AMD's variable ``name`` (one of ``AMD_VARIABLES``)
+    names, or None."""
+    return os.environ.get(name) or None
+
+
+def release_of(path: StrPath) -> Optional[Release]:
+    """Return the AMD release (year, half) that ``path`` lies in, or None."""
+    found = _RELEASE.findall(os.fspath(path))
+    return (int(found[-1][0]), int(found[-1][1])) if found else None
+
+
+def installed_releases(roots: Optional[Sequence[str]] = None) -> List[Tuple[Release, str]]:
+    """Return ``(release, settings64.sh)`` for each Vivado release under ``roots``, in
+    both of AMD's layouts, newest first."""
+    found: Dict[Release, str] = {}
+    for root in INSTALL_ROOTS if roots is None else roots:
+        root = os.path.expanduser(root)
+        for pattern in ("*/Vivado/settings64.sh", "Vivado/*/settings64.sh"):
+            for script in sorted(Path(root).glob(pattern)):
+                release = release_of(script.relative_to(root))
+                if release:
+                    found.setdefault(release, str(script))
+    return sorted(found.items(), reverse=True)
+
+
+def setup_hint(roots: Optional[Sequence[str]] = None) -> str:
+    """Tell a user whose environment has no AMD tools what to source."""
+    releases = installed_releases(roots)
+    if not releases:
+        return (
+            "Install the AMD tools and source a release's settings64.sh "
+            "(<root>/<release>/Vivado/settings64.sh), or load the site's Vivado module."
+        )
+    newest, script = releases[0]
+    hint = f"To use Vivado {release_name(newest)}: source {script}"
+    if len(releases) > 1:
+        others = ", ".join(release_name(release) for release, _ in releases[1:])
+        hint += f" (also installed: {others})"
+    return hint
+
+
+class ToolchainMismatch(RuntimeError):
+    """AMD tools from different releases in one environment."""
+
+
+_ONE_RELEASE = "Start FINN from a shell that sourced one release's settings64.sh."
+
+
+def expected_release() -> Optional[Release]:
+    """Return the release of the AMD tools set up in this environment, or None.
+    Raises ``ToolchainMismatch`` if the AMD variables name different releases."""
+    releases = {}
+    for name in AMD_VARIABLES:
+        path = amd_path(name)
+        # A versionless link (<root>/current/Vivado) names its release once resolved.
+        release = (release_of(path) or release_of(os.path.realpath(path))) if path else None
+        if release:
+            releases[name] = (release, path)
+    if len({release for release, _ in releases.values()}) > 1:
+        raise ToolchainMismatch(
+            "the AMD tools in this environment come from different releases: "
+            + ", ".join(f"{name}={path}" for name, (_, path) in releases.items())
+            + f". {_ONE_RELEASE}"
+        )
+    return next(iter(releases.values()))[0] if releases else None
+
+
+def not_set_up(tool: str, reason: str) -> "ToolUnavailable":
+    """``ToolUnavailable`` for ``tool``, adding what to source when the environment
+    has no AMD tools at all."""
+    if not any(amd_path(name) for name in AMD_VARIABLES):
+        reason = f"{reason}. No AMD tools are set up in this environment. {setup_hint()}"
+    return ToolUnavailable(tool, reason)
+
+
+def hls_root() -> str:
+    """Return the Vitis HLS installation: the one of XILINX_HLS and XILINX_VITIS that
+    holds the HLS headers (from 2024.2 they are part of Vitis)."""
+    paths = [path for path in (amd_path("XILINX_HLS"), amd_path("XILINX_VITIS")) if path]
+    for path in paths:
+        if os.path.isfile(os.path.join(path, "include", "hls_stream.h")):
+            return path
+    if paths:
+        raise ToolUnavailable(
+            "vitis_hls",
+            "no HLS headers (include/hls_stream.h) in " + " or ".join(paths),
+        )
+    raise not_set_up("vitis_hls", "XILINX_HLS and XILINX_VITIS are not set")
+
+
 @functools.lru_cache(maxsize=None)
 def xilinx_tool(name: str) -> str:
     """Return the path of the AMD tool ``name``: ``<FINN_TOOL_DIR_OVERRIDE>/<name>`` if
     that variable is set, else ``name`` on PATH. Raises ``ToolUnavailable`` if there is
-    no such executable.
+    no such executable, and ``ToolchainMismatch`` if it belongs to another release than
+    the AMD variables name.
 
     The tools are set up once, before FINN starts, so each name is resolved once per
     process. ``xilinx_tool.cache_clear()`` forgets the results, for a test that
     changes the environment. A failed lookup is not kept."""
+    expected = expected_release()
     override = os.environ.get(TOOL_DIR_ENV)
     if override:
         path = os.path.abspath(os.path.join(override, name))
         if not (os.path.isfile(path) and os.access(path, os.X_OK)):
             raise ToolUnavailable(name, f"no executable {path} ({TOOL_DIR_ENV}={override})")
-        return path
-    found = shutil.which(name)
-    if found is None:
-        raise ToolUnavailable(name, "not found in PATH")
-    return os.path.abspath(found)
+        where = f"{name} in {TOOL_DIR_ENV}"
+    else:
+        found_path = shutil.which(name)
+        if found_path is None:
+            raise not_set_up(name, "not found in PATH")
+        path = os.path.abspath(found_path)
+        where = f"{name} on PATH"
+    # A wrapper (a site's, or the container's shim) names no release; a tool that
+    # names another release than the variables would run a different Vivado.
+    found = release_of(os.path.realpath(path)) or release_of(path)
+    if expected and found and found != expected:
+        raise ToolchainMismatch(
+            f"{where} is {path} (release {release_name(found)}), but the AMD tools "
+            f"set up in this environment are release {release_name(expected)}. {_ONE_RELEASE}"
+        )
+    return path
 
 
-def _popen(command, **kwargs):
+def _popen(command: Sequence[str], **kwargs: Any) -> subprocess.Popen:
     try:
         return subprocess.Popen(command, **kwargs)
     except OSError as exc:
@@ -129,7 +254,7 @@ def _popen(command, **kwargs):
     return subprocess.Popen(["bash", *command], **kwargs)
 
 
-def _kill_group(proc):
+def _kill_group(proc: subprocess.Popen) -> None:
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:
@@ -142,7 +267,7 @@ _TERMINATING_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 
 
 @contextlib.contextmanager
-def _killed_on_termination(started):
+def _killed_on_termination(started: List[subprocess.Popen]) -> Iterator[None]:
     """While the body runs, SIGTERM and SIGHUP first kill the process group of the
     process in ``started`` (a list that holds it once it runs), then have the effect
     of the handler that was installed before. A signal that is ignored (SIGHUP under
@@ -151,12 +276,12 @@ def _killed_on_termination(started):
     if threading.current_thread() is not threading.main_thread():
         yield
         return
-    previous = {}
+    previous: dict[signal.Signals, Any] = {}
 
-    def terminating(signum, frame):
+    def terminating(signum: int, frame: FrameType | None) -> None:
         for proc in started:
             _kill_group(proc)
-        handler = previous[signum]
+        handler = previous[signal.Signals(signum)]
         if callable(handler):
             handler(signum, frame)
         else:
@@ -174,7 +299,7 @@ def _killed_on_termination(started):
 
 
 @contextlib.contextmanager
-def _signals_held():
+def _signals_held() -> Iterator[None]:
     """Hold SIGINT, SIGTERM and SIGHUP while the body runs, and deliver them after it.
     Thus a process that the body starts and records is recorded before a signal can
     stop the body, and the cleanup finds it. Main thread only, as
@@ -182,8 +307,8 @@ def _signals_held():
     if threading.current_thread() is not threading.main_thread():
         yield
         return
-    held = []
-    previous = {}
+    held: List[int] = []
+    previous: dict[signal.Signals, Any] = {}
     for signum in (signal.SIGINT, *_TERMINATING_SIGNALS):
         if signal.getsignal(signum) not in (signal.SIG_IGN, None):
             previous[signum] = signal.signal(signum, lambda signum, frame: held.append(signum))
@@ -192,8 +317,8 @@ def _signals_held():
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
-        for signum in dict.fromkeys(held):
-            signal.raise_signal(signum)
+        for sig in dict.fromkeys(held):
+            signal.raise_signal(sig)
 
 
 def run_process(
@@ -238,8 +363,8 @@ def run_process(
     started = time.monotonic()
     running: List[subprocess.Popen] = []
 
-    def printed():
-        return files[0].read_bytes(), files[1].read_bytes()
+    def printed(paths: Tuple[Path, Path]) -> Tuple[bytes, bytes]:
+        return paths[0].read_bytes(), paths[1].read_bytes()
 
     with _killed_on_termination(running):
         try:
@@ -272,7 +397,7 @@ def run_process(
                             )
                         )
                 running[0].wait(timeout=timeout)
-                out, err = printed()
+                out, err = printed(files)
         except BaseException as exc:
             if not running:
                 raise
@@ -284,7 +409,7 @@ def run_process(
                 out, err = proc.communicate()
             else:
                 proc.wait()
-                out, err = printed()
+                out, err = printed(files)
             if isinstance(exc, (subprocess.TimeoutExpired, KeyboardInterrupt)):
                 # TimeoutExpired has these attributes, KeyboardInterrupt gets them
                 setattr(exc, "output", out)
@@ -309,7 +434,7 @@ def run_process(
     return result
 
 
-def _text(stream):
+def _text(stream: str | bytes | None) -> str:
     if isinstance(stream, bytes):
         return stream.decode(errors="replace")
     return stream or ""
@@ -335,12 +460,12 @@ def emit_output(result: subprocess.CompletedProcess, logger: logging.Logger) -> 
 class ToolUnavailable(LookupError):
     """A tool that FINN cannot run, because it is not installed or not set up."""
 
-    def __init__(self, tool: str, reason: str):
+    def __init__(self, tool: str, reason: str) -> None:
         super().__init__(f"{tool}: {reason}")
         self.tool = tool
         self.reason = reason
 
-    def __reduce__(self):
+    def __reduce__(self) -> tuple[Any, tuple[Any, ...]]:
         return (type(self), (self.tool, self.reason))
 
 
@@ -365,7 +490,7 @@ class ToolFailed(RuntimeError):
         errors: Sequence[str] = (),
         code: str = vivado.TOOL_ERROR,
         command: Sequence[str] = (),
-    ):
+    ) -> None:
         self.tool = tool
         self.command = tuple(command)
         self.status = status
@@ -381,7 +506,7 @@ class ToolFailed(RuntimeError):
             message += f"; transcript {self.transcript}"
         super().__init__("\n  ".join((message, *self.errors)))
 
-    def __reduce__(self):
+    def __reduce__(self) -> tuple[Any, tuple[Any, ...]]:
         # Keep all fields across a multiprocessing pool (NodeLocalTransformation).
         return (
             type(self),
@@ -457,6 +582,34 @@ class ToolFailed(RuntimeError):
         )
 
 
+def _executable(name: str, cwd: Optional[StrPath], env: Optional[Mapping[str, str]]) -> str:
+    """The executable that ``run_tool`` runs for ``name``; ``ToolUnavailable`` if none."""
+    if name in XILINX_TOOLS:
+        name = xilinx_tool(name)
+    executable = resolve_executable(name, cwd, env)
+    if executable is None:
+        raise ToolUnavailable(name, "not found in PATH")
+    if not (os.path.isfile(executable) and os.access(executable, os.X_OK)):
+        raise ToolUnavailable(name, f"no executable {executable}")
+    return executable
+
+
+def _write_replay(
+    replay: StrPath,
+    argv: Sequence[str],
+    cwd: Optional[StrPath],
+    env_overrides: Optional[Mapping[str, str]],
+) -> None:
+    """Write a bash script that repeats the run of ``argv`` by hand."""
+    lines = ["#!/bin/bash", "set -e"]
+    if cwd is not None:
+        lines.append("cd -- " + shlex.quote(os.fspath(cwd)))
+    for name, value in (env_overrides or {}).items():
+        lines.append("export " + name + "=" + shlex.quote(value))
+    lines.append("exec " + shlex.join(argv))
+    Path(replay).write_text("\n".join(lines) + "\n")
+
+
 def run_tool(
     command: Sequence[StrPath],
     *,
@@ -491,6 +644,9 @@ def run_tool(
     argv = [os.fspath(arg) for arg in command]
     if not argv:
         raise ValueError("Empty command")
+    if argv[0] in XILINX_TOOLS and "XILINX_LOCAL_USER_DATA" not in (env or os.environ):
+        # AMD's setting for concurrent Vivado runs (support article 63253).
+        env_overrides = {"XILINX_LOCAL_USER_DATA": "no", **(env_overrides or {})}
     if env_overrides:
         for name in env_overrides:
             if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is None:
@@ -501,22 +657,9 @@ def run_tool(
         os.stat(cwd)
         if not os.path.isdir(cwd):
             raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), os.fspath(cwd))
-    if argv[0] in XILINX_TOOLS:
-        argv[0] = xilinx_tool(argv[0])
-    executable = resolve_executable(argv[0], cwd, env)
-    if executable is None:
-        raise ToolUnavailable(argv[0], "not found in PATH")
-    if not (os.path.isfile(executable) and os.access(executable, os.X_OK)):
-        raise ToolUnavailable(argv[0], f"no executable {executable}")
-    argv[0] = executable
+    argv[0] = _executable(argv[0], cwd, env)
     if replay is not None:
-        lines = ["#!/bin/bash", "set -e"]
-        if cwd is not None:
-            lines.append("cd -- " + shlex.quote(os.fspath(cwd)))
-        for name, value in (env_overrides or {}).items():
-            lines.append("export " + name + "=" + shlex.quote(value))
-        lines.append("exec " + shlex.join(argv))
-        Path(replay).write_text("\n".join(lines) + "\n")
+        _write_replay(replay, argv, cwd, env_overrides)
         if transcript is None:
             transcript = os.path.splitext(os.fspath(replay))[0]
     try:

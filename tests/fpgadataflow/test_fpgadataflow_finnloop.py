@@ -41,7 +41,7 @@ from finn.util.basic import (
     robust_rmtree,
 )
 from finn.util.rtlsim import check_fifo_log_consistency, read_fifo_log_snapshot
-from finn.util.test import stage_hw_deployment
+from finn_test_helpers import stage_hw_deployment
 
 verif_steps = [
     "folded_hls_cppsim",
@@ -112,6 +112,7 @@ def make_loop_modelwrapper(
     weight_bitwidth=None,
     pumped_compute=False,
     fpgapart=fpga_part,
+    dotp_impl="dsp",
 ):
     is_float = eltw_param_dtype == "FLOAT32"
 
@@ -187,6 +188,11 @@ def make_loop_modelwrapper(
             "weightDataType": wdtype.name,
             "outputDataType": "INT32",
             "pumpedCompute": int(pumped_compute),
+            "dotpImpl": dotp_impl,
+            # built as an RTL node directly, so record the DSP generation
+            # SpecializeLayers would: the fabric dot products derive their
+            # compressor schedule (and the latency the tree model uses) from it
+            "dsp_block": get_dsp_block(fpgapart),
         }
         return create_node("DotProd_rtl", inputs, outputs, name, attrs)
 
@@ -447,6 +453,7 @@ def create_chained_loop_bodies(
     weight_bitwidth=None,
     pumped_compute=False,
     fpgapart=fpga_part,
+    dotp_impl="dsp",
 ):
     loop_body_models = []
 
@@ -468,6 +475,7 @@ def create_chained_loop_bodies(
             weight_bitwidth=weight_bitwidth,
             pumped_compute=pumped_compute,
             fpgapart=fpgapart,
+            dotp_impl=dotp_impl,
         )
         loop_body_models.append(loop_body_model)
 
@@ -1359,16 +1367,27 @@ def test_finnloop_end2end_mlo_index_deadlock():
 
 
 @pytest.mark.parametrize(
-    "board, dim, simd, pe, dotp_th, helper_pe, bitwidth, weight_bitwidth",
+    "board, dim, simd, pe, dotp_th, helper_pe, bitwidth, weight_bitwidth, dotp_impl",
     [
         # Coverage matrix over {folding} x {256-divisibility of the element widths}.
-        ("AUP-ZU3_8GB", 16, 1, 1, 1, 2, 8, 8),  # unfolded, divisor (8|256): baseline PASS
-        ("AUP-ZU3_8GB", 8, 8, 4, 1, 2, 4, 4),  # folded, divisor (4|256, DMA_PE=64): guards
+        ("AUP-ZU3_8GB", 16, 1, 1, 1, 2, 8, 8, "dsp"),  # unfolded, divisor (8|256): baseline PASS
+        ("AUP-ZU3_8GB", 8, 8, 4, 1, 2, 4, 4, "dsp"),  # folded, divisor (4|256, DMA_PE=64): guards
         #   word-aligned image stays byte-identical for divisors at the real folding
-        ("AUP-ZU3_8GB", 8, 8, 4, 1, 2, 3, 3),  # folded, non-divisor (3 wasted bits/word):
+        ("AUP-ZU3_8GB", 8, 8, 4, 1, 2, 3, 3, "dsp"),  # folded, non-divisor (3 wasted bits/word):
         #   exercises the DMA-word-aligned fix on both the activation and weight paths
-        ("AUP-ZU3_8GB", 12, 3, 6, 1, 6, 8, 8),  # folded, helper PE > 2: VCK190 folding on ZynqMP
-        ("VCK190", 12, 3, 6, 3, 6, 8, 8),  # embedded Versal, tiled DotProd (DSP58)
+        (
+            "AUP-ZU3_8GB",
+            12,
+            3,
+            6,
+            1,
+            6,
+            8,
+            8,
+            "dsp",
+        ),  # folded, helper PE > 2: VCK190 folding on ZynqMP
+        ("VCK190", 12, 3, 6, 3, 6, 8, 8, "dsp"),  # embedded Versal, tiled DotProd (DSP58)
+        ("AUP-ZU3_8GB", 8, 8, 4, 1, 2, 3, 3, "fabric"),  # fabric dot products in the loop body
     ],
 )
 # iteration count, number of models chained together
@@ -1394,6 +1413,7 @@ def test_finnloop_end2end_mlo_ddr(
     rhs_shape,
     bitwidth,
     weight_bitwidth,
+    dotp_impl,
     tail_node,
     request,
 ):
@@ -1415,7 +1435,7 @@ def test_finnloop_end2end_mlo_ddr(
         if missing:
             pytest.skip(
                 f"VCK190 golden reference files missing from {golden_dir}: "
-                f"{', '.join(missing)}. Build them with FINN_VCK190_GOLDEN=1 ./run-docker.sh"
+                f"{', '.join(missing)}. Build them with `finn resources golden`"
             )
     loop_body_models = create_chained_loop_bodies(
         dim,
@@ -1431,6 +1451,7 @@ def test_finnloop_end2end_mlo_ddr(
         helper_pe=helper_pe,
         weight_bitwidth=weight_bitwidth,
         fpgapart=pynq_part_map[board],
+        dotp_impl=dotp_impl,
     )
     nodes_per_body = len(loop_body_models[0].graph.node)
     model = loop_body_models[0]
@@ -1587,6 +1608,7 @@ def test_finnloop_end2end_mlo_ddr(
     if board in BOARDS:
         model_title = (
             f"mlo_ddr_dim{dim}_simd{simd}_pe{pe}_hpe{helper_pe}_a{bitwidth}w{weight_bitwidth}"
+            f"_{dotp_impl}"
         )
         stage_hw_deployment(tmp_output_dir + "/deploy", board, model_title, x, y_ref)
 

@@ -38,6 +38,9 @@ def hls_tools(tmp_path, monkeypatch):
             (tools / name).chmod(0o755)
         monkeypatch.setenv("FINN_TOOL_DIR_OVERRIDE", str(tools))
         monkeypatch.setenv("XILINX_VIVADO", f"/tools/Xilinx/Vivado/{release}")
+        # The container's own release would name another one.
+        monkeypatch.delenv("XILINX_HLS", raising=False)
+        monkeypatch.delenv("XILINX_VITIS", raising=False)
         code_gen_dir = tmp_path / "code_gen_ipgen"
         code_gen_dir.mkdir(exist_ok=True)
         (code_gen_dir / "hls_syn_node.tcl").write_text("exit\n")

@@ -3,12 +3,14 @@
 
 import os
 
+from finn import resources
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
+from finn.util.basic import tcl_list
 
 
 def _rtlsrc_dir():
-    return os.path.join(os.environ["FINN_ROOT"], "finn-rtllib", "lastmarker", "hdl")
+    return resources.join("rtllib", "lastmarker", "hdl")
 
 
 class TLastMarker_rtl(HWCustomOp, RTLBackend):
@@ -81,7 +83,7 @@ class TLastMarker_rtl(HWCustomOp, RTLBackend):
     def code_generation_ipi(self):
         cmd = []
         for f in self.get_rtl_file_list(abspath=True):
-            cmd.append("add_files -norecurse %s" % f)
+            cmd.append("add_files -norecurse %s" % tcl_list(f))
         cmd.append(
             "create_bd_cell -type module -reference %s %s"
             % (self.get_nodeattr("gen_top_module"), self.onnx_node.name)

@@ -19,6 +19,7 @@ import logging
 import os
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
+from typing import Callable
 
 from finn.builder.build_dataflow_config import DataflowBuildConfig, DataflowOutputType
 from finn.builder.build_dataflow_steps import (
@@ -53,7 +54,7 @@ from finn.util.fpgadataflow import is_mlo
 log = logging.getLogger(__name__)
 
 
-def _save_intermediate_model(model: ModelWrapper, step_name: str, cfg: DataflowBuildConfig):
+def _save_intermediate_model(model: ModelWrapper, step_name: str, cfg: DataflowBuildConfig) -> None:
     """Helper to save intermediate model checkpoint."""
     intermediate_model_dir = cfg.output_dir + "/intermediate_models"
     if not os.path.exists(intermediate_model_dir):
@@ -61,7 +62,11 @@ def _save_intermediate_model(model: ModelWrapper, step_name: str, cfg: DataflowB
     model.save(f"{intermediate_model_dir}/{step_name}.onnx")
 
 
-def _execute_step(step_fn, model: ModelWrapper, cfg: DataflowBuildConfig):
+def _execute_step(
+    step_fn: Callable[[ModelWrapper, DataflowBuildConfig], ModelWrapper],
+    model: ModelWrapper,
+    cfg: DataflowBuildConfig,
+) -> ModelWrapper:
     """Execute a step with injection support and save intermediate model if configured.
 
     This helper allows phases to:
@@ -98,7 +103,7 @@ def _execute_step(step_fn, model: ModelWrapper, cfg: DataflowBuildConfig):
     return model
 
 
-def phase_prepare_model(model: ModelWrapper, cfg: DataflowBuildConfig):
+def phase_prepare_model(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Phase: Import and prepare model for FINN transformations.
 
     This phase handles the initial model import and cleanup, converting from
@@ -120,7 +125,7 @@ def phase_prepare_model(model: ModelWrapper, cfg: DataflowBuildConfig):
     return model
 
 
-def phase_optimize_model(model: ModelWrapper, cfg: DataflowBuildConfig):
+def phase_optimize_model(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Phase: Apply model-specific streamlining transformations.
 
     This phase applies streamlining to move and absorb operations for hardware
@@ -143,7 +148,7 @@ def phase_optimize_model(model: ModelWrapper, cfg: DataflowBuildConfig):
     return model
 
 
-def phase_convert_to_hardware(model: ModelWrapper, cfg: DataflowBuildConfig):
+def phase_convert_to_hardware(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Phase: Convert model to hardware-eligible operations and specialize.
 
     This phase identifies hardware-eligible operations, creates the dataflow
@@ -179,7 +184,7 @@ def phase_convert_to_hardware(model: ModelWrapper, cfg: DataflowBuildConfig):
     return model
 
 
-def phase_optimize_hardware(model: ModelWrapper, cfg: DataflowBuildConfig):
+def phase_optimize_hardware(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Phase: Configure parallelism, apply folding, optimize bit widths,
     FIFO sizing, generate reports.
 
@@ -249,7 +254,11 @@ def phase_optimize_hardware(model: ModelWrapper, cfg: DataflowBuildConfig):
     return model
 
 
-def _apply_to_loop_bodies(model: ModelWrapper, cfg: DataflowBuildConfig, step_fn):
+def _apply_to_loop_bodies(
+    model: ModelWrapper,
+    cfg: DataflowBuildConfig,
+    step_fn: Callable[[ModelWrapper, DataflowBuildConfig], ModelWrapper],
+) -> ModelWrapper:
     """Apply a step function to all FINNLoop bodies recursively (depth-first).
 
     Args:
@@ -283,7 +292,7 @@ def _apply_to_loop_bodies(model: ModelWrapper, cfg: DataflowBuildConfig, step_fn
     return model
 
 
-def phase_build_hardware(model: ModelWrapper, cfg: DataflowBuildConfig):
+def phase_build_hardware(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Phase: Generate hardware code, synthesize IP blocks.
 
     This phase generates hardware code for each layer (HLS C++ for HLS layers,
@@ -349,7 +358,7 @@ def phase_build_hardware(model: ModelWrapper, cfg: DataflowBuildConfig):
     return model
 
 
-def phase_generate_outputs(model: ModelWrapper, cfg: DataflowBuildConfig):
+def phase_generate_outputs(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Phase: Create final hardware artifacts (stitched IP or bitfile + deployment package).
 
     This phase creates the final hardware deliverables based on requested outputs.

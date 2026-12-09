@@ -58,13 +58,14 @@ from finn.util.basic import (
     vitis_default_platform,
     vitis_part_map,
 )
-from finn.util.test import load_test_checkpoint_or_skip
+from finn.util.paths import scratch
 from finn.util.vivado import parse_ooc_synth_results
+from finn_test_helpers import load_test_checkpoint_or_skip
 
 test_pynq_board = "AUP-ZU3_8GB"
 test_fpga_part = pynq_part_map[test_pynq_board]
 
-ip_stitch_model_dir = os.environ["FINN_BUILD_DIR"]
+ip_stitch_model_dir = str(scratch())
 
 
 def create_one_fc_model(mem_mode="internal_embedded"):
@@ -417,8 +418,8 @@ def test_fpgadataflow_ipstitch_iodma_dwc_floorplan():
 @pytest.mark.vivado
 @pytest.mark.vitis
 def test_fpgadataflow_ipstitch_vitis_end2end(board, period_ns, extw):
-    if "VITIS_PATH" not in os.environ:
-        pytest.skip("VITIS_PATH not set")
+    if "XILINX_VITIS" not in os.environ:
+        pytest.skip("XILINX_VITIS not set")
     test_dir = make_build_dir("test_fpgadataflow_ipstitch_vitis_")
     platform = vitis_default_platform[board]
     fpga_part = vitis_part_map[board]

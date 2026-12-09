@@ -24,33 +24,25 @@ This demo was created using Vivado 2024.2.
 ### Running FINN Compiler
 
 Prior to running, insure the following prerequisites have been met:
-- Install FINN and prerequisites.  The [Getting Started](https://finn.readthedocs.io/en/latest/getting_started.html#quickstart) section of the FINN documentation might be helpful for this.
-- Ensure you have the `FINN_XILINX_PATH` and `FINN_XILINX_VERSION` env variables set appropriately for your install.  For example:
+- Install FINN from a checkout of its repository, without Docker or as its container; the tutorial is in the checkout. The [Getting Started](https://finn.readthedocs.io/en/latest/getting_started.html#install-finn) section of the FINN documentation describes both.
+- Source your Xilinx release's settings, for example:
 ```shell
-export FINN_XILINX_PATH=/opt/Xilinx
-export FINN_XILINX_VERSION=2024.2
+source /tools/Xilinx/2025.2/Vivado/settings64.sh
 ```
 
-- Set the env variable for your `finn` install top directory (where you cloned the FINN compiler repo):
+Then, change to the tutorial's directory in your checkout (`/path/to/finn` below) and invoke the build, without Docker in the activated environment:
 ```shell
-export FINN_ROOT=/home/foo/finn
-```
-
-Then, change to `finn` install directory and invoke the build as follows:
-```shell
-cd ${FINN_ROOT}
-./run-docker.sh build_custom ${FINN_ROOT}/tutorials/fpga_flow/
-```
-
-Alternatively, since the tutorials folder is already part of the FINN compiler installation, you can invoke it from within the Docker container:
-```shell
-cd ${FINN_ROOT}
-./run-docker.sh
-cd tutorials/fpga_flow
+cd /path/to/finn/tutorials/fpga_flow
 python build.py
 ```
 
-The build should finish in about 10 minutes, and the FINN docker will close on success.
+or in FINN's container:
+```shell
+cd /path/to/finn/tutorials/fpga_flow
+/path/to/finn/docker/run -- python build.py
+```
+
+The build should finish in about 10 minutes.
 
 ```
    ...
@@ -78,7 +70,7 @@ HW conversion, folding, IP generation and output generation); see the
 
 Navigate to the stitched IP project directory:
 ```shell
-cd ${FINN_ROOT}/tutorials/fpga_flow/output_tfc_w0a1_fpga/stitched_ip
+cd /path/to/finn/tutorials/fpga_flow/output_tfc_w0a1_fpga/stitched_ip
 ```
 
 And, open the project:
@@ -93,7 +85,7 @@ Explore the IPI board design and note the interfaces.
 
 You may have noticed that the final build step invoked by FINN is `custom_step_gen_tb_and_io`.
 This custom step generates the files we'll need to simulate the FINN design in Vivado, and places
-them under `${FINN_ROOT}/tutorials/fpga_flow/output_tfc_w0a1_fpga/sim`. Let's examine these files.
+them under `/path/to/finn/tutorials/fpga_flow/output_tfc_w0a1_fpga/sim`. Let's examine these files.
 
 * `input.dat` and `expected_output.dat`: text files containing hex data for sample input and its expected
    output. These are generated from the `input.npy` and `expected_output.npy` files by the FINN compiler.
@@ -110,7 +102,7 @@ them under `${FINN_ROOT}/tutorials/fpga_flow/output_tfc_w0a1_fpga/sim`. Let's ex
 
 You can now launch the simulation as follows:
 ```shell
-cd ${FINN_ROOT}/tutorials/fpga_flow/output_tfc_w0a1_fpga/sim
+cd /path/to/finn/tutorials/fpga_flow/output_tfc_w0a1_fpga/sim
 vivado -mode gui -source make_sim_proj.tcl
 ```
 
@@ -133,8 +125,7 @@ testbench generators.
 
 There are any number of ways to bring the stitched IP into larger design.
 
-FINN already packages the stitched IP block design as a standalone IP-XACT component, which you can find under `${FINN_ROOT}/tutorials/fpga_flow/output_tfc_w0a1_fpga/stitched_ip/ip`. You can add this to the list of IP repos and use it in your own Vivado designs. A good reference for this is [UG1119](https://www.xilinx.com/content/dam/xilinx/support/documents/sw_manuals/xilinx2022_1/ug1119-vivado-creating-packaging-ip-tutorial.pdf)
+FINN already packages the stitched IP block design as a standalone IP-XACT component, which you can find under `/path/to/finn/tutorials/fpga_flow/output_tfc_w0a1_fpga/stitched_ip/ip`. You can add this to the list of IP repos and use it in your own Vivado designs. A good reference for this is [UG1119](https://www.xilinx.com/content/dam/xilinx/support/documents/sw_manuals/xilinx2022_1/ug1119-vivado-creating-packaging-ip-tutorial.pdf)
 
-Keep in mind that all of the User IP Repo's included in the Stitched IP project (from `$FINN_HOST_BUILD_DIR` which is normally located under `/tmp/finn_dev_<username>`) need to also be brought in as IP Repo's to any project using the stitched IP.  It would be prudent to copy those IP repos to an appropriate archive location. You should also set the
-`FINN_ROOT` environment variable to point to the compiler installation directory, as some of the build scripts will
-use this to access various components. Alternatively, if you don't want to copy all of the dependencies, you can ask FINN to generate the IP-XACT component with a synthesized .dcp checkpoint by passing the [stitched_ip_gen_dcp=True](https://finn-dev.readthedocs.io/en/latest/source_code/finn.builder.html#finn.builder.build_dataflow_config.DataflowBuildConfig.stitched_ip_gen_dcp) option as part of the build configuration.
+Keep in mind that all of the User IP Repo's included in the Stitched IP project (from `$FINN_BUILD_DIR`, by default `/tmp/finn_build_<uid>`) need to also be brought in as IP Repo's to any project using the stitched IP.  It would be prudent to copy those IP repos to an appropriate archive location. The build scripts name FINN's own sources
+(finn-rtllib, finn-hlslib) by absolute path, in the checkout and in `FINN_HOME` (by default `~/.finn`), so keep those in place too. Alternatively, if you don't want to copy all of the dependencies, you can ask FINN to generate the IP-XACT component with a synthesized .dcp checkpoint by passing the [stitched_ip_gen_dcp=True](https://finn-dev.readthedocs.io/en/latest/source_code/finn.builder.html#finn.builder.build_dataflow_config.DataflowBuildConfig.stitched_ip_gen_dcp) option as part of the build configuration.

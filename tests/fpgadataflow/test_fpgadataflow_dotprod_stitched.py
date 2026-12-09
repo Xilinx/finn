@@ -29,7 +29,7 @@ from qonnx.transformation.general import GiveUniqueNodeNames
 from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
 from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
-from test_fpgadataflow_dotprod import CLK_NS, LAYERS, PART, PART_DSP58, fc
+from test_fpgadataflow_dotprod import CLK_NS, LAYERS, PART, PART_DSP48E1, PART_DSP58, fc
 from typing import Any
 
 import finn.core.onnx_exec as oxe
@@ -87,12 +87,13 @@ def fold(model: ModelWrapper, name: str, impl: str, mem_mode: str, part: str) ->
     inst.set_nodeattr("SIMD", simd)
     inst.set_nodeattr("PE", pe)
     inst.set_nodeattr("mem_mode", mem_mode)
-    inst.set_nodeattr("preferred_impl_style", impl)
+    inst.set_nodeattr("preferred_impl_style", "rtl" if impl == "fabric" else impl)
     model = model.transform(SpecializeLayers(part))
-    if impl == "rtl":
+    if impl in ("rtl", "fabric"):
         inst = getCustomOp(model.get_nodes_by_op_type("DotProd_rtl")[0])
         inst.set_nodeattr("TH", th)
         inst.set_nodeattr("Lanes", lanes)
+        inst.set_nodeattr("dotpImpl", "fabric" if impl == "fabric" else "dsp")
     return model
 
 
@@ -142,6 +143,8 @@ CASES = [
     ("fc", "rtl", "external_mem", PART),
     ("fc_th", "rtl", "external_mem", PART),
     ("conv", "rtl", "external_mem", PART_DSP58),
+    # a 2-bit weight beat: fetch_weights packs several beats per byte
+    ("fc_subbyte", "rtl", "external_mem", PART),
 ]
 
 
@@ -190,23 +193,30 @@ def dynamic_fc(vecs: list[int], k: int, mh: int) -> tuple[ModelWrapper, dict[str
     return model, inp
 
 
+# (backend, part, PE): PE = MH = 6 loads every output column per beat
+DYNAMIC = [("hls", PART, 2), ("rtl", PART, 2), ("rtl", PART_DSP48E1, 6)]
+
+
 @pytest.mark.fpgadataflow
 @pytest.mark.vivado
 @pytest.mark.slow
-@pytest.mark.parametrize("impl", ["hls", "rtl"])
-def test_fpgadataflow_dotprod_stitched_dynamic(impl: str) -> None:
+@pytest.mark.parametrize(
+    "case", DYNAMIC, ids=["%s-%s-pe%d" % (c[0], c[1][:7], c[2]) for c in DYNAMIC]
+)
+def test_fpgadataflow_dotprod_stitched_dynamic(case: tuple[str, str, int]) -> None:
     """One matrix per (batch, head): the dynamic loader takes each matrix
     and replays it for the vectors of its group."""
+    impl, part, pe = case
     model, inp = dynamic_fc([2, 2, 3], 8, 6)
     x, w = inp[model.graph.input[0].name], inp[model.graph.input[1].name]
     y = run(model, inp)
     assert np.array_equal(y, np.matmul(x, w)), "Python execution of dynamic weights"
     inst = getCustomOp(model.graph.node[0])
     inst.set_nodeattr("SIMD", 4)
-    inst.set_nodeattr("PE", 2)
+    inst.set_nodeattr("PE", pe)
     inst.set_nodeattr("preferred_impl_style", impl)
-    model = model.transform(SpecializeLayers(PART))
-    model = stitch(model, PART)
+    model = model.transform(SpecializeLayers(part))
+    model = stitch(model, part)
     assert np.array_equal(run(model, inp), y), "stitched IP differs from the Python execution"
 
 
@@ -271,9 +281,12 @@ def test_fpgadataflow_dotprod_stitched_chain(chain: list[tuple[str, int, int, st
 
 
 # (layer, backend, part, attributes): pumped compute (dotp_axi on ap_clk2x)
-# and pumped memory (the memstream on ap_clk2x, half-width lines)
+# and pumped memory (the memstream on ap_clk2x, half-width lines); mem_mode
+# is the weight source (internal_decoupled unless given)
 PUMPED = [
     ("fc", "rtl", PART_DSP58, {"pumpedCompute": 1}),
+    ("fc", "rtl", PART_DSP48E1, {"pumpedCompute": 1}),
+    ("fc", "rtl", PART_DSP58, {"pumpedCompute": 1, "mem_mode": "external_mem"}),
     ("conv", "rtl", PART, {"pumpedCompute": 1, "pumpedMemory": 1}),
     ("depthwise_window", "rtl", PART, {"pumpedCompute": 1}),
     ("fc", "hls", PART, {"pumpedMemory": 1}),
@@ -284,7 +297,12 @@ PUMPED = [
 @pytest.mark.vivado
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    "case", PUMPED, ids=["-".join([c[0], c[1]] + sorted(c[3])) for c in PUMPED]
+    "case",
+    PUMPED,
+    ids=[
+        "-".join([c[0], c[1], c[2][:7]] + sorted(c[3][k] if k == "mem_mode" else k for k in c[3]))
+        for c in PUMPED
+    ],
 )
 def test_fpgadataflow_dotprod_stitched_pumped(case: tuple[str, str, str, dict]) -> None:
     """Pumped layers in a stitched IP with an ap_clk2x input."""
@@ -292,13 +310,25 @@ def test_fpgadataflow_dotprod_stitched_pumped(case: tuple[str, str, str, dict]) 
     model = prepare(name)
     inp = random_input(model)
     y = run(model, inp)
-    model = fold(model, name, impl, "internal_decoupled", part)
+    attrs = dict(attrs)
+    model = fold(model, name, impl, attrs.pop("mem_mode", "internal_decoupled"), part)
     inst = getCustomOp(model.graph.node[0])
     for k, v in attrs.items():
         inst.set_nodeattr(k, v)
     assert inst.get_verilog_top_module_intf_names()["clk2x"] == ["ap_clk2x"]
     model = stitch(model, part)
     assert np.array_equal(run(model, inp), y), "stitched IP differs from the Python execution"
+
+
+@pytest.mark.fpgadataflow
+def test_dotprod_pumped_tiled_rejected() -> None:
+    """Pumped compute with tiling (TH > 1) is a configuration error, as it
+    was for the legacy tiled RTL layer."""
+    model = fold(prepare("fc_th"), "fc_th", "rtl", "internal_decoupled", PART)
+    inst = getCustomOp(model.graph.node[0])
+    assert inst.get_config_errors() == []
+    inst.set_nodeattr("pumpedCompute", 1)
+    assert inst.get_config_errors() == ["pumpedCompute needs SIMD > 1 and no tiling"]
 
 
 @pytest.mark.fpgadataflow

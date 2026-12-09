@@ -29,8 +29,8 @@ from finn.transformation.fpgadataflow.set_fifo_depths import InsertAndSetFIFODep
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.transformation.streamline import Streamline
 from finn.util.basic import get_finn_root
-from finn.util.test import tree_model_test
 from finn.util.torch_hw_modules import PWPolyFActivation
+from finn_test_helpers import tree_model_test
 
 TEST_FPGA_PART = "xcvc1902-vsva2197-2MP-e-S"
 NON_VERSAL_FPGA_PART = "xczu3eg-sbva484-1-e"
@@ -258,7 +258,7 @@ def test_fpgadataflow_pwpolyf_infer(pattern, expected_func, degree):
     if pattern == "export":
         mod = PWPolyFActivation(expected_func, K=3, degree=degree).eval()
         with tempfile.NamedTemporaryFile(suffix=".onnx") as f:
-            export_qonnx(mod, torch.randn(1, num_channels), f.name)
+            export_qonnx(mod, torch.randn(1, num_channels), f.name, dynamo=False)
             model = ModelWrapper(f.name)
         assert model.graph.node[0].op_type == "PWPolyFunction"
     elif pattern in ["Gelu", "Sigmoid", "Tanh"]:

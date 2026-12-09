@@ -6,7 +6,7 @@
  *
  * @description
  *	Runs a set of geometries (2D, 1D with token tables, single fold, no leading
- *	padding, counters at a power of 2, no padding at all) for both EAGER
+ *	padding, counters at a power of 2, pads beyond the image size, no padding at all) for both EAGER
  *	settings in two modes:
  *	  - continuous:	Always ready output.
  *	  - random:	Input bubbles, output back-pressure, and idle gaps before each frame.
@@ -221,7 +221,7 @@ module pad_tb;
 	end
 
 	// Test configurations: X/Y image size, W/E/N/S padding, channels, PE, element bits, tokens
-	localparam int unsigned  NUM_CONFIGS = 9;
+	localparam int unsigned  NUM_CONFIGS = 10;
 	typedef struct {
 		int unsigned  xi, yi, pw, pe, pn, ps, nch, simd, bits;
 		bit  tokens;
@@ -235,7 +235,8 @@ module pad_tb;
 		'{ xi: 4, yi: 1, pw: 1, pe: 0, pn: 0, ps: 0, nch: 3, simd: 1, bits: 16, tokens: 1 },  // 1D, tokens, left only
 		'{ xi: 2, yi: 2, pw: 1, pe: 1, pn: 1, ps: 1, nch: 8, simd: 2, bits: 12, tokens: 0 },  // 2D, minimal image
 		'{ xi: 7, yi: 3, pw: 1, pe: 0, pn: 1, ps: 0, nch: 2, simd: 1, bits:  8, tokens: 0 },  // 2D, image ends at a power of 2 (8 columns, 4 rows)
-		'{ xi: 3, yi: 2, pw: 0, pe: 0, pn: 0, ps: 0, nch: 4, simd: 2, bits:  8, tokens: 0 }   // no padding: pass-through
+		'{ xi: 3, yi: 2, pw: 0, pe: 0, pn: 0, ps: 0, nch: 4, simd: 2, bits:  8, tokens: 0 },  // no padding: pass-through
+		'{ xi: 3, yi: 3, pw: 3, pe: 4, pn: 3, ps: 1, nch: 2, simd: 1, bits:  8, tokens: 0 }   // pads beyond the image size
 	};
 
 	localparam int unsigned  NUM_TESTS = NUM_CONFIGS * 2 * 2;
@@ -262,8 +263,8 @@ module pad_tb;
 		automatic int unsigned  total = 0;
 		@(posedge clk iff &done);
 		for(int unsigned  i = 0; i < NUM_TESTS; i++)  total += test_errors[i];
-		if(total == 0)  $display("PASS: all %0d padding tests passed.", NUM_TESTS);
-		else            $display("FAIL: %0d errors.", total);
+		if(total == 0)  $display("RESULT PASS checks=%0d", NUM_TESTS);
+		else            $display("RESULT FAIL errors=%0d", total);
 		$finish;
 	end
 
@@ -271,7 +272,7 @@ module pad_tb;
 	initial begin
 		#20ms;
 		$error("Timeout, tests did not complete (%b).", done);
-		$display("FAIL: timeout.");
+		$display("RESULT FAIL timeout");
 		$finish;
 	end
 

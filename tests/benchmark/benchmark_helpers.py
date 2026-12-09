@@ -21,17 +21,18 @@ from finn.util.basic import (
     slash_part_map,
     vitis_part_map,
 )
+from finn.util.paths import scratch
 
 
 def benchmark_root():
     """Absolute path to the ``tests/benchmark`` suite root.
 
-    Anchored on ``FINN_ROOT`` so the suite resolves its models/configs/goldens
+    Anchored on this file so the suite resolves its models/configs/goldens
     independently of the process working directory (several tests historically
     used a bare ``"tests/benchmark/"`` relative path, which only worked when
     pytest happened to run from the repo root).
     """
-    return os.path.join(os.environ["FINN_ROOT"], "tests", "benchmark")
+    return os.path.dirname(os.path.abspath(__file__))
 
 
 def verification_io_dir():
@@ -269,7 +270,7 @@ def estimate_build(tag, configure, model_file):
     same model from building it twice."""
     prefix = f"est_{tag}_"
     report = "report/estimate_network_performance.json"
-    with open(os.path.join(os.environ["FINN_BUILD_DIR"], prefix + "lock"), "w") as lock:
+    with open(os.path.join(str(scratch()), prefix + "lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         output_dir = find_cached_build(prefix)
         if output_dir is None or not os.path.isfile(os.path.join(output_dir, report)):
@@ -393,7 +394,7 @@ def _git_commit():
     try:
         out = subprocess.check_output(
             ["git", "rev-parse", "HEAD"],
-            cwd=os.environ.get("FINN_ROOT"),
+            cwd=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
             stderr=subprocess.DEVNULL,
         )
         return out.decode().strip()

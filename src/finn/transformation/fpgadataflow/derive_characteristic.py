@@ -45,9 +45,14 @@ The flow, as ``step_set_fifo_depths`` runs it:
 This module holds steps 1 and 2.
 """
 
-import qonnx.custom_op.registry as registry
-from qonnx.transformation.base import NodeLocalTransformation, Transformation
+from __future__ import annotations
 
+from onnx import NodeProto
+from qonnx.core.modelwrapper import ModelWrapper
+from qonnx.transformation.base import NodeLocalTransformation, Transformation
+from typing import TYPE_CHECKING, cast
+
+from finn.transformation.fpgadataflow.compressor_cache import WriteCompressorCache
 from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import get_tree_model
 from finn.transformation.fpgadataflow.hlssynth_ip import HLSSynthIP
 from finn.transformation.fpgadataflow.prepare_ip import _codegen_single_node
@@ -55,7 +60,11 @@ from finn.transformation.fpgadataflow.replace_verilog_relpaths import (
     ReplaceVerilogRelPaths,
 )
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
-from finn.util.fpgadataflow import is_hls_node, is_rtl_node
+from finn.util.fpgadataflow import get_hw_custom_op, is_hls_node, is_rtl_node
+
+if TYPE_CHECKING:
+    from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
+    from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
 
 #: Ops that are never characterized: the fork and the FIFOs themselves. Joins
 #: are not characterized either, see ``is_stream_join``.
@@ -66,7 +75,7 @@ _UNCHARACTERIZED_OPS = [
 ]
 
 
-def is_stream_join(node):
+def is_stream_join(node: NodeProto | None) -> bool:
     """True if ``node`` merges two streamed inputs into one output: an
     elementwise binary operation (``ElementwiseAdd``, ``ElementwiseMul``, ...)
     whose inputs are *both* streams. Joins are not characterized: rtlsim
@@ -78,11 +87,11 @@ def is_stream_join(node):
         return False
     if len(node.input) < 2:
         return False
-    inst = registry.getCustomOp(node)
+    inst = get_hw_custom_op(node)
     return inst.get_nodeattr("lhs_style") == "input" and inst.get_nodeattr("rhs_style") == "input"
 
 
-def needs_rtlsim_characterization(node, only_without_tree_model=False):
+def needs_rtlsim_characterization(node: NodeProto, only_without_tree_model: bool = False) -> bool:
     """True if ``DeriveTokenAccessVectors`` characterizes ``node`` with rtlsim:
     an HLS or RTL node that is characterized at all (not a fork, a FIFO or a
     join) and, with ``only_without_tree_model``, has no tree model."""
@@ -91,7 +100,7 @@ def needs_rtlsim_characterization(node, only_without_tree_model=False):
     if node.op_type in _UNCHARACTERIZED_OPS or is_stream_join(node):
         return False
     if only_without_tree_model:
-        return get_tree_model(registry.getCustomOp(node)) is None
+        return get_tree_model(get_hw_custom_op(node)) is None
     return True
 
 
@@ -107,21 +116,24 @@ class JustInTimeSynthesize(Transformation):
       for ``heuristic_analytical``.
     """
 
-    def __init__(self, part, clk_period, only_without_tree_model=False):
+    def __init__(self, part: str, clk_period: float, only_without_tree_model: bool = False) -> None:
         super().__init__()
         self.part = part
         self.clk_period = clk_period
         self.only_without_tree_model = only_without_tree_model
 
-    def _nodes(self, model):
+    def _nodes(self, model: ModelWrapper) -> list[NodeProto]:
         return [
             node
             for node in model.graph.node
             if needs_rtlsim_characterization(node, self.only_without_tree_model)
-            and registry.getCustomOp(node).get_nodeattr("io_chrc_in") == ""
+            and get_hw_custom_op(node).get_nodeattr("io_chrc_in") == ""
         ]
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
+        # the generated HDL names the cache of the compressor trees (fabric
+        # dot products fail elaboration without it), as in PrepareIP
+        model = model.transform(WriteCompressorCache(self.part))
         hls_synth = HLSSynthIP(self.part)
         for node in self._nodes(model):
             _codegen_single_node(node, model, self.part, self.clk_period)
@@ -130,9 +142,10 @@ class JustInTimeSynthesize(Transformation):
 
         model = model.transform(ReplaceVerilogRelPaths())
         for node in self._nodes(model):
-            inst = registry.getCustomOp(node)
+            inst = get_hw_custom_op(node)
             if inst.get_nodeattr("rtlsim_so") == "":
-                inst.prepare_rtlsim()
+                # an HLS or RTL node (needs_rtlsim_characterization)
+                cast("HLSBackend | RTLBackend", inst).prepare_rtlsim()
                 assert inst.get_nodeattr("rtlsim_so") != "", (
                     "Failed to prepare rtlsim for %s, no rtlsim_so attribute found." % node.name
                 )
@@ -159,17 +172,19 @@ class DeriveTokenAccessVectors(NodeLocalTransformation):
       pass treats them as transparent.
     """
 
-    def __init__(self, strategy, num_workers=None, rtlsim_fallback=True):
+    def __init__(
+        self, strategy: str, num_workers: int | None = None, rtlsim_fallback: bool = True
+    ) -> None:
         super().__init__(num_workers=num_workers)
         assert rtlsim_fallback or strategy == "tree_model", "only tree_model can skip rtlsim"
         self.strategy = strategy
         self.rtlsim_fallback = rtlsim_fallback
 
-    def applyNodeLocal(self, node):
+    def applyNodeLocal(self, node: NodeProto) -> tuple[NodeProto, bool]:
         op_type = node.op_type
         if is_hls_node(node) or is_rtl_node(node):
             try:
-                inst = registry.getCustomOp(node)
+                inst = get_hw_custom_op(node)
                 # Forks, joins and FIFOs get no TAV; the sizing pass treats
                 # them as transparent.
                 if op_type in _UNCHARACTERIZED_OPS or is_stream_join(node):

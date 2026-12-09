@@ -10,9 +10,10 @@
 import numpy as np
 import os
 
+from finn import resources
 from finn.custom_op.fpgadataflow.hwsoftmax import HWSoftmax
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
-from finn.util.basic import arith_rtl_files, fifo_rtl_files
+from finn.util.basic import arith_rtl_files, fifo_rtl_files, tcl_list
 
 
 class HWSoftmax_rtl(HWSoftmax, RTLBackend):
@@ -39,7 +40,7 @@ class HWSoftmax_rtl(HWSoftmax, RTLBackend):
         ]
 
     def generate_hdl(self, model, fpgapart, clk):
-        rtllib_dir = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/softmax_rtl/")
+        rtllib_dir = resources.join("rtllib", "softmax_rtl/")
         template_path = rtllib_dir + "softmax_wrapper_template.v"
         simd = self.get_nodeattr("SIMD")
         topname = self.get_verilog_top_module_name()
@@ -88,7 +89,7 @@ class HWSoftmax_rtl(HWSoftmax, RTLBackend):
     def get_rtl_file_list(self, abspath=False):
         if abspath:
             code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen") + "/"
-            rtllib_dir = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/softmax_rtl/")
+            rtllib_dir = resources.join("rtllib", "softmax_rtl/")
         else:
             code_gen_dir = ""
             rtllib_dir = ""
@@ -104,7 +105,7 @@ class HWSoftmax_rtl(HWSoftmax, RTLBackend):
     def code_generation_ipi(self):
         cmd = []
         for f in self.get_rtl_file_list(abspath=True):
-            cmd.append("add_files -norecurse %s" % f)
+            cmd.append("add_files -norecurse %s" % tcl_list(f))
         cmd.append(
             "create_bd_cell -type module -reference %s %s"
             % (self.get_nodeattr("gen_top_module"), self.onnx_node.name)
