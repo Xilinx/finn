@@ -108,7 +108,7 @@ NOTES: dict[str, ReleaseNote] = {
         differs="cannot initialize URAM-backed arrays.",
         finn_does=(
             "refuses URAM constants embedded in the design (mem_mode internal_embedded): "
-            "thresholds, lookup tables, elementwise operands."
+            "lookup tables and elementwise operands."
         ),
     ),
     "no-v80": ReleaseNote(
