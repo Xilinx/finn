@@ -12,7 +12,10 @@
 
 import numpy as np
 import warnings
-from qonnx.core.datatype import DataType
+from onnx import GraphProto, NodeProto
+from qonnx.core.datatype import BaseDataType, DataType
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
@@ -20,10 +23,10 @@ from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 class LayerNorm(HWCustomOp):
     """Abstraction layer for HW implementation of the LayerNorm layer."""
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = super().get_nodeattr_types()
         my_attrs.update(
             {
@@ -41,7 +44,7 @@ class LayerNorm(HWCustomOp):
         )
         return my_attrs
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         node = self.onnx_node
         # Get tensor values
         in_values = context[node.input[0]]
@@ -56,13 +59,13 @@ class LayerNorm(HWCustomOp):
         out_act = (x - mean) / np.sqrt(var + self.get_nodeattr("epsilon"))
         context[node.output[0]] = out_act.astype(np.float32).reshape(oshape)
 
-    def get_normal_input_shape(self, ind=0):
+    def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         return tuple(self.get_nodeattr("ifm_dim"))
 
-    def get_normal_output_shape(self, ind=0):
+    def get_normal_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         return self.get_normal_input_shape()
 
-    def get_folded_input_shape(self, ind=0):
+    def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         normal_ishape = list(self.get_normal_input_shape())
         simd = self.get_nodeattr("SIMD")
         assert normal_ishape[-1] % simd == 0, "SIMD must divide into input dimension"
@@ -70,25 +73,25 @@ class LayerNorm(HWCustomOp):
         folded_ishape = normal_ishape[:-1] + [fold, simd]
         return tuple(folded_ishape)
 
-    def get_folded_output_shape(self, ind=0):
+    def get_folded_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         return self.get_folded_input_shape()
 
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         """One beat per cycle, so a frame costs its number of beats."""
         return int(np.prod(self.get_folded_input_shape()[:-1]))
 
-    def get_input_datatype(self, ind=0):
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         """Returns FINN DataType of input."""
         if ind == 0:
             return DataType[self.get_nodeattr("inputDataType")]
         else:
             raise Exception("Undefined input ind for this layer type")
 
-    def get_output_datatype(self, ind=0):
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         """Returns FINN DataType of output."""
         return DataType[self.get_nodeattr("outputDataType")]
 
-    def infer_node_datatype(self, model):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         node = self.onnx_node
         idt = model.get_tensor_datatype(node.input[0])
         if idt != self.get_input_datatype():
@@ -103,12 +106,12 @@ class LayerNorm(HWCustomOp):
         odt = self.get_output_datatype()
         model.set_tensor_datatype(node.output[0], odt)
 
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         i_bits = self.get_input_datatype().bitwidth()
         in_width = i_bits * self.get_nodeattr("SIMD")
         return in_width
 
-    def get_outstream_width(self, ind=0):
+    def get_outstream_width(self, ind: int = 0) -> int:
         o_bits = self.get_output_datatype().bitwidth()
         out_width = o_bits * self.get_nodeattr("SIMD")
         return out_width

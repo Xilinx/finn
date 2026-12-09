@@ -3,7 +3,10 @@
 
 import numpy as np
 import warnings
-from qonnx.core.datatype import DataType
+from onnx import GraphProto, NodeProto
+from qonnx.core.datatype import BaseDataType, DataType
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
@@ -11,7 +14,7 @@ from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 class SelectToken(HWCustomOp):
     """Select one token vector from a sequence of token vectors."""
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = super().get_nodeattr_types()
         my_attrs.update(
             {
@@ -25,34 +28,34 @@ class SelectToken(HWCustomOp):
         )
         return my_attrs
 
-    def get_normal_input_shape(self, ind=0):
+    def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         if ind != 0:
             raise ValueError("SelectToken only has one input")
         return (1, self.get_nodeattr("NumTokens"), self.get_nodeattr("NumChannels"))
 
-    def get_folded_input_shape(self, ind=0):
+    def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         normal_shape = self.get_normal_input_shape(ind)
         simd = self.get_nodeattr("SIMD")
         num_channels = normal_shape[-1]
         assert num_channels % simd == 0, "SIMD must divide NumChannels"
         return normal_shape[:-1] + (num_channels // simd, simd)
 
-    def get_normal_output_shape(self, ind=0):
+    def get_normal_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         return (1, self.get_nodeattr("NumChannels"))
 
-    def get_folded_output_shape(self, ind=0):
+    def get_folded_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         normal_shape = self.get_normal_output_shape(ind)
         simd = self.get_nodeattr("SIMD")
         num_channels = normal_shape[-1]
         assert num_channels % simd == 0, "SIMD must divide NumChannels"
         return normal_shape[:-1] + (num_channels // simd, simd)
 
-    def make_shape_compatible_op(self, model):
+    def make_shape_compatible_op(self, model: ModelWrapper) -> NodeProto:
         ishape = tuple(model.get_tensor_shape(self.onnx_node.input[0]))
         assert ishape == self.get_normal_input_shape(), "Unexpected input shape for token sequence"
         return super().make_const_shape_op(self.get_normal_output_shape())
 
-    def infer_node_datatype(self, model):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         node = self.onnx_node
         attr_idt = None
         if self.get_nodeattr("inputDataType") != "":
@@ -66,23 +69,23 @@ class SelectToken(HWCustomOp):
         self.set_nodeattr("outputDataType", idt.name)
         model.set_tensor_datatype(node.output[0], idt)
 
-    def get_input_datatype(self, ind=0):
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         return DataType[self.get_nodeattr("inputDataType")]
 
-    def get_output_datatype(self, ind=0):
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         odt = self.get_nodeattr("outputDataType")
         return self.get_input_datatype(ind) if odt == "" else DataType[odt]
 
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         return self.get_input_datatype().bitwidth() * self.get_nodeattr("SIMD")
 
-    def get_outstream_width(self, ind=0):
+    def get_outstream_width(self, ind: int = 0) -> int:
         return self.get_output_datatype().bitwidth() * self.get_nodeattr("SIMD")
 
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         return int(np.prod(self.get_folded_input_shape()[:-1]))
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         node = self.onnx_node
         token_index = self.get_nodeattr("TokenIndex")
         num_tokens = self.get_nodeattr("NumTokens")
