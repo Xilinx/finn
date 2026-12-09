@@ -302,7 +302,7 @@ class HWCustomOp(CustomOp):
 
         self.set_nodeattr("cycles_rtlsim", total_cycle_count)
 
-    def verify_node(self) -> list[str] | None:  # type: ignore[override]
+    def verify_node(self) -> list[str] | None:
         """Can be implemented to verify that all attributes the node needs
         are there and that particular attributes are set correctly. Can also
         check if the number of inputs is equal to the expected number."""
