@@ -196,6 +196,14 @@ RUN echo '. /etc/profile.d/finn.sh' >> /etc/bash.bashrc
 COPY --chmod=0755 docker/identity.py /usr/local/bin/finn-identity
 COPY --chmod=0644 uv.lock /opt/finn/uv.lock
 COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/finn-entrypoint
+
+# No setuid or setgid programs. /etc/passwd and /etc/group are writable (above), so
+# with a setuid su any process in the container could add a uid-0 entry and become
+# root. The build fails if any are left; the finn stage repeats this after the runtimes.
+RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + && \
+    left=$(find / -xdev -perm /6000 -type f) && \
+    if [ -n "$left" ]; then echo "ERROR: setuid/setgid files remain:" $left >&2; exit 1; fi
+
 # tini reaps zombies as PID 1 for all container commands.
 ENTRYPOINT ["/usr/bin/tini", "--", "finn-entrypoint"]
 CMD ["bash"]
@@ -216,6 +224,10 @@ RUN --mount=type=bind,source=docker/runtimes,target=/tmp/runtimes \
     --mount=type=bind,source=docker/install-runtimes.sh,target=/tmp/install-runtimes.sh \
     --mount=type=cache,target=/var/cache/finn-runtimes \
     sh /tmp/install-runtimes.sh
+# No setuid or setgid programs from the runtimes either (see the base stage).
+RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + && \
+    left=$(find / -xdev -perm /6000 -type f) && \
+    if [ -n "$left" ]; then echo "ERROR: setuid/setgid files remain:" $left >&2; exit 1; fi
 USER agent
 
 
