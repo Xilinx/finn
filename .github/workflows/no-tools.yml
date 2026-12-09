@@ -62,11 +62,8 @@ jobs:
           EOF
 
       - name: Tests that need no tools, against the installed package
+        # No FINN_ROOT: FINN finds its files as a user's wheel install does.
         working-directory: ${{ runner.temp }}
-        env:
-          # Only for tests that still read the checkout's files (notebooks, benchmarks, an
-          # RTL source), until FINN_ROOT is removed. FINN itself runs from the wheel.
-          FINN_ROOT: ${{ github.workspace }}
         run: |
           pytest -c "$GITHUB_WORKSPACE/pyproject.toml" --rootdir "$GITHUB_WORKSPACE" \
             "$GITHUB_WORKSPACE/tests" -p no:cacheprovider --dist=loadgroup -n auto \
@@ -103,8 +100,6 @@ jobs:
 
       - name: Front end, streamlining and transformations
         working-directory: ${{ runner.temp }}
-        env:
-          FINN_ROOT: ${{ github.workspace }}
         run: |
           pytest -c "$GITHUB_WORKSPACE/pyproject.toml" --rootdir "$GITHUB_WORKSPACE" \
             "$GITHUB_WORKSPACE/tests" -p no:cacheprovider --dist=loadgroup -n auto \
