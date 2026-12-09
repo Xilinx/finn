@@ -48,6 +48,7 @@ from typing import Dict, Optional, Sequence, Tuple, Union
 from finn import resources
 from finn.resources.prepare import GOLDEN_FILES, golden_dir
 from finn.util.data_packing import finnpy_to_packed_bytearray
+from finn.util.fpga_part import fabric_generation
 from finn.util.fpgadataflow import get_hw_custom_op
 from finn.util.launcher import (
     TOOL_DIR_ENV,
@@ -534,11 +535,9 @@ def memutil(
 
 
 def is_versal(fpgapart: str) -> bool:
-    """Returns whether board is part of the Versal family"""
-    return fpgapart[0:4] in ["xcvc", "xcve", "xcvp", "xcvm", "xqvc", "xqvm"] or fpgapart[0:5] in [
-        "xqrvc",
-        "xcv80",
-    ]
+    """Whether the part has a Versal fabric (any family, Gen 1 or Gen 2), by
+    its Vivado architecture (``finn.util.fpga_part``)."""
+    return fabric_generation(fpgapart) == "versal"
 
 
 def least_divisor_at_most(n: int, max_quotient: int) -> int:
@@ -553,13 +552,13 @@ def least_divisor_at_most(n: int, max_quotient: int) -> int:
     return n  # n always divides itself
 
 
+#: DSP slice of each fabric generation
+DSP_BLOCKS = {"7series": "DSP48E1", "ultrascale": "DSP48E2", "versal": "DSP58"}
+
+
 def get_dsp_block(fpgapart: str) -> str:
-    if is_versal(fpgapart):
-        return "DSP58"
-    elif fpgapart[2] == "7":
-        return "DSP48E1"
-    else:
-        return "DSP48E2"
+    """The DSP slice of the part's fabric generation."""
+    return DSP_BLOCKS[fabric_generation(fpgapart)]
 
 
 #: VERSION parameter of the DSP-based RTL cores (dotp.sv, requant.sv) per DSP block
