@@ -307,8 +307,7 @@ class Requant_rtl(Requant, RTLBackend):
         decoupled generation and, per loop iteration, by
         ``FINNLoop.generate_params`` (which sets the per-iteration initializers
         before calling this). ``fpgapart`` is required to resolve the DSP version
-        so the fixed-point layout matches the elaborated core. Returns the packed
-        ``params_words`` list for reuse by callers.
+        so the fixed-point layout matches the elaborated core.
         """
         assert fpgapart is not None, "Requant_rtl.generate_params requires fpgapart"
         info = self._derive_decoupled_widths(model, fpgapart)
@@ -318,7 +317,6 @@ class Requant_rtl(Requant, RTLBackend):
             params_words,
             info["params_stream_width"],
         )
-        return params_words
 
     def generate_hdl(self, model, fpgapart, clk):
         """Generate RTL code for the requant operation."""
@@ -559,7 +557,8 @@ class Requant_rtl(Requant, RTLBackend):
 
         # Emit memstream init file (.dat) via the shared generate_params path,
         # plus the packed words as .npy for standalone rtlsim.
-        params_words = self.generate_params(model, code_gen_dir, fpgapart)
+        self.generate_params(model, code_gen_dir, fpgapart)
+        params_words = self._pack_param_words(info)
         np.save(
             os.path.join(code_gen_dir, "params_words.npy"),
             np.array(params_words, dtype=object),
