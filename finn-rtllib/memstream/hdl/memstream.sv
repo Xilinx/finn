@@ -191,7 +191,9 @@ module memstream #(
 		// Stage #2+3: Memory Readout
 		logic  Rb3 = 0;
 		logic  Rs3 = 0;
-		data_t  Dat3 = 'x; /* absorbed register */
+		// Read pipeline merged into the RAM primitive: no initializers, see
+		// style_sv.md "Memory Read Pipelines"
+		data_t  Dat3; /* memory output register */
 		if(1) begin : blkMem
 			(* RAM_STYLE = RAM_STYLE *)
 			// Vivado maps a single-word memory to registers and drops its $readmemh
@@ -204,7 +206,7 @@ module memstream #(
 			// Execute Memory Operation
 			logic  Rb2 = 0;
 			logic  Rs2 = 0;
-			data_t  Dat2 = 'x; /* absorbed register */
+			data_t  Dat2; /* memory read latch */
 			always_ff @(posedge clk) begin // Memory datapath without reset
 				if(Wr1)  Mem[Ptr1] <= Dat1;
 				Dat2 <= Mem[Ptr1];
@@ -336,7 +338,9 @@ module memstream #(
 		end : blkReplayQueue
 
 		//- Stage #1+2: Memory Access and Readout
-		data_t  Dat2 = 'x; /* absorbed register */
+		// Read pipeline merged into the RAM primitive: no initializers, see
+		// style_sv.md "Memory Read Pipelines"
+		data_t  Dat2; /* memory output register */
 		if(1) begin : blkMem
 			(* RAM_STYLE = RAM_STYLE *)
 			// Vivado maps a single-word memory to registers and drops its $readmemh
@@ -352,8 +356,6 @@ module memstream #(
 			//	- A config access flushes all uncommitted stream reads so that
 			//	  it never needs to stall.
 			uwire addr_t  addr1 = config_ce? config_address : aq_head;
-			// Deviation: no initializer as it would keep Vivado from absorbing
-			// the BRAM output register (Dat2), adding a fabric register per bit.
 			data_t  Dat1; /* memory read latch */
 			always_ff @(posedge clk) begin // Memory datapath without reset
 				if(en1) begin

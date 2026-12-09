@@ -110,7 +110,7 @@ How do I configure external mem_mode for weights?
     .. code-block:: json
 
         {
-            "MVAU_hls_1": {
+            "DotProd_hls_1": {
                 "PE": 16,
                 "SIMD": 16,
                 "mem_mode": "external"

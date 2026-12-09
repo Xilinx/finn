@@ -255,16 +255,23 @@ def check_shared(env, types):
     """Stop unless the checkout, FINN_HOME and the build directory lie on a filesystem
     the site's tools' hosts see: generated scripts name them, and a tool started
     elsewhere fails deep in a build without them."""
+    unseen = []
     for name in ("FINN_ROOT", "FINN_HOME", "FINN_BUILD_DIR"):
         found = subprocess.run(
             ["stat", "--file-system", "--format", "%T", env[name]], capture_output=True, text=True
         )
         kind = found.stdout.strip() or "an unknown filesystem"
         if kind not in types:
-            fail(
+            unseen.append((name, kind))
+    if unseen:
+        # All at once: fixing one only to meet the next costs a start per variable.
+        fail(
+            "\n".join(
                 f"{name}={env[name]} is on {kind}, but the site's tools run on hosts that see "
                 f"only {', '.join(types)} ({container.SITE}); set {name} to a directory there"
+                for name, kind in unseen
             )
+        )
 
 
 def release_image(image):

@@ -148,7 +148,7 @@ larger depth per edge.
 
 *Why:* a TAV has an arbitrary phase, so ``first write - first read`` is not the
 node's latency: a 64:1 width converter measures as writing one cycle after its
-first read, and an ``MVAU_rtl`` emits a feature map's outputs during the next
+first read, and a ``DotProd_rtl`` emits a feature map's outputs during the next
 feature map's window, so its TAV opens with writes whose inputs lie before the
 window. Taken as they are, outputs would precede the inputs that carry them and
 a branch of such nodes would look a feature map faster than it is. Neither pass
@@ -163,13 +163,13 @@ Node latency
 *What:* every characterized node's writes are delayed by
 ``TAV_PIPELINE_LATENCY`` (32 cycles) plus its tree model's ``extra_latency()``
 (``node_latency``), and in the causal pass held to the input blocks of its
-``input_blocks()`` (``block_writes``, e.g. the whole matrix of a dynamic
-``MVAU``). The pass also runs without latency, and the larger depth counts.
+``input_blocks()`` (``block_writes``, e.g. the whole matrix of a ``DotProd``
+with ``mem_mode = dynamic``). The pass also runs without latency, and the larger depth counts.
 
 *Why:* a TAV records the steady state at an arbitrary phase, so no latency is in
 it. In a chain that does not matter (producer and consumer move together), but
-where two paths meet (a join, a residual shortcut, the two operands of a dynamic
-``MVAU``) the slower path's latency is what the early input has to buffer. At
+where two paths meet (a join, a residual shortcut, the two operands of a
+``DotProd`` with dynamic weights) the slower path's latency is what the early input has to buffer. At
 fast foldings it is hundreds of tokens. 32 cycles is deliberately above the
 typical pipeline latency of a single node: an over-sized shortcut costs memory,
 an under-sized one throughput.
@@ -207,11 +207,11 @@ Burst floor
 edge's average rate (``burst_above_rate``).
 
 *Why:* the slack relaxation is average-rate arithmetic. A consumer that reads
-its frame in bursts (an MVAU reads ``SF`` words at the start of each output
-window, a sliding window generator reads rows) needs the burst buffered even
+its frame in bursts (a fully-connected ``DotProd`` takes the ``SF`` words of a
+vector and replays them for its output folds, a convolution reads rows) needs the burst buffered even
 when the average rate is matched; otherwise it stalls at every burst. This rule
 sizes most of the storage, and removing it costs the most throughput. Its known
-over-size: an MVAU at the pacer that reads its whole input in one burst right
+over-size: a ``DotProd`` at the pacer that reads its whole input in one burst right
 behind the graph input gets that burst buffered, although a saturating source
 would serve it directly.
 
@@ -224,8 +224,8 @@ what its own slack and the full FIFOs above the producer cover
 (``refill_floor``, ``upstream_cover``).
 
 *Why:* the slack relaxation gives up the producer's run-ahead, so the producer
-delivers just in time. Where its writes pause (a sliding window generator
-upstream re-reading rows at a frame boundary), the FIFO alone has to feed the
+delivers just in time. Where its writes pause (a convolution upstream
+re-reading the rows of its window at a frame boundary), the FIFO alone has to feed the
 consumer through the pause; the burst floor, an average-rate argument, does not
 see it.
 
@@ -278,8 +278,8 @@ early input of a join cannot be throttled without throttling the fork it came
 from, which starves the other branch, which is what the join is waiting for:
 a shortcut FIFO shorter than the long branch's occupancy deadlocks the design.
 For the same reason a node inside a branch cannot be made to wait while it is
-not reading (``FMPadding`` emitting padding rows, an MVAU between its read
-bursts).
+not reading (the pad stage of a convolution emitting padding rows, a
+``DotProd`` between its read bursts).
 
 Join window floor
 -----------------
@@ -292,8 +292,9 @@ the deadlock backlog and the paced backlog, plus ``JOIN_FLOOR_MARGIN`` (25 %).
 
 *Why:* a fork writes all its outputs together, so it stalls as soon as one
 branch is full. If the long branch reads many fork words before its first
-output reaches the join (a 48:1 width converter needs 48 words a word, an MVAU a
-whole vector, a sliding window a row and a pixel more than its output position),
+output reaches the join (a 48:1 width converter needs 48 words a word, a
+fully-connected ``DotProd`` a whole vector, a convolution the input rows of its
+window and a pixel more than its output position),
 the shortcut has to buffer all of them, or the fork stalls and the graph
 deadlocks. For full throughput it also has to buffer what the fork writes while
 the long branch's slowest node emits its block. The timeline pass misses this

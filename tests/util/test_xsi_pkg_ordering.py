@@ -28,8 +28,8 @@ from finn_xsi.srcutil import is_pkg_src, order_pkg_first, prj_text  # noqa: E402
     [
         # a generic *_pkg suffix should catch any new finn-rtllib
         # package without manually editing a whitelist
-        "/path/to/swg_pkg.sv",
-        "/path/to/mvu_pkg.v",
+        "/path/to/dotp_pkg.sv",
+        "/path/to/thresholding_pkg.v",
         "/path/to/some_other_pkg.sv",
         "foo_pkg.sv",
     ],
@@ -45,8 +45,8 @@ def test_is_pkg_src_does_not_match_non_pkg_or_header_files():
     assert not is_pkg_src("/path/to/foo.sv")
     assert not is_pkg_src("/path/to/foo.v")
     assert not is_pkg_src("/path/to/foo.vhd")
-    assert not is_pkg_src("/path/to/swg_pkg.svh")
-    assert not is_pkg_src("/path/to/swg_pkg_top.sv")
+    assert not is_pkg_src("/path/to/dotp_pkg.svh")
+    assert not is_pkg_src("/path/to/dotp_pkg_top.sv")
     assert not is_pkg_src("/path/to/_pkg.svh")
 
 
@@ -56,14 +56,14 @@ def test_order_pkg_first_floats_packages_and_is_stable():
     # the interleaved headers) must be preserved so dependency order survives
     source_list = [
         "/path/to/top.sv",
-        "/path/to/swg_pkg.sv",
+        "/path/to/dotp_pkg.sv",
         "/path/to/foo.vh",
-        "/path/to/mvu_pkg.v",
+        "/path/to/thresholding_pkg.v",
         "/path/to/bar.v",
     ]
     assert order_pkg_first(source_list) == [
-        "/path/to/swg_pkg.sv",
-        "/path/to/mvu_pkg.v",
+        "/path/to/dotp_pkg.sv",
+        "/path/to/thresholding_pkg.v",
         "/path/to/top.sv",
         "/path/to/foo.vh",
         "/path/to/bar.v",
@@ -81,12 +81,17 @@ def test_prj_names_sources_with_spaces_whole():
     """xelab reads a .prj line as words; a double-quoted path is one word."""
     lib = "/home/x/rtl lib"
     prj = prj_text(
-        [f"{lib}/mvu/mvu_pkg.sv", f"{lib}/fifo/hdl/fifo.sv", f"{lib}/inc/defs.vh", "/b/top.v"],
+        [
+            f"{lib}/dotp/hdl/dotp_pkg.sv",
+            f"{lib}/fifo/hdl/fifo.sv",
+            f"{lib}/inc/defs.vh",
+            "/b/top.v",
+        ],
         glbl="/opt/Xilinx 2025/glbl.v",
     )
     assert [shlex.split(line) for line in prj.splitlines()] == [
         ["verilog", "work", "/opt/Xilinx 2025/glbl.v"],
-        ["sv", "work", "--include", f"{lib}/inc", f"{lib}/mvu/mvu_pkg.sv"],
+        ["sv", "work", "--include", f"{lib}/inc", f"{lib}/dotp/hdl/dotp_pkg.sv"],
         ["sv", "work", "--include", f"{lib}/inc", f"{lib}/fifo/hdl/fifo.sv"],
         ["verilog", "work", "--include", f"{lib}/inc", "/b/top.v"],
     ]

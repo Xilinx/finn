@@ -28,8 +28,9 @@
 
 import os
 import re
+import shutil
 from dataclasses import dataclass
-from typing import Iterable, Tuple, Union
+from typing import Iterable, Mapping, Optional, Tuple, Union
 
 
 def _parse_vivado_utilization_report(report_path):
@@ -73,8 +74,8 @@ def _parse_vivado_utilization_report(report_path):
             r"^\|\s*Slice Registers\s*\|",
             r"^\|\s*Register as Flip Flop\s*\|",
         ],
-        # DSP patterns - generic to match DSP48E1, DSP48E2, DSP58, etc.
-        "DSP": [r"^\|\s*DSPs\s*\|", r"^\|\s*DSP48E\d*\s*\|", r"^\|\s*DSP58\s*\|"],
+        # Match DSP header, e.g. "DSPs" for UltraScale+ or "DSP Slices" for Versal.
+        "DSP": [r"^\|\s*DSPs\s*\|", r"^\|\s*DSP Slices\s*\|"],
         # BRAM patterns - provide raw counts, users can calculate combined BRAM if needed
         # RAMB36/FIFO* is the 36K count
         # RAMB18 is the 18K count
@@ -84,6 +85,8 @@ def _parse_vivado_utilization_report(report_path):
         "URAM": [r"^\|\s*URAM\s*\|", r"^\|\s*URAM288\s*\|"],
         # SRL patterns
         "SRL": [r"^\|\s*LUT as Shift Register\s*\|", r"^\|\s*SRLC\d+E\s*\|"],
+        # LUTs used as distributed RAM
+        "LUTRAM": [r"^\|\s*LUT as Distributed RAM\s*\|"],
     }
 
     lines = content.split("\n")
@@ -202,6 +205,54 @@ def _parse_ooc_metadata(metadata_path):
                     ret[key] = value
 
     return ret
+
+
+def synth_ooc_utilization(
+    top: str,
+    sources: Iterable[str],
+    part: str,
+    build_dir: str,
+    generics: Optional[Mapping[str, Union[int, str]]] = None,
+) -> dict:
+    """Synthesizes the module ``top`` out of context and returns its resource
+    counts as parsed by ``_parse_vivado_utilization_report`` (LUT, LUTRAM, SRL,
+    FF, DSP, BRAM_18K, BRAM_36K, URAM).
+
+    ``sources`` are SystemVerilog files, VHDL-2019 files (``.vhdl``) and
+    files the HDL reads during elaboration (``.idx``, ``.hex``, such as the
+    compressor schedule cache), which are copied into ``build_dir``, the
+    working directory of the run, to be found by plain name. ``generics``
+    override parameters of ``top`` (strings are passed quoted). The run, its
+    log and report stay in ``build_dir``.
+    """
+    # imported here: the launcher reads tool messages with this module
+    from finn.util.launcher import run_tool  # noqa: PLC0415
+
+    def generic(name: str, value: Union[int, str]) -> str:
+        return "%s=%s" % (name, '\\"%s\\"' % value if isinstance(value, str) else value)
+
+    tcl = []
+    for src in sources:
+        if src.endswith((".idx", ".hex")):
+            shutil.copy(src, build_dir)
+        elif src.endswith(".vhdl"):
+            tcl.append(f"read_vhdl -vhdl2019 {{{os.path.abspath(src)}}}")
+        else:
+            tcl.append(f"read_verilog -sv {{{os.path.abspath(src)}}}")
+    tcl.append(
+        "synth_design -mode out_of_context -top %s -part %s %s"
+        % (top, part, " ".join("-generic " + generic(n, v) for n, v in (generics or {}).items()))
+    )
+    tcl.append("report_utilization -file utilization.rpt")
+    tcl_file = os.path.join(build_dir, "synth_ooc.tcl")
+    with open(tcl_file, "w") as f:
+        f.write("\n".join(tcl) + "\n")
+    run_tool(
+        ["vivado", "-mode", "batch", "-nojournal", "-nolog", "-source", tcl_file],
+        cwd=build_dir,
+        replay=os.path.join(build_dir, "synth_ooc.sh"),
+    )
+    return _parse_vivado_utilization_report(os.path.join(build_dir, "utilization.rpt"))
 
 
 def parse_ooc_synth_results(report_dir):

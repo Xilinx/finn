@@ -424,7 +424,20 @@ def test_a_site_whose_tools_run_elsewhere_needs_shared_storage(tmp_path):
     tools = {"FINN_XILINX_PATH": str(root), "FINN_XILINX_VERSION": "2025.2"}
     site, *_ = kit(tmp_path)
     error = dry_run(tmp_path, env={**tools, "FINN_SITE": str(site)})
-    assert f"FINN_ROOT={REPO} is on {filesystem(REPO)}" in error
+    # Every path off the site's filesystems is named; which ones depends on where the
+    # checkout and the temporary directory live (a CI checkout is on NFS already).
+    paths = {
+        "FINN_ROOT": REPO,
+        "FINN_HOME": tmp_path / "home/.finn",
+        "FINN_BUILD_DIR": tmp_path / "build",
+    }
+    (tmp_path / "home/.finn").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "build").mkdir(exist_ok=True)
+    unseen = {name: path for name, path in paths.items() if filesystem(path) not in ("nfs", "nfs4")}
+    if not unseen:
+        pytest.skip("checkout and temporary directory are both on NFS")
+    for name, path in unseen.items():
+        assert f"{name}={path} is on {filesystem(path)}" in error
     assert "hosts that see only nfs, nfs4" in error
     # Without the tools nothing runs elsewhere.
     assert dry_run(tmp_path, "--no-tools", env={**tools, "FINN_SITE": str(site)})[1]

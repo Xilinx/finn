@@ -55,14 +55,6 @@ finn.custom\_op.fpgadataflow.concat
    :undoc-members:
    :show-inheritance:
 
-finn.custom\_op.fpgadataflow.convolutioninputgenerator
---------------------------------------------------------
-
-.. automodule:: finn.custom_op.fpgadataflow.convolutioninputgenerator
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
 finn.custom\_op.fpgadataflow.crop
 -----------------------------------
 
@@ -71,26 +63,18 @@ finn.custom\_op.fpgadataflow.crop
    :undoc-members:
    :show-inheritance:
 
+finn.custom\_op.fpgadataflow.dotprod
+------------------------------------
+
+.. automodule:: finn.custom_op.fpgadataflow.dotprod
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 finn.custom\_op.fpgadataflow.duplicatestreams
 ----------------------------------------------
 
 .. automodule:: finn.custom_op.fpgadataflow.duplicatestreams
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
-finn.custom\_op.fpgadataflow.fmpadding
----------------------------------------
-
-.. automodule:: finn.custom_op.fpgadataflow.fmpadding
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
-finn.custom\_op.fpgadataflow.fmpadding\_pixel
------------------------------------------------
-
-.. automodule:: finn.custom_op.fpgadataflow.fmpadding_pixel
    :members:
    :undoc-members:
    :show-inheritance:
@@ -134,15 +118,6 @@ finn.custom\_op.fpgadataflow.lookup
    :members:
    :undoc-members:
    :show-inheritance:
-
-finn.custom\_op.fpgadataflow.matrixvectoractivation
------------------------------------------------------
-
-.. automodule:: finn.custom_op.fpgadataflow.matrixvectoractivation
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
 
 finn.custom\_op.fpgadataflow.pool
 ----------------------------------
@@ -214,14 +189,6 @@ finn.custom\_op.fpgadataflow.upsampler
 -----------------------------------------------
 
 .. automodule:: finn.custom_op.fpgadataflow.upsampler
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
-finn.custom\_op.fpgadataflow.vectorvectoractivation
------------------------------------------------------
-
-.. automodule:: finn.custom_op.fpgadataflow.vectorvectoractivation
    :members:
    :undoc-members:
    :show-inheritance:

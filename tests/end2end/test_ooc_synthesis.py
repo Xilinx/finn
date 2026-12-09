@@ -12,6 +12,7 @@ import numpy as np
 from onnx import TensorProto, helper
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
+from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.general import GiveUniqueNodeNames
 from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
@@ -151,8 +152,13 @@ def test_ooc_synthesis():
     # infer and specialize layers
     model = model.transform(to_hw.InferThresholdingLayer())
     model = model.transform(to_hw.InferElementwiseBinaryOperation())
-    model = model.transform(to_hw.InferQuantizedMatrixVectorActivation())
+    model = model.transform(to_hw.InferDotProd())
     model = model.transform(SpecializeLayers(fpga_part))
+    # the 16x32 INT4 weights would fit LUTRAM: hold them in block RAM so that
+    # the parsed OOC results cover BRAM, too
+    for node in model.graph.node:
+        if node.op_type.startswith("DotProd"):
+            getCustomOp(node).set_nodeattr("ram_style", "block")
 
     # node-by-node rtlsim
     model = model.transform(GiveUniqueNodeNames())

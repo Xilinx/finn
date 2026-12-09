@@ -521,17 +521,16 @@ def run_all_config_checks(cfg: DataflowBuildConfig) -> Report:
             )
         )
 
-    if not cfg.standalone_thresholds:
+    if not cfg.standalone_thresholds or cfg.default_swg_exception:
         checks.append(
             _check(
-                "standalone_thresholds",
+                "deprecated_options",
                 Severity.WARNING,
                 False,
-                "standalone_thresholds=False: MatMul+MultiThreshold patterns will be fused "
-                "into MVAU with output activation, which cannot use RTL MVAU. In those cases "
-                "HLS MVAU will be used instead",
-                "Set standalone_thresholds=True if you want to make sure to always get the "
-                "RTL MVAU implementation",
+                "standalone_thresholds and default_swg_exception have no effect: activations "
+                "are always stand-alone layers after a DotProd layer, which also replaces the "
+                "sliding window generator whose FIFOs default_swg_exception capped",
+                "Remove standalone_thresholds and default_swg_exception from the configuration",
             )
         )
 

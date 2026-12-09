@@ -22,9 +22,9 @@ def _is_untyped_stream_node(model: ModelWrapper, node: NodeProto) -> bool:
     )
 
 
-# BIPOLAR streams carry -1 as bit 0 and +1 as bit 1, the encoding of BINARY. Binary
-# MVAUs take BIPOLAR inputs while the layout ops before them stay BINARY (see
-# InferBinaryMatrixVectorActivation), so the two meet on purpose.
+# BIPOLAR streams carry -1 as bit 0 and +1 as bit 1, the encoding of BINARY. XNOR
+# DotProd layers take BIPOLAR inputs while the layout ops before them stay BINARY
+# (see InferDotProd), so the two meet on purpose.
 _ONE_BIT_ENCODING = {"BINARY", "BIPOLAR"}
 
 

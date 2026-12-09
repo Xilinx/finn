@@ -105,9 +105,9 @@ def make_loop_modelwrapper(
     rhs_shape=[1],
     eltw_param_dtype="INT8",
     name_suffix="",
-    mvau_pe=2,
-    mvau_simd=2,
-    mvau_th=1,
+    dotp_pe=2,
+    dotp_simd=2,
+    dotp_th=1,
     helper_pe=2,
     weight_bitwidth=None,
     pumped_compute=False,
@@ -173,6 +173,23 @@ def make_loop_modelwrapper(
         helper.make_tensor_value_info(f"bias{name_suffix}", TensorProto.FLOAT, [1]),
     ]
 
+    def mm_node(inputs, outputs, name):
+        """A matrix-vector product of the loop body, its activation a separate
+        Thresholding layer."""
+        attrs = {
+            "Kind": "fc",
+            "IFMChannels": mw,
+            "OFMChannels": mh,
+            "SIMD": dotp_simd,
+            "PE": dotp_pe,
+            "TH": dotp_th,
+            "inputDataType": dtype.name,
+            "weightDataType": wdtype.name,
+            "outputDataType": "INT32",
+            "pumpedCompute": int(pumped_compute),
+        }
+        return create_node("DotProd_rtl", inputs, outputs, name, attrs)
+
     nodes = [
         create_node(
             "DuplicateStreams_hls",
@@ -187,24 +204,10 @@ def make_loop_modelwrapper(
                 "outFIFODepths": [2, 2],
             },
         ),
-        create_node(
-            "MVAU_rtl",
+        mm_node(
             [f"ifm_1{name_suffix}", f"weights0{name_suffix}"],
             [f"mm0_out{name_suffix}"],
-            f"MVAU_rtl_0{name_suffix}",
-            {
-                "MW": mw,
-                "MH": mh,
-                "SIMD": mvau_simd,
-                "PE": mvau_pe,
-                "TH": mvau_th,
-                "inputDataType": dtype.name,
-                "weightDataType": wdtype.name,
-                "outputDataType": "INT32",
-                "ActVal": 0,
-                "noActivation": 1,
-                "pumpedCompute": int(pumped_compute),
-            },
+            f"DotProd_rtl_0{name_suffix}",
         ),
         create_node(
             "Thresholding_rtl",
@@ -221,24 +224,10 @@ def make_loop_modelwrapper(
                 "numSteps": dtype.get_num_possible_values() - 1,
             },
         ),
-        create_node(
-            "MVAU_rtl",
+        mm_node(
             [f"mt0_out{name_suffix}", f"weights1{name_suffix}"],
             [f"mm1_out{name_suffix}"],
-            f"MVAU_rtl_1{name_suffix}",
-            {
-                "MW": mw,
-                "MH": mh,
-                "SIMD": mvau_simd,
-                "PE": mvau_pe,
-                "TH": mvau_th,
-                "inputDataType": dtype.name,
-                "weightDataType": wdtype.name,
-                "outputDataType": "INT32",
-                "ActVal": 0,
-                "noActivation": 1,
-                "pumpedCompute": int(pumped_compute),
-            },
+            f"DotProd_rtl_1{name_suffix}",
         ),
         create_node(
             "Thresholding_rtl",
@@ -255,24 +244,10 @@ def make_loop_modelwrapper(
                 "numSteps": dtype.get_num_possible_values() - 1,
             },
         ),
-        create_node(
-            "MVAU_rtl",
+        mm_node(
             [f"ifm_2{name_suffix}", f"weights2{name_suffix}"],
             [f"mm2_out{name_suffix}"],
-            f"MVAU_rtl_2{name_suffix}",
-            {
-                "MW": mw,
-                "MH": mh,
-                "SIMD": mvau_simd,
-                "PE": mvau_pe,
-                "TH": mvau_th,
-                "inputDataType": dtype.name,
-                "weightDataType": wdtype.name,
-                "outputDataType": "INT32",
-                "ActVal": 0,
-                "noActivation": 1,
-                "pumpedCompute": int(pumped_compute),
-            },
+            f"DotProd_rtl_2{name_suffix}",
         ),
         create_node(
             "Thresholding_rtl",
@@ -457,89 +432,6 @@ def make_loop_modelwrapper(
     return loop_body_model
 
 
-def make_single_mvau_loop_body(
-    mw,
-    mh,
-    dtype=DataType["INT8"],
-    name_suffix="",
-    mvau_pe=2,
-    mvau_simd=2,
-    mvau_th=1,
-    helper_pe=2,
-):
-    """Create a minimal loop body with just MVAU_rtl -> Thresholding_rtl."""
-
-    W0 = gen_finn_dt_tensor(dtype, (mw, mh))
-    T0 = np.sort(
-        generate_random_threshold_values(dtype, 1, dtype.get_num_possible_values() - 1), axis=1
-    )
-
-    nodes = [
-        create_node(
-            "MVAU_rtl",
-            [f"ifm{name_suffix}", f"weights0{name_suffix}"],
-            [f"mm0_out{name_suffix}"],
-            f"MVAU_rtl_0{name_suffix}",
-            {
-                "MW": mw,
-                "MH": mh,
-                "SIMD": mvau_simd,
-                "PE": mvau_pe,
-                "TH": mvau_th,
-                "inputDataType": "INT8",
-                "weightDataType": "INT8",
-                "outputDataType": "INT32",
-                "ActVal": 0,
-                "noActivation": 1,
-            },
-        ),
-        create_node(
-            "Thresholding_rtl",
-            [f"mm0_out{name_suffix}", f"thresh0{name_suffix}"],
-            [f"ofm{name_suffix}"],
-            f"Thresholding_rtl_0{name_suffix}",
-            {
-                "NumChannels": mh,
-                "PE": helper_pe,
-                "inputDataType": "INT32",
-                "weightDataType": "INT33",
-                "outputDataType": dtype.name,
-                "ActVal": int(dtype.min()),
-                "numSteps": dtype.get_num_possible_values() - 1,
-            },
-        ),
-    ]
-
-    loop_body = helper.make_graph(
-        nodes=nodes,
-        name=f"single_mvau_graph{name_suffix}",
-        inputs=[
-            create_tensor_info(f"ifm{name_suffix}", [1, 3, 3, mw]),
-            create_threshold(f"thresh0{name_suffix}", (1, dtype.get_num_possible_values() - 1)),
-        ],
-        outputs=[create_tensor_info(f"ofm{name_suffix}", (1, 3, 3, mh))],
-        value_info=[
-            create_tensor_info(f"mm0_out{name_suffix}", [1, 3, 3, mh]),
-        ],
-    )
-
-    loop_body_model = qonnx_make_model(loop_body, producer_name=f"single-mvau-body{name_suffix}")
-    loop_body_model = ModelWrapper(loop_body_model)
-
-    loop_body_model.set_initializer(f"weights0{name_suffix}", W0)
-    loop_body_model.set_initializer(f"thresh0{name_suffix}", T0)
-
-    for tensor in [
-        f"weights0{name_suffix}",
-        f"thresh0{name_suffix}",
-        f"ifm{name_suffix}",
-        f"ofm{name_suffix}",
-    ]:
-        loop_body_model.set_tensor_datatype(tensor, dtype)
-
-    return loop_body_model
-
-
 def create_chained_loop_bodies(
     mw,
     mh,
@@ -548,9 +440,9 @@ def create_chained_loop_bodies(
     rhs_shape=[1],
     eltw_param_dtype="INT8",
     dtype=DataType["INT8"],
-    mvau_pe=2,
-    mvau_simd=2,
-    mvau_th=1,
+    dotp_pe=2,
+    dotp_simd=2,
+    dotp_th=1,
     helper_pe=2,
     weight_bitwidth=None,
     pumped_compute=False,
@@ -569,9 +461,9 @@ def create_chained_loop_bodies(
             rhs_shape=rhs_shape,
             eltw_param_dtype=eltw_param_dtype,
             name_suffix=name_suffix,
-            mvau_pe=mvau_pe,
-            mvau_simd=mvau_simd,
-            mvau_th=mvau_th,
+            dotp_pe=dotp_pe,
+            dotp_simd=dotp_simd,
+            dotp_th=dotp_th,
             helper_pe=helper_pe,
             weight_bitwidth=weight_bitwidth,
             pumped_compute=pumped_compute,
@@ -727,25 +619,27 @@ def _assert_logs_cover_fifos(logs, expected_counts, scope):
     assert not extra, f"{scope}: log(s) {extra} do not correspond to a FIFO in this scope"
 
 
-# MVAU folding as a jointly-valid tuple (dim, mvau_pe, mvau_simd, mvau_th, helper_pe).
-# TH=1 selects the standard MVAU; TH>1 selects the tiled MVAU (Versal DSP58).
+# DotProd folding as a jointly-valid tuple (dim, dotp_pe, dotp_simd, dotp_th, helper_pe).
+# TH=1 selects the standard core; TH>1 the tiled core (Versal DSP58).
 # The dimensions must satisfy the tiling constraints: MW % SIMD == 0, MH % PE == 0
 # and TH must divide the number of input vectors, so pe/simd/th cannot be stacked
 # independently. TH need not divide PE*SIMD: the weight stream then carries WSIMD,
 # the smallest divisor of PE*SIMD with NW = PE*SIMD/WSIMD <= TH.
 # An optional sixth entry "pumpedCompute" double-pumps the DSPs of the loop body's
-# MVAUs: their weights come from external memory via fetch_weights (pumpedMemory
+# DotProd layers: their weights come from external memory via fetch_weights (pumpedMemory
 # has no on-chip weight memory to pump there and is rejected), so this verifies
-# fetch-weights + pumpedCompute MVAUs inside a FINNLoop and the ap_clk2x path
+# fetch-weights + pumpedCompute DotProd layers inside a FINNLoop and the ap_clk2x path
 # through the loop IP to the top-level stitched IP.
 @pytest.mark.parametrize(
-    "mvau_cfg",
+    "dotp_cfg",
     [
+        # dim, dotp_pe, dotp_simd, dotp_th, helper_pe
         (16, 2, 2, 1, 2),
         (12, 6, 3, 3, 6),
         (12, 4, 4, 3, 4),  # PE*SIMD=16, TH=3: WSIMD=8, NW=2 < TH
         (12, 2, 2, 9, 2),  # TH > PE*SIMD=4: WSIMD=1, NW=4 < TH
         (16, 2, 2, 1, 2, "pumpedCompute"),
+        (64, 8, 8, 1, 64),
     ],
 )
 # iteration count, number of models chained together
@@ -762,28 +656,37 @@ def _assert_logs_cover_fifos(logs, expected_counts, scope):
 @pytest.mark.vivado
 @pytest.mark.slow
 def test_finnloop_end2end_mlo(
-    mvau_cfg, iteration, elemwise_optype, rhs_shape, eltw_param_dtype, non_mlo_nodes
+    dotp_cfg, iteration, elemwise_optype, rhs_shape, eltw_param_dtype, non_mlo_nodes
 ):
-    dim, mvau_pe, mvau_simd, mvau_th, helper_pe = mvau_cfg[:5]
-    pumped_compute = "pumpedCompute" in mvau_cfg[5:]
+    dim, dotp_pe, dotp_simd, dotp_th, helper_pe = dotp_cfg[:5]
+    pumped_compute = "pumpedCompute" in dotp_cfg[5:]
     # The pumped config runs on the canonical elementwise config only, with and
     # without the outer nodes (i.e. with both heuristic FIFO sizing strategies).
     if pumped_compute and not (
         elemwise_optype == "ElementwiseMul_hls" and rhs_shape == [1] and eltw_param_dtype == "INT8"
     ):
-        pytest.skip("Pumped MVAUs only exercised on the canonical elementwise config")
-    # The tiled MVAU (TH>1) is only exercised on selected elementwise configs to
+        pytest.skip("Pumped DotProd layers only exercised on the canonical elementwise config")
+    # The tiled DotProd (TH>1) is only exercised on selected elementwise configs to
     # avoid a combinatorial explosion of long Vivado builds. rhs_shape is pinned to
     # [1] since [16] is incompatible with the tiled config's dim. Within that, we
     # cover INT8/no-extra-nodes (canonical), FLOAT32/no-extra-nodes (float path) and
     # INT8/extra-nodes (head/tail/parent integration), skipping the redundant
     # FLOAT32+extra-nodes combination.
-    if mvau_th > 1 and not (
+    if dotp_th > 1 and not (
         elemwise_optype == "ElementwiseMul_hls"
         and rhs_shape == [1]
         and not (eltw_param_dtype == "FLOAT32" and non_mlo_nodes)
     ):
-        pytest.skip("Tiled MVAU only exercised on selected elementwise configs")
+        pytest.skip("Tiled DotProd only exercised on selected elementwise configs")
+
+    # Wide-bus config test will be satisfied by one eltwise node, no need to complicate.
+    if helper_pe > 32 and not (
+        elemwise_optype == "ElementwiseMul_hls"
+        and rhs_shape == [1]
+        and eltw_param_dtype == "INT8"
+        and not non_mlo_nodes
+    ):
+        pytest.skip("Wide-bus loop boundary only exercised on the canonical elementwise config")
     vivado_version = get_vivado_version()
     if vivado_version is None or vivado_version < (2024, 2):
         pytest.skip("At least Vivado version 2024.2 needed for MLO.")
@@ -794,9 +697,9 @@ def test_finnloop_end2end_mlo(
         elemwise_optype,
         rhs_shape,
         eltw_param_dtype,
-        mvau_pe=mvau_pe,
-        mvau_simd=mvau_simd,
-        mvau_th=mvau_th,
+        dotp_pe=dotp_pe,
+        dotp_simd=dotp_simd,
+        dotp_th=dotp_th,
         helper_pe=helper_pe,
         pumped_compute=pumped_compute,
     )
@@ -865,7 +768,7 @@ def test_finnloop_end2end_mlo(
     # keeps (1, 3, 3, dim) but permutes values, so the hardware must reproduce it.
     insert_parent_node = (
         non_mlo_nodes
-        and mvau_cfg[:5] == (16, 2, 2, 1, 2)
+        and dotp_cfg[:5] == (16, 2, 2, 1, 2)
         and elemwise_optype == "ElementwiseMul_hls"
         and rhs_shape == [1]
         and eltw_param_dtype == "INT8"
@@ -926,9 +829,9 @@ def test_finnloop_end2end_mlo(
 
     # The single canonical parameter combination, used to gate the two expensive
     # extra checks below so they each run exactly once per non_mlo_nodes value
-    # (and once more with the pumped MVAUs, whose simulations need ap_clk2x).
+    # (and once more with the pumped DotProd layers, whose simulations need ap_clk2x).
     canonical_cfg = (
-        mvau_cfg[:5] == (16, 2, 2, 1, 2)
+        dotp_cfg[:5] == (16, 2, 2, 1, 2)
         and elemwise_optype == "ElementwiseMul_hls"
         and rhs_shape == [1]
         and eltw_param_dtype == "INT8"
@@ -956,7 +859,6 @@ def test_finnloop_end2end_mlo(
         steps=steps,
         synth_clk_period_ns=10.0,
         board="V80",
-        standalone_thresholds=True,
         mlo=True,
         loop_body_hierarchy=[["", "layers.0"]],
         loop_body_range=(
@@ -973,7 +875,7 @@ def test_finnloop_end2end_mlo(
         # nodes, heuristic_analytical takes their schedules from the tree models
         # and characterizes only the FINNLoop with rtlsim
         auto_fifo_strategy="heuristic_analytical" if non_mlo_nodes else "heuristic_rtlsim",
-        # MLO pins folding via mvau_pe/mvau_simd on the nodes at creation time, so the
+        # MLO pins folding via dotp_pe/dotp_simd on the nodes at creation time, so the
         # folding_missing check (which assumes creation-time PE=1/SIMD=1) is a false
         # positive here; target_fps would instead override the deliberate folding.
         mute_config_assertions=True,
@@ -1074,7 +976,7 @@ def test_finnloop_end2end_mlo(
     ), f"Expected {iteration} iterations in context, found {len(iter_indices)}"
 
     # Cycle-count verification for the FINNLoop: compare get_exp_cycles() against the
-    # measured rtlsim cycles (FMPadding-style). Gated to the single canonical config so
+    # measured rtlsim cycles. Gated to the single canonical config so
     # it reuses the already-built loop-body IP with just one extra rtlsim run.
     if run_cycle_check:
         assert_finnloop_cycle_estimate(tmp_output_dir, x)
@@ -1108,9 +1010,9 @@ def test_finnloop_end2end_mlo(
     robust_rmtree(tmp_output_dir)
 
 
-# the second config double-pumps the loop body MVAUs (see test_finnloop_end2end_mlo):
+# the second config double-pumps the loop body DotProd layers (see test_finnloop_end2end_mlo):
 # the parallel "stream tap + body" IP then carries ap_clk2x
-@pytest.mark.parametrize("mvau_cfg", [(16, 2, 2, 1, 2), (16, 2, 2, 1, 2, "pumpedCompute")])
+@pytest.mark.parametrize("dotp_cfg", [(16, 2, 2, 1, 2), (16, 2, 2, 1, 2, "pumpedCompute")])
 @pytest.mark.parametrize("iteration", [3])
 @pytest.mark.parametrize("elemwise_optype", ["ElementwiseAdd_hls"])
 @pytest.mark.parametrize("rhs_shape", [[1]])
@@ -1119,10 +1021,10 @@ def test_finnloop_end2end_mlo(
 @pytest.mark.vivado
 @pytest.mark.slow
 def test_finnloop_end2end_mlo_parallel(
-    mvau_cfg, iteration, elemwise_optype, rhs_shape, eltw_param_dtype
+    dotp_cfg, iteration, elemwise_optype, rhs_shape, eltw_param_dtype
 ):
-    dim, mvau_pe, mvau_simd, mvau_th, helper_pe = mvau_cfg[:5]
-    pumped_compute = "pumpedCompute" in mvau_cfg[5:]
+    dim, dotp_pe, dotp_simd, dotp_th, helper_pe = dotp_cfg[:5]
+    pumped_compute = "pumpedCompute" in dotp_cfg[5:]
     # Check vivado version
     vivado_path = os.environ.get("XILINX_VIVADO")
     match = re.search(r"\b(20\d{2})\.(1|2)\b", vivado_path)
@@ -1136,9 +1038,9 @@ def test_finnloop_end2end_mlo_parallel(
         elemwise_optype,
         rhs_shape,
         eltw_param_dtype,
-        mvau_pe=mvau_pe,
-        mvau_simd=mvau_simd,
-        mvau_th=mvau_th,
+        dotp_pe=dotp_pe,
+        dotp_simd=dotp_simd,
+        dotp_th=dotp_th,
         helper_pe=helper_pe,
         pumped_compute=pumped_compute,
     )
@@ -1246,7 +1148,6 @@ def test_finnloop_end2end_mlo_parallel(
         steps=steps,
         synth_clk_period_ns=10.0,
         board="V80",
-        standalone_thresholds=True,
         mlo=True,
         mlo_parallel_rtlsim=True,
         auto_fifo_strategy="heuristic_analytical",
@@ -1458,7 +1359,7 @@ def test_finnloop_end2end_mlo_index_deadlock():
 
 
 @pytest.mark.parametrize(
-    "board, dim, simd, pe, mvau_th, helper_pe, bitwidth, weight_bitwidth",
+    "board, dim, simd, pe, dotp_th, helper_pe, bitwidth, weight_bitwidth",
     [
         # Coverage matrix over {folding} x {256-divisibility of the element widths}.
         ("AUP-ZU3_8GB", 16, 1, 1, 1, 2, 8, 8),  # unfolded, divisor (8|256): baseline PASS
@@ -1467,7 +1368,7 @@ def test_finnloop_end2end_mlo_index_deadlock():
         ("AUP-ZU3_8GB", 8, 8, 4, 1, 2, 3, 3),  # folded, non-divisor (3 wasted bits/word):
         #   exercises the DMA-word-aligned fix on both the activation and weight paths
         ("AUP-ZU3_8GB", 12, 3, 6, 1, 6, 8, 8),  # folded, helper PE > 2: VCK190 folding on ZynqMP
-        ("VCK190", 12, 3, 6, 3, 6, 8, 8),  # embedded Versal, tiled MVAU (DSP58)
+        ("VCK190", 12, 3, 6, 3, 6, 8, 8),  # embedded Versal, tiled DotProd (DSP58)
     ],
 )
 # iteration count, number of models chained together
@@ -1486,7 +1387,7 @@ def test_finnloop_end2end_mlo_ddr(
     dim,
     simd,
     pe,
-    mvau_th,
+    dotp_th,
     helper_pe,
     iteration,
     elemwise_optype,
@@ -1496,7 +1397,7 @@ def test_finnloop_end2end_mlo_ddr(
     tail_node,
     request,
 ):
-    # End-to-end MLO+DDR flow parametrized by board, data/weight bitwidth and MVAU
+    # End-to-end MLO+DDR flow parametrized by board, data/weight bitwidth and DotProd
     # folding. The shell flow (VIVADO_ZYNQ / VIVADO_VERSAL) is resolved from the board.
     data_dtype = DataType[f"INT{bitwidth}"]
     eltw_param_dtype = data_dtype.name
@@ -1524,9 +1425,9 @@ def test_finnloop_end2end_mlo_ddr(
         rhs_shape,
         eltw_param_dtype,
         dtype=data_dtype,
-        mvau_simd=simd,
-        mvau_pe=pe,
-        mvau_th=mvau_th,
+        dotp_simd=simd,
+        dotp_pe=pe,
+        dotp_th=dotp_th,
         helper_pe=helper_pe,
         weight_bitwidth=weight_bitwidth,
         fpgapart=pynq_part_map[board],
@@ -1600,7 +1501,6 @@ def test_finnloop_end2end_mlo_ddr(
         synth_clk_period_ns=10.0,
         board=board,
         rtlsim_batch_size=100,
-        standalone_thresholds=True,
         mlo=True,
         auto_fifo_strategy="heuristic_rtlsim",
         fifosim_save_waveform=True,
@@ -1610,7 +1510,7 @@ def test_finnloop_end2end_mlo_ddr(
         verify_input_npy=tmp_output_dir + "/input.npy",
         verify_expected_output_npy=tmp_output_dir + "/expected_output.npy",
         verify_save_full_context=True,  # Enable per-iteration context saving
-        # MLO pins folding via mvau_pe/mvau_simd on the nodes at creation time, so the
+        # MLO pins folding via dotp_pe/dotp_simd on the nodes at creation time, so the
         # folding_missing check (which assumes creation-time PE=1/SIMD=1) is a false
         # positive here; target_fps would instead override the deliberate folding.
         mute_config_assertions=True,

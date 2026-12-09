@@ -12,6 +12,18 @@ export USER=${USER:-finn} LOGNAME=${LOGNAME:-${USER:-finn}}
 # Assigned first, so that a failure stops the start (set -e does not see into eval).
 identity=$(finn-identity --directory "$FINN_HOME/identity/$(id -u)" --username "$USER" --home "$HOME")
 eval "$identity"
+# The same identity in /etc (writable in the image), for programs that run without the
+# nss_wrapper preload: the LSF farm wrapper calls bsub with LD_PRELOAD unset, and bsub
+# rejects a uid without a name ("Bad argument. Job not submitted.").
+uid=$(id -u) gid=$(id -g)
+if [ -w /etc/passwd ] && ! LD_PRELOAD= getent passwd "$uid" >/dev/null; then
+    name=$USER
+    LD_PRELOAD= getent passwd "$name" >/dev/null && name=finn-$uid
+    echo "$name:x:$uid:$gid:FINN:$HOME:/bin/bash" >>/etc/passwd
+fi
+if [ -w /etc/group ] && ! LD_PRELOAD= getent group "$gid" >/dev/null; then
+    echo "finn-$gid:x:$gid:" >>/etc/group
+fi
 if [ -d /run/finn/ssh ] && [ ! -e "$HOME/.ssh" ]; then
     ln -s /run/finn/ssh "$HOME/.ssh"
 fi
@@ -21,7 +33,10 @@ if [ -n "${FINN_ROOT:-}" ] && [ -z "${FINN_RELEASE:-}" ]; then
         echo "finn: $FINN_ROOT/uv.lock differs from the image's; rebuild it: docker/run --build" >&2
         exit 1
     }
-    uv pip install --quiet --no-deps --no-build-isolation -e "$FINN_ROOT"
+    # Without the uv cache: the build of the editable wheel needs no cached content
+    # (--no-deps), and a shared cache on NFS fails its cleanup when containers start
+    # concurrently (setuptools rmtree: "Directory not empty" on NFS silly renames).
+    uv pip install --quiet --no-cache --no-deps --no-build-isolation -e "$FINN_ROOT"
     # The checkout's opt-in Vivado initialization scripts (.Xilinx), in the caller's HOME.
     if [ -d "$FINN_ROOT/.Xilinx" ]; then
         mkdir -p "$HOME/.Xilinx" && cp -a "$FINN_ROOT/.Xilinx/." "$HOME/.Xilinx/"

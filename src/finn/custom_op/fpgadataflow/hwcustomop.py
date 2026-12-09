@@ -30,14 +30,14 @@ import numpy as np
 import os
 from abc import abstractmethod
 from qonnx.custom_op.base import CustomOp
-from qonnx.util.basic import get_by_name, roundup_to_integer_multiple
+from qonnx.util.basic import roundup_to_integer_multiple
 
 from finn import resources, xsi
 from finn.transformation.fpgadataflow.fifo_sizing.tav import save_tav_npy
 from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import get_tree_model
 from finn.util.basic import get_watchdog_timeout_cycles, is_versal
-from finn.util.mlo import DMA_DATA_BITS
 
+# loads finn_xsi on first use; raises with xsi.unavailable_reason() if it cannot
 finnxsi = xsi
 
 # Clock period (ns) up to which the on-chip memstream selects its high-performance
@@ -50,6 +50,11 @@ class HWCustomOp(CustomOp):
     HLS or RTL backend are based on. Contains different functions every fpgadataflow
     custom node should have. Some as abstract methods, these have to be filled
     when writing a new fpgadataflow custom op node."""
+
+    # Whether execute_node simulates the node in exec_mode cppsim (HLS) and
+    # rtlsim. finn.core.onnx_exec.execute_onnx checks that it did. False for
+    # ops that are transparent to node-by-node execution, e.g. FIFOs.
+    node_simulation: bool = True
 
     def __init__(self, onnx_node, **kwargs):
         super().__init__(onnx_node, **kwargs)
@@ -66,6 +71,8 @@ class HWCustomOp(CustomOp):
             "exec_mode": ("s", False, "", {"", "rtlsim", "cppsim"}),
             "cycles_rtlsim": ("i", False, 0),
             "cycles_estimate": ("i", False, 0),
+            # cycles of a single inference, first input to last output
+            "latency_estimate": ("i", False, 0),
             "rtlsim_trace": ("s", False, ""),
             "res_estimate": ("s", False, ""),
             "res_synth": ("s", False, ""),
@@ -124,6 +131,22 @@ class HWCustomOp(CustomOp):
         prefixed_top_name = node.name
 
         return prefixed_top_name
+
+    def get_xdc_files(self) -> list[tuple[str, str]]:
+        """Module-specific implementation constraints of the node's hardware, as
+        pairs (absolute path of an XDC file, name of the HDL module it applies to).
+
+        CreateStitchedIP adds each file to the stitching project and packages it
+        with the stitched IP, scoped to the module (SCOPED_TO_REF) and for
+        implementation only (USED_IN implementation): Vivado reads it once for every
+        instance of the module, with the instance as current instance, in the
+        stitching project (run_pnr) and in every design that integrates the IP.
+
+        Return a file only in configurations whose hardware contains the module and
+        the objects its constraints select. The constraints should not use -quiet,
+        so that a miss, e.g. after a change of the HDL, shows up as a warning
+        rather than going unnoticed. A module gets at most one file."""
+        return []
 
     def get_verilog_top_module_intf_names(self):
         """Return a dict of names of input and output interfaces.
@@ -221,6 +244,13 @@ class HWCustomOp(CustomOp):
         is member function of HWCustomOp class but has to be filled
         by every node"""
         return 0
+
+    def get_exp_latency(self):
+        """Expected cycles of a single inference, from its first input to its
+        last output, for latency estimates (dataflow_performance's critical
+        path). Layers whose pipeline fill matters beyond their cycles per
+        inference override it; by default it equals get_exp_cycles()."""
+        return self.get_exp_cycles()
 
     def get_op_and_param_counts(self):
         """Return a dictionary with number of ops needed per inference for
@@ -379,8 +409,9 @@ class HWCustomOp(CustomOp):
 
     def supports_memstream(self) -> bool:
         """Whether this layer can stream parameters from an on-chip memstream."""
-        ops = ["MVAU_hls", "MVAU_rtl", "VVAU_hls", "VVAU_rtl", "Thresholding_hls", "Requant_rtl"]
-        return self.onnx_node.op_type in ops or self.onnx_node.op_type.startswith("Elementwise")
+        return self.onnx_node.op_type == "Requant_rtl" or self.onnx_node.op_type.startswith(
+            "Elementwise"
+        )
 
     def get_mem_high_performance(self, clk_ns: float, pumped_memory: int = 0) -> int:
         """Resolve the mem_high_performance attribute to the HIGH_PERFORMANCE
@@ -405,9 +436,9 @@ class HWCustomOp(CustomOp):
         ram_style=None,
     ):
         """Helper function to generate verilog code for memstream component.
-        Currently utilized by MVAU, VVAU, HLS Thresholding, Elementwise and RTL
-        Requant layers. The target clock period clk (ns) resolves an "auto"
-        mem_high_performance attribute.
+        Currently utilized by Elementwise and RTL Requant layers (DotProd
+        writes its weight servers with finn.util.weight_layout). The target
+        clock period clk (ns) resolves an "auto" mem_high_performance attribute.
 
         By default a single memstream wrapper named after the node is emitted,
         with depth/width/init_file/ram_style derived from the node. Callers that
@@ -424,16 +455,7 @@ class HWCustomOp(CustomOp):
                 sets = mlo_max_iter
             code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
             if depth is None:
-                if self.onnx_node.op_type.startswith("Thresholding"):
-                    depth = self.calc_tmem()
-                elif self.onnx_node.op_type.startswith("MVAU"):
-                    # one memory line per WSIMD-wide weight sub-tile, i.e.
-                    # NW = PE*SIMD/WSIMD lines per WMEM entry (NW < TH if TH
-                    # does not divide PE*SIMD, NW = 1 for TH = 1)
-                    pe_simd = self.get_nodeattr("PE") * self.get_nodeattr("SIMD")
-                    depth = self.calc_wmem() * (pe_simd // self.get_weight_stream_simd())
-                else:
-                    depth = self.calc_wmem()
+                depth = self.calc_wmem()
             if width is None:
                 width = self.get_instream_width_padded(1)
             if ram_style is None:
@@ -466,103 +488,6 @@ class HWCustomOp(CustomOp):
                 f.write(template_wrapper)
         else:
             pass
-
-    def generate_hdl_fetch_weights(self):
-        """Helper function to generate verilog code for fetch_weights component.
-        Currently utilized by MVAU."""
-        ops = ["MVAU_hls", "MVAU_rtl"]
-        if self.onnx_node.op_type in ops or self.onnx_node.op_type.startswith("Elementwise"):
-            template_path = resources.join("rtllib", "fetch_weights/fetch_weights_wrapper.v")
-            mname = self.onnx_node.name
-            wdt = self.get_input_datatype(1)
-            if self.onnx_node.op_type in ops:
-                mw = self.get_nodeattr("MW")
-                mh = self.get_nodeattr("MH")
-                pe = self.get_nodeattr("PE")
-                simd = self.get_nodeattr("SIMD")
-                theight = self.get_nodeattr("TH")
-                iwsimd = self.get_fetch_weights_simd()
-                n_reps = np.prod(self.get_nodeattr("numInputVectors")) // theight
-                en_mlo = "EN_MLO" if self.get_nodeattr("mlo_max_iter") else "NO_MLO"
-            else:
-                # Eltwise layers only have one parallelism parameter
-                mw = 1
-                mh = self.get_nodeattr("rhs_shape")[-1]
-                pe = self.get_nodeattr("PE")
-                simd = 1
-                # TODO use broadcast rhs shape here
-                n_reps = np.prod(self.get_nodeattr("rhs_shape")[:-1])
-                theight = 1
-                iwsimd = simd
-                en_mlo = "EN_MLO" if self.get_nodeattr("mlo_max_iter") else "NO_MLO"
-            # upper bound on how many layers can be supported, set to 64 for now
-            n_max_layers = 64
-            code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-
-            code_gen_dict = {
-                "$MODULE_NAME_AXI_WRAPPER$": [mname + "_fetch_weights_wrapper"],
-                "$MW$": [str(mw)],
-                "$MH$": [str(mh)],
-                "$PE$": [str(pe)],
-                "$SIMD$": [str(simd)],
-                "$N_REPS$": [str(n_reps)],
-                "$WEIGHT_WIDTH$": [str(wdt.bitwidth())],
-                "$DATA_BITS$": [str(DMA_DATA_BITS)],
-                "$N_LAYERS$": [str(n_max_layers)],
-                "$TH$": [str(theight)],
-                "$WSIMD$": [str(iwsimd)],
-                "$EN_MLO$": [en_mlo],
-                "$ADDRESS_OFFSET$": [str(self.get_nodeattr("address_offset"))],
-            }
-            # apply code generation to template
-            with open(template_path, "r") as f:
-                template_wrapper = f.read()
-            for key, value in code_gen_dict.items():
-                # transform list into long string separated by '\n'
-                code_gen_line = "\n".join(value)
-                template_wrapper = template_wrapper.replace(key, code_gen_line)
-            # DDR exposes a runtime base_address port; HBM leaves the macro undefined
-            # so the port is dropped and the streamer reads from address 0.
-            if get_by_name(self.onnx_node.attribute, "address_offset") is not None:
-                template_wrapper = "`define HAS_BASE_ADDRESS\n" + template_wrapper
-            with open(
-                os.path.join(code_gen_dir, mname + "_fetch_weights_wrapper.v"),
-                "w",
-            ) as f:
-                f.write(template_wrapper)
-        else:
-            pass
-
-    def generate_hdl_dynload(self):
-        template_path = resources.join("rtllib", "dynload/hdl/dynamic_load_wrapper_template.v")
-        mname = self.onnx_node.name
-        pe = self.get_nodeattr("PE")
-        simd = self.get_nodeattr("SIMD")
-        mh = self.get_nodeattr("MH")
-        mw = self.get_nodeattr("MW")
-        code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-
-        code_gen_dict = {
-            "$MODULE_NAME$": [mname],
-            "$PE$": [str(pe)],
-            "$SIMD$": [str(simd)],
-            "$MH$": [str(mh)],
-            "$MW$": [str(mw)],
-            "$WEIGHT_WIDTH$": [str(self.get_input_datatype(1).bitwidth())],
-            "$N_REPS$": [str(self.get_nodeattr("numInputVectors")[-1])],
-        }
-        # apply code generation to template
-        with open(template_path, "r") as f:
-            template_wrapper = f.read()
-        for key, value in code_gen_dict.items():
-            # transform list into long string separated by '\n'
-            code_gen_line = "\n".join(value)
-            template_wrapper = template_wrapper.replace(key, code_gen_line)
-        with open(
-            os.path.join(code_gen_dir, mname + "_dynamic_load_wrapper.v"),
-            "w",
-        ) as f:
-            f.write(template_wrapper)
 
     def derive_token_access_vectors_using_rtlsim(self, pre_hook=None, periods_to_simulate=5):
         """Derive the token access vectors for this node using rtlsim, driven

@@ -117,7 +117,7 @@ def step_resnet50_streamline_linear(model: ModelWrapper, cfg: DataflowBuildConfi
 def step_resnet50_streamline_nonlinear(model: ModelWrapper, cfg: DataflowBuildConfig):
     # Push linear scaling ops past the residual forks/join-Adds so they can be
     # absorbed into the MultiThresholds (else branch MatMuls stay float and block
-    # MVAU inference). MoveMulPastJoinAdd + MoveAddPastJoinAdd replace the
+    # DotProd inference). MoveMulPastJoinAdd + MoveAddPastJoinAdd replace the
     # deprecated MoveLinearPastEltwiseAdd.
     streamline_transformations = [
         MoveMulPastJoinAdd(),

@@ -45,10 +45,16 @@ Layers with conditional RTL availability:
 
    * - Layer
      - RTL Constraints
-   * - MVAU
-     - 2-8 bit signed weights/activations, no embedded threshold
-   * - VVAU
-     - Versal only, ≤8 bit signed weights
+   * - DotProd
+     - signed integer weights and integer activations of at least 2 bits, within the
+       DSP datapath of the part (activations, with one more bit if unsigned, up to 18
+       bits on DSP48E1/E2 and 24 on DSP58; weights up to 25, 27 and 27 bits; for
+       depthwise layers the two limits swap; accumulator up to 48 or 58 bits), and a
+       streamed ``mem_mode`` (not ``internal_embedded``). Without a
+       ``preferred_impl_style``, only layers whose operands both have at least 4 bits
+       take RTL; narrower ones take HLS with ``resType = "lut"``. Loop rolling (MLO)
+       takes ``DotProd_rtl`` only: set ``preferred_impl_style = "rtl"`` on narrower
+       layers of a loop body (known limitation)
    * - LayerNorm
      - Versal only, FLOAT32 only
    * - ElementwiseBinary

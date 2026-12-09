@@ -35,7 +35,9 @@ def board_files() -> str:
         return str(entry)
     with _store.locked(entry.parent, entry.name) as entry:
         if not _store.complete(entry, digest):
-            with tempfile.TemporaryDirectory(dir=entry.parent, prefix=".board-files-") as work:
+            with tempfile.TemporaryDirectory(
+                dir=entry.parent, prefix=".board-files-", ignore_cleanup_errors=True
+            ) as work:
                 tree = Path(work) / "tree"
                 tree.mkdir()
                 for source, _ in sources:
@@ -146,7 +148,9 @@ def golden() -> str:
     source = Path(resources.path("pynq"))
     with _store.locked(output.parent, output.name) as entry:
         if not _store.complete(entry, digest):
-            with tempfile.TemporaryDirectory(dir=output.parent, prefix=".golden-") as work:
+            with tempfile.TemporaryDirectory(
+                dir=output.parent, prefix=".golden-", ignore_cleanup_errors=True
+            ) as work:
                 tree = Path(work) / "source"
                 shutil.copytree(source, tree, symlinks=True)
                 # The Makefile calls bare `vivado`: the one FINN resolves (a site's wrapper

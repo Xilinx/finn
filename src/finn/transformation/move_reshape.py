@@ -8,7 +8,7 @@ from finn.util.fpgadataflow import is_fpgadataflow_node
 
 class RemoveCNVtoFCFlatten(Transformation):
     """Absorbs the transpose and flatten of an NHWC-Conv to FC transition into
-    the weights of the following MVAU. The flatten operation can also be
+    the weights of the following DotProd (matrix-vector product). The flatten operation can also be
     implemented by a reshape node.
 
     A standalone flatten between two fpgadataflow nodes is left to
@@ -34,10 +34,14 @@ class RemoveCNVtoFCFlatten(Transformation):
                             producer = model.find_producer(transp_node.input[0])
                             if is_fpgadataflow_node(producer):
                                 consumer = model.find_consumer(n.output[0])
-                                if consumer.op_type.startswith("MVAU"):
+                                if (
+                                    consumer.op_type.startswith("DotProd")
+                                    and getCustomOp(consumer).get_nodeattr("Kind") == "fc"
+                                    and getCustomOp(consumer).get_nodeattr("mem_mode") != "dynamic"
+                                ):
                                     fc_inst = getCustomOp(consumer)
-                                    mw = fc_inst.get_nodeattr("MW")
-                                    mh = fc_inst.get_nodeattr("MH")
+                                    mw = fc_inst.get_nodeattr("IFMChannels")
+                                    mh = fc_inst.get_nodeattr("OFMChannels")
                                     (b, h, w, c) = model.get_tensor_shape(transp_node.input[0])
                                     # absorb transpose into weight matrix,
                                     # allowing FC layer to operate on the NHWC input

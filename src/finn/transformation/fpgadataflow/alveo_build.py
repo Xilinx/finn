@@ -93,7 +93,7 @@ def _check_slash_axilite_compat(kernel_model, node_name):
 
     SLASH only supports at most one AXI-lite slave per kernel, and it must be
     wired to an HLS control register block (ap_start/ap_done + scalar args).
-    Memstream-backed weight interfaces (e.g. from MVAU
+    Memstream-backed weight interfaces (e.g. from DotProd
     runtime_writeable_weights=1) and additional control interfaces are
     rejected.
     """
@@ -113,7 +113,7 @@ def _check_slash_axilite_compat(kernel_model, node_name):
             f"Kernel '{node_name}' exposes AXI-lite interfaces {bad} that "
             "SLASH does not support. SLASH only accepts AXI-lite slaves wired "
             "to a kernel control register block (e.g. 's_axi_control'). The "
-            "most common cause is an MVAU/VVAU/Thresholding node with "
+            "most common cause is a DotProd/Thresholding node with "
             "runtime_writeable_weights=1 -- disable it for SLASH builds."
         )
 

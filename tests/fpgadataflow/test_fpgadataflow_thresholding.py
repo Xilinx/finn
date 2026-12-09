@@ -59,8 +59,8 @@ from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.set_fifo_depths import InsertAndSetFIFODepths
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.transformation.streamline.round_thresholds import RoundAndClipThresholds
-from finn.util import releases
-from finn.util.basic import get_vivado_version, is_versal, make_build_dir
+from finn.util.basic import make_build_dir
+from finn.util.create import hw_mlp_maker
 from finn_test_helpers import make_runtime_weight_stream, tree_model_test
 
 test_fpga_part = "xczu3eg-sbva484-1-e"
@@ -131,6 +131,16 @@ def generate_edge_input_tensor(data_type, shape):
 
 def sort_thresholds_increasing(thresholds):
     return np.sort(thresholds, axis=1)
+
+
+def thresholds_all_constant(thresholds, input_data_type):
+    """Whether every threshold is always or never met by inputs of the given
+    integer or fixed-point type, after rounding up to its grid."""
+    if not (input_data_type.is_integer() or input_data_type.is_fixed_point()):
+        return False
+    step = 1 if input_data_type.is_integer() else input_data_type.scale_factor()
+    rounded = np.ceil(np.asarray(thresholds, dtype=np.float64) / step) * step
+    return bool(np.all((rounded <= input_data_type.min()) | (rounded > input_data_type.max())))
 
 
 def make_single_multithresholding_modelwrapper(
@@ -329,7 +339,6 @@ def test_infer_thresholding_per_channel_nchw_input_unset_data_layout():
 @pytest.mark.parametrize("per_tensor", [True, False])
 @pytest.mark.parametrize("impl_style", ["hls", "rtl"])
 @pytest.mark.parametrize("exec_mode", ["cppsim", "rtlsim"])
-@pytest.mark.parametrize("mem_mode", ["internal_embedded", "internal_decoupled"])
 @pytest.mark.parametrize("round_thresh", [True, False])
 @pytest.mark.fpgadataflow
 @pytest.mark.vivado
@@ -344,17 +353,8 @@ def test_fpgadataflow_thresholding(
     per_tensor,
     impl_style,
     exec_mode,
-    mem_mode,
     round_thresh,
 ):
-    # the mem_mode parameter can only be used for the hls thresholding
-    # so the test will only be executed once for impl_style=rtl and once skipped
-    # when the mem_mode is varied. Otherwise, the same test configuration would always
-    # run twice.
-    if impl_style == "rtl" and mem_mode == "internal_decoupled":
-        pytest.skip(
-            "Skip, because test is identical to impl_style=rtl and mem_mode=internal_embedded"
-        )
     if narrow and activation == DataType["BIPOLAR"]:
         pytest.skip("Narrow needs to be false with biploar activation.")
     input_data_type, threshold_data_type = idt_tdt_cfg
@@ -364,12 +364,8 @@ def test_fpgadataflow_thresholding(
             "Thresholds will not be rounded when inputs are floating-point. "
             "Test case is identical with floating-point input and round_thresh=False."
         )
-    if (
-        impl_style == "rtl"
-        and input_data_type.is_fixed_point()
-        and not threshold_data_type.is_fixed_point()
-    ):
-        pytest.skip("Fixed-point inputs and non-fixed-point thresholds are not supported in RTL.")
+    if input_data_type.is_fixed_point() and not threshold_data_type.is_fixed_point():
+        pytest.skip("Fixed-point inputs and non-fixed-point thresholds are not supported.")
 
     if fold == -1:
         fold = num_input_channels
@@ -432,10 +428,12 @@ def test_fpgadataflow_thresholding(
     node = model.get_nodes_by_op_type(model.graph.node[0].op_type)[0]
     inst = getCustomOp(node)
     inst.set_nodeattr("PE", pe)
-    # set before the transforms below, which operate on a copy of the model
-    if impl_style == "hls":
-        inst.set_nodeattr("mem_mode", mem_mode)
     if round_thresh is True:
+        if thresholds_all_constant(thresholds, input_data_type):
+            # the output would not depend on the input: rejected
+            with pytest.raises(ValueError, match="output is constant"):
+                model.transform(RoundAndClipThresholds())
+            return
         model = model.transform(RoundAndClipThresholds())
     model = model.transform(MinimizeWeightBitWidth())
     model = model.transform(GiveUniqueNodeNames())
@@ -481,17 +479,15 @@ def test_fpgadataflow_thresholding(
     ],
 )
 @pytest.mark.parametrize("fold", [-1, 1, 2])
-@pytest.mark.parametrize("ram_style", ["distributed", "block", "ultra"])
+# 0: tool's choice, 1: all stage memories in BRAM, 512: default (LUTRAM here)
+@pytest.mark.parametrize("depth_trigger_bram", [0, 1, 512])
 @pytest.mark.parametrize("part", ["xcvc1902-vsva2197-2MP-e-S", "xczu7ev-ffvc1156-2-e"])
 @pytest.mark.fpgadataflow
 @pytest.mark.vivado
 @pytest.mark.slow
 def test_fpgadataflow_thresholding_stitched_ip(
-    num_input_channels, num_input_vecs, activation, idt_tdt_cfg, fold, ram_style, part
+    num_input_channels, num_input_vecs, activation, idt_tdt_cfg, fold, depth_trigger_bram, part
 ):
-    if ram_style == "ultra" and not is_versal(part):
-        pytest.skip("URAM threshold memstream initialization requires a Versal target")
-
     input_data_type, threshold_data_type = idt_tdt_cfg
     num_steps = activation.get_num_possible_values() - 1
 
@@ -541,12 +537,11 @@ def test_fpgadataflow_thresholding_stitched_ip(
     node = model.get_nodes_by_op_type(model.graph.node[0].op_type)[0]
     inst = getCustomOp(node)
     inst.set_nodeattr("PE", pe)
-    inst.set_nodeattr("mem_mode", "internal_decoupled")
-    inst.set_nodeattr("ram_style", ram_style)
+    inst.set_nodeattr("depth_trigger_bram", depth_trigger_bram)
 
     model = model.transform(MinimizeWeightBitWidth())
     model = model.transform(GiveUniqueNodeNames())
-    # Run stitched-ip RTLsim to have memstream in the test loop
+    # Run stitched-ip RTLsim to have the IP packaging in the test loop
     model = model.transform(InsertAndSetFIFODepths(part, target_clk_ns))
     model = model.transform(PrepareIP(part, target_clk_ns))
     model = model.transform(HLSSynthIP())
@@ -562,24 +557,24 @@ def test_fpgadataflow_thresholding_stitched_ip(
     ).all(), "Output of ONNX model not matching output of stitched-IP RTL model!"
 
 
-# One entry per run: the schedule depends on the folding, the backend and, for
-# HLS, where the thresholds live, so those are covered across the entries rather
-# than crossed. BIPOLAR and UINT4 differ in the depth of the threshold search.
+# One entry per run: the schedule depends on the folding and the backend, so
+# those are covered across the entries rather than crossed. BIPOLAR and UINT4
+# differ in the depth of the threshold search.
 @pytest.mark.parametrize(
-    "num_input_channels,num_input_vecs,fold,activation,impl_style,mem_mode",
+    "num_input_channels,num_input_vecs,fold,activation,impl_style",
     [
-        (6, [1], -1, DataType["BIPOLAR"], "rtl", None),
-        (6, [1], 1, DataType["BIPOLAR"], "rtl", None),
-        (6, [1], 2, DataType["BIPOLAR"], "rtl", None),
-        (6, [1, 2, 2], -1, DataType["UINT4"], "rtl", None),
-        (16, [1], -1, DataType["UINT4"], "rtl", None),
-        (16, [1, 2, 2], 2, DataType["UINT4"], "rtl", None),
-        (6, [1], -1, DataType["BIPOLAR"], "hls", "internal_embedded"),
-        (6, [1], 2, DataType["UINT4"], "hls", "internal_embedded"),
-        (16, [1, 2, 2], 2, DataType["BIPOLAR"], "hls", "internal_embedded"),
-        (6, [1], -1, DataType["UINT4"], "hls", "internal_decoupled"),
-        (6, [1], 2, DataType["BIPOLAR"], "hls", "internal_decoupled"),
-        (16, [1, 2, 2], 1, DataType["UINT4"], "hls", "internal_decoupled"),
+        (6, [1], -1, DataType["BIPOLAR"], "rtl"),
+        (6, [1], 1, DataType["BIPOLAR"], "rtl"),
+        (6, [1], 2, DataType["BIPOLAR"], "rtl"),
+        (6, [1, 2, 2], -1, DataType["UINT4"], "rtl"),
+        (16, [1], -1, DataType["UINT4"], "rtl"),
+        (16, [1, 2, 2], 2, DataType["UINT4"], "rtl"),
+        (6, [1], -1, DataType["BIPOLAR"], "hls"),
+        (6, [1], 2, DataType["UINT4"], "hls"),
+        (16, [1, 2, 2], 2, DataType["BIPOLAR"], "hls"),
+        (6, [1], -1, DataType["UINT4"], "hls"),
+        (6, [1], 2, DataType["BIPOLAR"], "hls"),
+        (16, [1, 2, 2], 1, DataType["UINT4"], "hls"),
     ],
 )
 @pytest.mark.fpgadataflow
@@ -587,7 +582,7 @@ def test_fpgadataflow_thresholding_stitched_ip(
 @pytest.mark.slow
 @pytest.mark.node_tree_modeling
 def test_fpgadataflow_analytical_characterization_thresholding(
-    num_input_channels, num_input_vecs, fold, activation, impl_style, mem_mode
+    num_input_channels, num_input_vecs, fold, activation, impl_style
 ):
     input_data_type = threshold_data_type = DataType["INT8"]
     narrow = False  # BIPOLAR requires it
@@ -635,9 +630,6 @@ def test_fpgadataflow_analytical_characterization_thresholding(
     inst = getCustomOp(node)
     inst.set_nodeattr("PE", pe)
 
-    if impl_style == "hls":
-        inst.set_nodeattr("mem_mode", mem_mode)
-
     node_details = (
         "Thr",
         input_data_type,
@@ -650,7 +642,6 @@ def test_fpgadataflow_analytical_characterization_thresholding(
         narrow,
         per_tensor,
         activation,
-        mem_mode,
         impl_style,
     )
 
@@ -687,35 +678,22 @@ def test_fpgadataflow_analytical_characterization_thresholding(
     ],
 )
 @pytest.mark.parametrize("fold", [-1, 2])
-@pytest.mark.parametrize(
-    "ram_style, part",
-    [
-        ("distributed", "xczu3eg-sbva484-1-e"),
-        ("block", "xczu3eg-sbva484-1-e"),
-        ("ultra", "xcvc1902-vsva2197-2MP-e-S"),  # URAM requires Versal
-    ],
-)
+# 0: tool's choice, 1: all stage memories in BRAM, 4: LUTRAM for the first stages
+@pytest.mark.parametrize("depth_trigger_bram", [0, 1, 4])
 @pytest.mark.parametrize("exec_mode", ["cppsim", "rtlsim"])
 @pytest.mark.fpgadataflow
 @pytest.mark.vivado
 @pytest.mark.slow
-def test_fpgadataflow_thresholding_hls_internal_embedded_ram_style(
+def test_fpgadataflow_thresholding_hls_depth_trigger(
     num_input_channels,
     activation,
     idt_tdt_cfg,
     fold,
-    ram_style,
-    part,
+    depth_trigger_bram,
     exec_mode,
 ):
-    """Test HLS Thresholding with internal_embedded mode and different ram_style options."""
-    # Skip URAM on old Vitis HLS versions
-    if ram_style == "ultra":
-        if releases.affects("uram-init", get_vivado_version()):
-            pytest.skip(
-                f"URAM with internal_embedded requires Vitis HLS {releases.minimum('uram-init')}+"
-            )
-
+    """Test HLS Thresholding with stage memories in LUTRAM, BRAM or of the tool's choice."""
+    part = "xczu3eg-sbva484-1-e"
     num_input_vecs = [1]
     input_data_type, threshold_data_type = idt_tdt_cfg
     num_steps = activation.get_num_possible_values() - 1
@@ -763,8 +741,7 @@ def test_fpgadataflow_thresholding_hls_internal_embedded_ram_style(
     node = model.get_nodes_by_op_type(model.graph.node[0].op_type)[0]
     inst = getCustomOp(node)
     inst.set_nodeattr("PE", pe)
-    inst.set_nodeattr("mem_mode", "internal_embedded")
-    inst.set_nodeattr("ram_style", ram_style)
+    inst.set_nodeattr("depth_trigger_bram", depth_trigger_bram)
 
     model = model.transform(RoundAndClipThresholds())
     model = model.transform(MinimizeWeightBitWidth())
@@ -1139,3 +1116,98 @@ def test_thresholding_rtl_memory_estimate(cfg, bram36, luts):
     # a BRAM trigger alone must not move memories into URAM
     inst.set_nodeattr("depth_trigger_bram", 64)
     assert inst.uram_estimation(test_fpga_part) == 0
+
+
+@pytest.mark.parametrize("impl_style", ["rtl", "hls"])
+@pytest.mark.fpgadataflow
+@pytest.mark.vivado
+@pytest.mark.slow
+def test_fpgadataflow_thresholding_threshold_at_type_minimum(impl_style):
+    """A threshold equal to the minimum of the threshold type, which is narrower
+    than the input type, must not count for inputs below that minimum.
+
+    The thresholds {-8, 3, 5} fit INT4 exactly, so MinimizeWeightBitWidth picks
+    INT4 for an INT8 input. An RTL saturating its input into the threshold type
+    maps x = -100 to -8 and counts -8 <= -8.
+    """
+    num_channels, pe = 2, 1
+    input_data_type, output_data_type = DataType["INT8"], DataType["UINT2"]
+    thresholds = np.array([[-8, 3, 5], [-8, 3, 5]], dtype=np.float32)
+    model = make_single_multithresholding_modelwrapper(
+        thresholds, input_data_type, DataType["INT8"], output_data_type, 0, [1], num_channels
+    )
+    x = np.array([[-100, -9]], dtype=np.float32)
+    y_expected = oxe.execute_onnx(model, {"inp": x})["outp"]
+    assert (y_expected == 0).all()
+
+    model = model.transform(InferThresholdingLayer())
+    getCustomOp(model.graph.node[0]).set_nodeattr("preferred_impl_style", impl_style)
+    model = model.transform(SpecializeLayers(test_fpga_part))
+    getCustomOp(model.graph.node[0]).set_nodeattr("PE", pe)
+    model = model.transform(RoundAndClipThresholds())
+    model = model.transform(MinimizeWeightBitWidth())
+    model = model.transform(GiveUniqueNodeNames())
+    model = model.transform(PrepareIP(test_fpga_part, target_clk_ns))
+    model = model.transform(HLSSynthIP())
+    model = model.transform(SetExecMode("rtlsim"))
+    model = model.transform(PrepareRTLSim())
+
+    y_produced = oxe.execute_onnx(model, {"inp": x})["outp"]
+    assert (y_produced == y_expected).all()
+
+
+def _minimize_round_and_execute(model, x):
+    """MinimizeWeightBitWidth before RoundAndClipThresholds, as in
+    step_minimize_bit_width, then the Python execution of the result."""
+    model = model.transform(MinimizeWeightBitWidth())
+    model = model.transform(InferDataTypes())
+    model = model.transform(RoundAndClipThresholds())
+    model = model.transform(InferDataTypes())
+    model = model.transform(MinimizeWeightBitWidth())
+    return (
+        model,
+        oxe.execute_onnx(model, {model.graph.input[0].name: x})[model.graph.output[0].name],
+    )
+
+
+@pytest.mark.fpgadataflow
+def test_thresholding_minimize_negative_thresholds_unsigned_input():
+    """Thresholds below the range of an unsigned input (always met) must not
+    stop MinimizeWeightBitWidth, which runs before RoundAndClipThresholds
+    clips them: the datatype covers the thresholds clipped to the input
+    range, and the result is unchanged."""
+    idt, odt = DataType["UINT8"], DataType["UINT2"]
+    thresholds = np.array([[-30, -5, 7], [2, 100, 300]], dtype=np.float32)
+    model = make_single_multithresholding_modelwrapper(
+        thresholds, idt, DataType["INT32"], odt, 0, [16], 2
+    )
+    x = gen_finn_dt_tensor(idt, (16, 2))
+    y_expected = oxe.execute_onnx(model, {"inp": x})["outp"]
+    model = model.transform(InferThresholdingLayer())
+    model, y = _minimize_round_and_execute(model, x)
+    assert (y == y_expected).all()
+    assert not model.get_tensor_datatype(model.graph.node[0].input[1]).signed()
+
+
+@pytest.mark.fpgadataflow
+def test_thresholding_minimize_after_xnor_dotprod():
+    """A stand-alone Thresholding after an XNOR-popcount DotProd: the popcount
+    is unsigned, and always-on channels carry negative thresholds (the
+    streamlined bipolar corrections), formerly fused into the dot-product layer."""
+    mw, mh = 16, 4
+    bipolar = DataType["BIPOLAR"]
+    w = gen_finn_dt_tensor(bipolar, (mw, mh))
+    t = np.array([[-40], [-3], [5], [9]], dtype=np.float32)
+    spec = {
+        "W": w, "T": t, "pe": 2, "simd": 4, "idt": bipolar, "wdt": bipolar,
+        "tdt": DataType["INT32"], "odt": bipolar,
+    }  # fmt: skip
+    model = hw_mlp_maker([spec]).transform(InferShapes())
+    x = gen_finn_dt_tensor(bipolar, (1, mw))
+    y_expected = oxe.execute_onnx(model, {"act_0": x})["act_1"]
+    for node in model.get_nodes_by_op_type("DotProd"):
+        getCustomOp(node).minimize_accumulator_width(model)
+    model = model.transform(InferDataTypes())
+    assert not model.get_tensor_datatype("acc_0").signed()
+    model, y = _minimize_round_and_execute(model, x)
+    assert (y == y_expected).all()

@@ -13,62 +13,47 @@ from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import (
     TreeModel,
     register,
 )
+from finn.util import taps
 from finn.util.input_gen import input_gen_r_flags
 
 
 @register("InnerShuffle")
 class InnerShuffleModel(TreeModel):
-    def extra_latency(self, op):
-        """An ``InnerShuffle`` transposes a page in a bank: none of its words
-        leaves before all ``I * J / SIMD`` of them are in, at most one per
-        cycle."""
-        in_shape = op.get_nodeattr("transpose_in_shape")
-        return int(in_shape[-2]) * int(in_shape[-1]) // op.get_nodeattr("SIMD")
-
-    def input_window(self, op, ind=0):
-        """A page leaves only once all of it is in."""
-        page = self.extra_latency(op)
-        return page, page
+    def input_need(self, op, ind=0):
+        """Output word *j* of the transpose carries one element of each of
+        SIMD input rows, so it needs the input up to the word holding the
+        last of them."""
+        spec = op.get_input_gen_spec()
+        return spec.reads(1).max(axis=1) // spec.i + 1
 
 
 @register("InnerShuffle_rtl")
 class InnerShuffleRtlModel(InnerShuffleModel):
     def schedule(self, op):
-        """A page in at one word per cycle, a word out every two.
+        """One steady-state frame of input_gen's schedule, per transpose.
 
-        The banks take one access per cycle, so a word costs two: one to store
-        it and one to read it back transposed. That is what paces the node -- a
-        frame of ``N`` words takes ``2 * N`` cycles in steady state, which is
-        ``get_exp_cycles`` without the one-time fill of the first page.
-
-        Reads come a page at a time: the ``I * J / SIMD`` words of a page are
-        taken back to back while the other bank is drained, so a page turn is a
-        burst of ``page`` reads every ``2 * page`` cycles. The writes are that
-        drain, modelled at the rate the bank sustains: one word every other
-        cycle. Where inside its pair of cycles a write actually lands is not
-        modelled -- it is worth at most one token of cumulative difference,
-        which is inside the budget the tree-model test allows.
-
-        The phase between the two rows is not modelled -- the recorded window
-        opens wherever the first page fill left it -- so both start at cycle 0.
+        input_gen moves a word per cycle on either side; a read waits for the
+        input word holding its last element, a write for the capacity freed
+        by earlier reads (finn.util.taps.schedule_rw, the cycle model the
+        input_gen_taps_tb sweep checks at full rate). Its writes take the
+        node's input, its reads issue the output a fixed latency before it
+        leaves. The transpose period is the one after the pipeline has filled,
+        from the first read of transpose 2 to that of transpose 3, repeated
+        for each transpose of the node's frame.
         """
-        simd = op.get_nodeattr("SIMD")
-        in_shape = op.get_nodeattr("in_shape")
-        if len(in_shape) < 2 or simd < 1:
-            return None
-        total_elems = int(np.prod(in_shape)) // simd
-        page = (int(in_shape[-2]) * int(in_shape[-1])) // simd
-        if total_elems < 1 or page < 1 or total_elems % page:
-            # a page turn has to divide the frame for the steady-state pattern
-            # to repeat
-            return None
-        period = 2 * total_elems
-        rd = np.zeros(period, dtype=np.int8)
-        wr = np.zeros(period, dtype=np.int8)
-        starts = np.arange(total_elems // page) * 2 * page
-        rd[(starts[:, None] + np.arange(page)[None, :]).ravel()] = 1
-        wr[::2] = 1
-        return flat_characteristic_leaf(rd, wr, "InnerShuffle page schedule")
+        spec = op.get_input_gen_spec()
+        cap, fp_delay, _ = op.get_input_gen_timing()
+        beats = len(spec.bases(1))
+        rd_t, wr_t = taps.schedule_rw(spec, cap, 4, 1, fp_delay)
+        t0, t1 = int(rd_t[2 * beats]), int(rd_t[3 * beats])
+        inp = np.zeros(t1 - t0, dtype=np.int8)
+        out = np.zeros(t1 - t0, dtype=np.int8)
+        inp[wr_t[(wr_t >= t0) & (wr_t < t1)] - t0] = 1
+        out[rd_t[(rd_t >= t0) & (rd_t < t1)] - t0] = 1
+        npf = int(np.prod(op.get_nodeattr("in_shape"))) // spec.fm
+        return flat_characteristic_leaf(
+            np.tile(inp, npf), np.tile(out, npf), "InnerShuffle input_gen schedule"
+        )
 
 
 @register("OuterShuffle")

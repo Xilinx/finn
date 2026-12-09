@@ -73,8 +73,9 @@ def test_runtime_weights_single_layer():
     }
     layer_spec_list = [layer_spec]
     model = hw_random_mlp_maker(layer_spec_list)
+    getCustomOp(model.graph.node[0]).set_nodeattr("preferred_impl_style", "hls")
     model = model.transform(SpecializeLayers(test_fpga_part))
-    fcl = model.get_nodes_by_op_type("MVAU_hls")[0]
+    fcl = model.get_nodes_by_op_type("DotProd_hls")[0]
     op_inst = getCustomOp(fcl)
     op_inst.set_nodeattr("mem_mode", "internal_decoupled")
     op_inst.set_nodeattr("runtime_writeable_weights", 1)
@@ -89,7 +90,7 @@ def test_runtime_weights_single_layer():
     model.set_metadata_prop("exec_mode", "rtlsim")
     in_tensor = np.asarray(range(mw), dtype=np.float32)
     # add two copies of the input tensor as the first one is just used to
-    # "flush out" the pipeline (as mvau already starts receiving old weights while
+    # "flush out" the pipeline (as the layer already starts receiving old weights while
     # we read/write new ones and reads seem to cause a disturbance too)
     in_tensor = np.tile(in_tensor, (2, 1))
     exec_ctx = {"act_0": in_tensor}
@@ -135,13 +136,14 @@ def test_runtime_weights_single_layer():
     assert (y[1] == np.dot(in_tensor[1], new_weights)).all()
 
 
-# SIMD > 1 (but < K*K) so that the element order within a weight word matters
+# SIMD > 1 (but < K*K, the window over the kernel rows) so that the element order
+# within a weight word matters
 @pytest.mark.parametrize(
     "impl_style, part", [("hls", test_fpga_part), ("rtl", "xcvc1902-vsva2197-2MP-e-S")]
 )
 @pytest.mark.fpgadataflow
 @pytest.mark.vivado
-def test_runtime_weights_vvau(impl_style, part):
+def test_runtime_weights_depthwise(impl_style, part):
     idt = DataType["INT4"]
     wdt = DataType["INT4"]
     odt = DataType["INT32"]
@@ -150,35 +152,38 @@ def test_runtime_weights_vvau(impl_style, part):
     channels = 4
     pe = 2
     simd = 3
-    in_shape = [1, dim, dim, k * k * channels]
+    # a depthwise 3x3 convolution with same padding, channels-last
+    in_shape = [1, dim, dim, channels]
     out_shape = [1, dim, dim, channels]
-    vvau_node = helper.make_node(
-        "VVAU",
+    dw_node = helper.make_node(
+        "DotProd",
         ["inp", "weights"],
         ["outp"],
         domain="finn.custom_op.fpgadataflow",
         backend="fpgadataflow",
+        Kind="conv",
+        IFMChannels=channels,
+        OFMChannels=channels,
+        IFMDim=[dim, dim],
+        KernelSize=[k, k],
+        Padding=[1, 1, 1, 1],
+        Group=channels,
         PE=pe,
         SIMD=simd,
-        Dim=[dim, dim],
-        Channels=channels,
-        Kernel=[k, k],
-        resType="dsp" if impl_style == "rtl" else "lut",
         inputDataType=idt.name,
         weightDataType=wdt.name,
         outputDataType=odt.name,
-        noActivation=1,
         mem_mode="internal_decoupled",
         runtime_writeable_weights=1,
         preferred_impl_style=impl_style,
     )
     graph = helper.make_graph(
-        nodes=[vvau_node],
-        name="vvau_graph",
+        nodes=[dw_node],
+        name="depthwise_graph",
         inputs=[helper.make_tensor_value_info("inp", TensorProto.FLOAT, in_shape)],
         outputs=[helper.make_tensor_value_info("outp", TensorProto.FLOAT, out_shape)],
     )
-    model = ModelWrapper(qonnx_make_model(graph, producer_name="vvau-model"))
+    model = ModelWrapper(qonnx_make_model(graph, producer_name="depthwise-model"))
     model.set_tensor_datatype("inp", idt)
     model.set_tensor_datatype("outp", odt)
     model.set_tensor_datatype("weights", wdt)
@@ -192,8 +197,9 @@ def test_runtime_weights_vvau(impl_style, part):
         return oxe.execute_onnx(ref_model, {"inp": x})["outp"]
 
     model = model.transform(SpecializeLayers(part))
-    vvau = model.get_nodes_by_op_type("VVAU_" + impl_style)[0]
-    op_inst = getCustomOp(vvau)
+    dw = model.get_nodes_by_op_type("DotProd_" + impl_style)[0]
+    op_inst = getCustomOp(dw)
+    assert op_inst.get_config_errors() == []
     old_weight_stream = make_runtime_weight_stream(op_inst, old_weights)
     model = model.transform(InsertFIFO(True))
     model = model.transform(SpecializeLayers(part))

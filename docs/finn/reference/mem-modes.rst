@@ -15,23 +15,14 @@ FINN supports multiple memory modes for layers that store parameters (weights, t
    * - **Layer**
      - **Backend**
      - **Supported mem_mode values**
-   * - MatrixVectorActivation (MVAU)
+   * - DotProd
      - HLS
-     - internal_embedded, internal_decoupled, external
-   * - MatrixVectorActivation (MVAU)
+     - internal_embedded, internal_decoupled, external, dynamic
+   * - DotProd
      - RTL
-     - internal_decoupled, external
-   * - VectorVectorActivation (VVAU)
-     - HLS
-     - internal_embedded, internal_decoupled, external
-   * - VectorVectorActivation (VVAU)
-     - RTL
-     - internal_decoupled, external
+     - internal_decoupled, external, dynamic, external_mem
    * - Thresholding
-     - HLS
-     - internal_embedded, internal_decoupled
-   * - Thresholding
-     - RTL
+     - HLS, RTL
      - internal_embedded (fixed, no attribute)
    * - ElementwiseBinary (for constant operands)
      - HLS
@@ -43,7 +34,7 @@ FINN supports multiple memory modes for layers that store parameters (weights, t
      - HLS
      - internal_embedded, internal_decoupled
 
-This page uses MatrixVectorActivation (MVAU) as the primary example, but the same principles apply to other layers with the ``mem_mode`` attribute.
+This page uses the dot-product layer (DotProd, see :ref:`dotprod`) as the primary example, but the same principles apply to other layers with the ``mem_mode`` attribute.
 
 Memory Mode Overview
 ====================
@@ -51,13 +42,19 @@ Memory Mode Overview
 The ``mem_mode`` attribute determines how parameters (weights, thresholds, lookup tables) are stored and accessed:
 
 **internal_embedded**
-    Parameters are embedded directly into the hardware module as constants. They become part of the synthesized circuit and cannot be changed at runtime. This results in a simpler design but can lead to longer synthesis times and less control over memory resource usage.
+    Parameters are embedded directly into the hardware module as constants. They become part of the synthesized circuit and cannot be changed at runtime. This results in a simpler design but can lead to longer synthesis times and less control over memory resource usage. (DotProd: HLS backend only)
 
 **internal_decoupled**
     Parameters are stored in separate memory blocks and streamed to the compute unit via a dedicated weight streamer. The memory and compute logic are decoupled, allowing better control over memory primitives (LUTRAM, BRAM, URAM) and enabling runtime weight updates via AXI-Lite interface.
 
 **external**
-    Parameters are streamed from an external source at runtime. The parameter memory is not included in the IP block. (Available for MVAU and VVAU only)
+    Parameters are streamed from an external source at runtime, through an additional input stream of the layer. The parameter memory is not included in the IP block. (DotProd only)
+
+**dynamic**
+    The weights are a second activation input of the layer, e.g. the matrix multiplication of two activations in an attention block. A loader stores the incoming matrix and replays it for the dot products. (DotProd, fully-connected layers only)
+
+**external_mem**
+    The layer fetches its weights from external memory (DDR or HBM) over an AXI-MM port. This is the mode of the dot-product layers in the loop body of a multi-layer offload (see :doc:`/components/mlo`). (DotProd RTL backend only)
 
 Supported Memory Modes
 ======================
@@ -65,8 +62,10 @@ Supported Memory Modes
 - **internal_embedded** (formerly "const" mode)
 - **internal_decoupled** (formerly "decoupled" mode, default)
 - **external**
+- **dynamic**
+- **external_mem**
 
-The following diagram illustrates the difference between internal_embedded and internal_decoupled modes:
+The following diagram illustrates the difference between internal_embedded and internal_decoupled modes (it shows the dot-product layer under its former name):
 
 .. image:: ../img/mem_mode.png
    :scale: 55%
@@ -75,9 +74,9 @@ The following diagram illustrates the difference between internal_embedded and i
 internal_embedded Mode
 ======================
 
-In *internal_embedded* mode, weights are "baked in" to the Matrix-Vector-Activate-Unit (MVAU) as part of the HLS code. During IP block generation, weight values are integrated as a ``params.h`` file in the HLS code and synthesized together with it.
+In *internal_embedded* mode, the weights are "baked in" to the HLS code of the layer (``DotProd_hls``). During IP block generation, the weight values are written into a ``params.h`` file as an array of constant-initialized weight tiles and synthesized together with the code.
 
-**Implementation**: Uses the `Matrix_Vector_Activate_Batch function <https://github.com/Xilinx/finn-hlslib/blob/master/mvau.hpp#L92>`_ from finn-hlslib.
+**Implementation**: the ``dotp()`` (dense) and ``dotp_dw()`` (depthwise) functions of `finn-hlslib <https://github.com/Xilinx/finn-hlslib>`_ with the weights as a function argument.
 
 **Architecture**: The resulting IP block has an input and output stream (shown in the diagram on the left). FIFOs in the form of Verilog components are connected to these streams.
 
@@ -94,17 +93,17 @@ In *internal_embedded* mode, weights are "baked in" to the Matrix-Vector-Activat
 internal_decoupled Mode
 =======================
 
-In *internal_decoupled* mode, a different variant of the MVAU with three ports is used. Besides the input and output streams (fed via Verilog FIFOs), there is an additional input used to stream the weights.
+In *internal_decoupled* mode, the dot-product kernel has an additional input on which it receives the weights as a stream. A weight streamer next to the kernel reads the weights from its memory and feeds this input.
 
-**Implementation**: Uses the `streaming MVAU <https://github.com/Xilinx/finn-hlslib/blob/master/mvau.hpp#L214>`_ from finn-hlslib, combined with a Verilog weight streamer component (``memstream.v`` from `finn-rtllib <https://github.com/Xilinx/finn-rtllib>`_).
+**Implementation**: the streaming ``dotp()``/``dotp_dw()`` of finn-hlslib (``DotProd_hls``) or the ``dotprod`` composition of finn-rtllib (``DotProd_rtl``), combined with the Verilog weight streamer ``memstream`` from finn-rtllib.
 
-**Architecture**: The weight streamer accesses the weight memory and sends values via a FIFO to the MVAU. Weight values are saved in ``.dat`` files and stored in weight memory. The resulting Verilog component (named after the node with suffix ``_memstream.v``) exposes only two ports externally (data input and output), behaving the same as internal_embedded mode from the outside.
+**Architecture**: The layer becomes a block-design hierarchy named after the node, holding the kernel and the weight streamer (wrapper ``<node name>_memstream_wrapper.v``). The weights are stored in a ``memblock.dat`` file in the order of the weight stream (see :py:mod:`finn.util.weight_layout`) and initialize the weight memory. From the outside, the hierarchy has only the data input and output streams, behaving the same as internal_embedded mode. With ``runtime_writeable_weights = 1``, it also has an AXI-lite interface through which the weights can be read and written at runtime.
 
 **Advantages:**
 
-- Better control over the used memory primitives (see the ``ram_style`` attribute in MatrixVectorActivation)
+- Better control over the used memory primitives (see the ``ram_style`` attribute)
 - Potentially faster HLS synthesis time since weight array shape is no longer part of HLS synthesis
-- (Future work) Will enable placing memory and compute into different clock domains, combining different layers into same weight memory for higher packing efficiency, sourcing the weight stream from other sources such as DRAM
+- The weight memory can run on a doubled clock (``pumpedMemory``, see :ref:`double_pumping`)
 
 **Disadvantages:**
 
@@ -113,7 +112,17 @@ In *internal_decoupled* mode, a different variant of the MVAU with three ports i
 external Mode
 =============
 
-In *external* mode, weights are loaded from an external source at runtime. This mode is currently experimental and has limited support.
+In *external* mode, the weight stream input of the layer becomes an input of the stitched IP. The weights must be streamed in from outside the accelerator for every inference, e.g. by a weight IODMA, which ``InsertIODMA`` adds for these layers in the Zynq and Vitis flows.
+
+dynamic Mode
+============
+
+In *dynamic* mode, the weight matrix is computed by the network itself and arrives on the second input of the layer. ``InferDotProd`` uses this mode for the MatMul of two integer activations. The layer takes one matrix per group of ``numInputVectors[-1]`` input vectors, e.g. per batch and attention head, stores it in a loader (``dynamic_load`` from finn-rtllib) and replays it for the dot products.
+
+external_mem Mode
+=================
+
+In *external_mem* mode (``DotProd_rtl`` only), the ``fetch_weights`` unit of finn-rtllib reads the weights from external memory over an AXI-MM interface, which the stitched IP exposes as ``m_axi_weights_id_<i>``. The image of the weights in external memory is written into ``memblock.dat``. Loop rolling for multi-layer offload sets this mode for the dot-product layers of the loop body, which then fetch the weights of the current iteration (see :doc:`/components/mlo`).
 
 ram_style Attribute
 ===================
@@ -123,25 +132,17 @@ The ``ram_style`` attribute works in conjunction with ``mem_mode`` to control wh
 Supported Values
 ----------------
 
-**For weights (MVAU_hls, VVAU_hls):**
+**For weights (DotProd_hls, DotProd_rtl):**
 
 - ``auto`` - Let Vivado decide (default)
 - ``block`` - Use BRAM
 - ``distributed`` - Use LUTRAM
 - ``ultra`` - Use UltraRAM (URAM), requires ``runtime_writeable_weights=1`` on non-Versal devices
 
-**For thresholds (Thresholding_hls, embedded thresholds in MVAU_hls):**
+Thresholding Memory Control
+---------------------------
 
-- ``auto`` - Let Vivado decide (default for MVAU embedded thresholds)
-- ``block`` - Use BRAM
-- ``distributed`` - Use LUTRAM (default for Thresholding_hls)
-
-**Note**: UltraRAM is not supported for threshold memories.
-
-RTL Thresholding Memory Control
---------------------------------
-
-**Thresholding_rtl** uses a different mechanism than ``ram_style``. Its binary search keeps one threshold memory per PE and search stage, stage ``s`` holding ``NumChannels/PE * 2^s`` thresholds. Depth triggers select the memory primitive by this depth:
+**Thresholding_hls** and **Thresholding_rtl** use a different mechanism than ``ram_style``. Their binary search keeps one threshold memory per PE and search stage, stage ``s`` holding ``NumChannels/PE * 2^s`` thresholds. Runtime-writeable thresholds (``runtime_writeable_weights=1``) are written into these memories through AXI-lite in the same address layout for both. Depth triggers select the memory primitive by this depth:
 
 - ``depth_trigger_bram`` - Memory depth threshold for using BRAM (default: 512)
 - ``depth_trigger_uram`` - Memory depth threshold for using URAM (default: 0)
@@ -151,9 +152,9 @@ RTL Thresholding Memory Control
 - If ``depth >= depth_trigger_uram``: Use URAM
 - Else if ``depth >= depth_trigger_bram``: Use BRAM
 - Else, with ``depth_trigger_bram`` set: Use LUTs (LUTRAM, or LUT logic for constant thresholds)
-- With both triggers 0, Vivado decides. It maps every stage memory from a depth of about 64 to its own BRAM, however little of it is used, so that BRAM use can exceed the threshold data several times.
+- With both triggers 0, the tools decide. Vivado maps every stage memory from a depth of about 64 to its own BRAM, however little of it is used, so that BRAM use can exceed the threshold data several times.
 
-The default of 512 places only memories into BRAM that fill at least half of a BRAM18 (for thresholds of up to 18 bits). Set the triggers via the folding configuration to override it:
+The default of 512 places only memories into BRAM that fill at least half of a BRAM18 (for thresholds of up to 18 bits). Thresholding_hls cannot use URAM, which HLS cannot initialize, and rejects a ``depth_trigger_uram``. Set the triggers via the folding configuration to override it:
 
 .. code-block:: json
 
@@ -173,7 +174,7 @@ The ``mem_mode`` and ``ram_style`` attributes can be set via the folding configu
 .. code-block:: json
 
     {
-        "MatrixVectorActivation_hls_0": {
+        "DotProd_hls_0": {
             "PE": 16,
             "SIMD": 8,
             "mem_mode": "internal_decoupled",
@@ -184,7 +185,7 @@ The ``mem_mode`` and ``ram_style`` attributes can be set via the folding configu
 **Defaults:**
 
 - ``mem_mode``: ``internal_decoupled``
-- ``ram_style``: ``auto`` (for MVAU/VVAU), ``distributed`` (for Thresholding)
+- ``ram_style``: ``auto`` (for DotProd)
 
 For more information about the network preparation flow and folding configuration, see :ref:`nw_prep`.
 
@@ -192,5 +193,6 @@ See Also
 ========
 
 - :ref:`nw_prep` - Network preparation and configuration
-- :py:mod:`finn.custom_op.fpgadataflow.hls.matrixvectoractivation_hls` - MVAU HLS implementation
-- `finn-hlslib MVAU functions <https://github.com/Xilinx/finn-hlslib/blob/master/mvau.hpp>`_
+- :ref:`dotprod` - The DotProd layer
+- :py:mod:`finn.custom_op.fpgadataflow.dotprod` - DotProd layer
+- :py:mod:`finn.util.weight_layout` - Layout of the served weights

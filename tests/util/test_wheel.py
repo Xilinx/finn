@@ -97,5 +97,5 @@ def test_an_unpacked_wheel_needs_no_checkout(wheel, tmp_path):
     for name, (state, path) in found.items():
         assert state == "package", (name, state)
         assert Path(path).is_relative_to(site.resolve()), (name, path)
-    assert (Path(found["rtllib"][1]) / "mvu").is_dir()
+    assert (Path(found["rtllib"][1]) / "dotp").is_dir()
     assert (Path(found["finn-xsi"][1]) / "finn_xsi/adapter.py").is_file()

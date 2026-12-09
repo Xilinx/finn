@@ -40,7 +40,6 @@ from qonnx.transformation.general import GiveUniqueNodeNames, RemoveUnusedTensor
 from qonnx.transformation.infer_data_layouts import InferDataLayouts
 from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
-from qonnx.transformation.lower_convs_to_matmul import LowerConvsToMatMul
 from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
 
 import finn.core.onnx_exec as oxe
@@ -70,9 +69,8 @@ def get_multithreshold_rand_params(channels, num_of_thres):
     "conv_config",
     [
         ((6, 6), (3, 3), (1, 1), (1, 1)),
-        # TODO: enable 1d conv test cases
-        # ((12, 1), (3, 1), (1, 1), (1, 0)),
-        # ((1, 15), (1, 5), (1, 1), (0, 2)),
+        ((12, 1), (3, 1), (1, 1), (1, 0)),
+        ((1, 15), (1, 5), (1, 1), (0, 2)),
     ],
 )
 @pytest.mark.parametrize("depthwise", [False, True])
@@ -182,18 +180,16 @@ def test_convert_to_hw_conv_fc_transition(conv_config, depthwise, use_reshape):
     # streamlining
     new_model = model.transform(MoveScalarLinearPastInvariants())
     new_model = new_model.transform(Streamline())
-    new_model = new_model.transform(LowerConvsToMatMul())
+    # as in step_streamline: the convolution and the MatMul as DotProd layers,
+    # the convolution in NHWC between Transposes
+    new_model = new_model.transform(to_hw.InferDotProd())
     new_model = new_model.transform(absorb.AbsorbTransposeIntoMultiThreshold())
     new_model = new_model.transform(Streamline())
     new_model = new_model.transform(InferDataLayouts())
     new_model = new_model.transform(RemoveUnusedTensors())
 
     # convert_to_hw
-    if depthwise is True:
-        new_model = new_model.transform(to_hw.InferVectorVectorActivation())
-    new_model = new_model.transform(to_hw.InferQuantizedMatrixVectorActivation())
     new_model = new_model.transform(to_hw.InferThresholdingLayer())
-    new_model = new_model.transform(to_hw.InferConvInpGen())
     new_model = new_model.transform(to_hw.InferPool())
     new_model = new_model.transform(RemoveCNVtoFCFlatten())
     new_model = new_model.transform(to_hw.InferStreamingReshape())
@@ -222,3 +218,7 @@ def test_convert_to_hw_conv_fc_transition(conv_config, depthwise, use_reshape):
 
     # check if transpose->flatten was removed
     assert num_transpose == 1 and num_flatten == 0 and num_reshape == 0
+    # absorbed into the weights of the FC DotProd, which reads the NHWC output
+    dp_nodes = new_model.get_nodes_by_op_type("DotProd_hls")
+    assert [getCustomOp(n).get_nodeattr("Kind") for n in dp_nodes] == ["conv", "fc"]
+    assert new_model.find_producer(dp_nodes[1].input[0]).op_type.startswith("Thresholding")

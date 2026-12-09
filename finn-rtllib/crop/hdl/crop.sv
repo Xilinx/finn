@@ -70,6 +70,11 @@ module crop #(
     end
 
     typedef logic [DATA_WIDTH-1:0] data_t;
+    // Initial phases as localparams: with instances overriding a parameter
+    // differently, xsim (2024.2-2026.2, CR-1290592) evaluates it to its
+    // default inside assignment patterns. Using it in a localparam avoids this.
+    localparam bit  W_ACT0 = CROP_W == 0;
+    localparam bit  H_ACT0 = CROP_N == 0;
 
     //=== Feature-Map Position ==============================================
 
@@ -98,18 +103,18 @@ module crop #(
         // 0, ..., CROP_W-1, CROP_W, ..., W-CROP_E-1, W-CROP_E, ..., W-1 (last)
         logic [$clog2(W)-1:0] WCnt = 0;
         logic WLst = 0;
-        phase_t WPhase = '{ act: CROP_W == 0, post: 0 };
+        phase_t WPhase = '{ act: W_ACT0, post: 0 };
         always_ff @(posedge clk) begin
             if(rst) begin
                 WCnt <= 0;
                 WLst <= 0;
-                WPhase <= '{ act: CROP_W == 0, post: 0 };
+                WPhase <= '{ act: W_ACT0, post: 0 };
             end
             else if(take && cf_last) begin
                 WCnt <= WCnt + (WLst? -W+1 : 1);
                 WLst <= !((W - 2) & ~WCnt) && (W[0] || !WCnt[0]);
 
-                if(WLst) WPhase <= '{ act: CROP_W == 0, post: 0 };
+                if(WLst) WPhase <= '{ act: W_ACT0, post: 0 };
                 else if(!WPhase.post) begin
                     unique case(WPhase.act)
                         0: if(!((CROP_W - 1) & ~WCnt))
@@ -136,18 +141,18 @@ module crop #(
         // 0, ..., CROP_N-1, CROP_N, ..., H-CROP_S-1, H-CROP_S, ..., H-1 (last)
         logic [$clog2(H)-1:0] HCnt = 0;
         logic HLst = 0;
-        phase_t HPhase = '{ act: CROP_N == 0, post: 0 };
+        phase_t HPhase = '{ act: H_ACT0, post: 0 };
         always_ff @(posedge clk) begin
             if(rst) begin
                 HCnt <= 0;
                 HLst <= 0;
-                HPhase <= '{ act: CROP_N == 0, post: 0 };
+                HPhase <= '{ act: H_ACT0, post: 0 };
             end
             else if(take && cf_last && wlst) begin
                 HCnt <= HCnt + (HLst? -H+1 : 1);
                 HLst <= !((H - 2) & ~HCnt) && (H[0] || !HCnt[0]);
 
-                if(HLst) HPhase <= '{ act: CROP_N == 0, post: 0 };
+                if(HLst) HPhase <= '{ act: H_ACT0, post: 0 };
                 else if(!HPhase.post) begin
                     unique case(HPhase.act)
                         0: if(!((CROP_N - 1) & ~HCnt))

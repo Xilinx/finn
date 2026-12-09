@@ -49,11 +49,15 @@ from finn_test_helpers import load_test_checkpoint_or_skip
 
 
 def make_multi_fclayer_model(ch, wdt, adt, tdt, nnodes):
+    """A chain of nnodes fully-connected ch x ch layers, each a DotProd_hls with
+    its accumulator into a Thresholding_hls."""
     W = np.random.randint(wdt.min(), wdt.max() + 1, size=(ch, ch))
     W = W.astype(np.float32)
 
-    T = np.random.randint(tdt.min(), tdt.max() + 1, size=(ch, 2 ** adt.bitwidth() - 1))
-    T = T.astype(np.float32)
+    n_steps = 2 ** adt.bitwidth() - 1
+    T = np.random.randint(tdt.min(), tdt.max() + 1, size=(ch, n_steps))
+    T = np.sort(T, axis=1).astype(np.float32)
+    acc = DataType["INT32"]
 
     tensors = []
     tensors.append(helper.make_tensor_value_info("inp", TensorProto.FLOAT, [1, ch]))
@@ -61,35 +65,51 @@ def make_multi_fclayer_model(ch, wdt, adt, tdt, nnodes):
         inter = helper.make_tensor_value_info("inter_" + str(i), TensorProto.FLOAT, [1, ch])
         tensors.append(inter)
     tensors.append(helper.make_tensor_value_info("outp", TensorProto.FLOAT, [1, ch]))
+    accs = [
+        helper.make_tensor_value_info("acc_" + str(i), TensorProto.FLOAT, [1, ch])
+        for i in range(nnodes)
+    ]
 
-    FCLayer_nodes = []
+    nodes = []
     for i in range(nnodes):
-        pe = 1
-        simd = 1
-        FCLayer_nodes += [
+        nodes += [
             helper.make_node(
-                "MVAU_hls",
-                [tensors[i].name, "weights_" + str(i), "thresh_" + str(i)],
+                "DotProd_hls",
+                [tensors[i].name, "weights_" + str(i)],
+                [accs[i].name],
+                domain="finn.custom_op.fpgadataflow.hls",
+                backend="fpgadataflow",
+                Kind="fc",
+                IFMChannels=ch,
+                OFMChannels=ch,
+                SIMD=1,
+                PE=1,
+                inputDataType=adt.name,
+                weightDataType=wdt.name,
+                outputDataType=acc.name,
+            ),
+            helper.make_node(
+                "Thresholding_hls",
+                [accs[i].name, "thresh_" + str(i)],
                 [tensors[i + 1].name],
                 domain="finn.custom_op.fpgadataflow.hls",
                 backend="fpgadataflow",
-                MW=ch,
-                MH=ch,
-                SIMD=simd,
-                PE=pe,
-                inputDataType=adt.name,
-                weightDataType=wdt.name,
+                NumChannels=ch,
+                PE=1,
+                numSteps=n_steps,
+                inputDataType=acc.name,
+                weightDataType=tdt.name,
                 outputDataType=adt.name,
-                ActVal=0,
-                noActivation=0,
-            )
+                ActVal=int(adt.min()),
+            ),
         ]
 
     graph = helper.make_graph(
-        nodes=FCLayer_nodes,
+        nodes=nodes,
         name="fclayer_graph",
         inputs=[tensors[0]],
         outputs=[tensors[-1]],
+        value_info=accs,
     )
 
     model = qonnx_make_model(graph, producer_name="fclayer-model")
@@ -101,6 +121,7 @@ def make_multi_fclayer_model(ch, wdt, adt, tdt, nnodes):
     for i in range(1, nnodes + 1):
         if tensors[i].name != "outp":
             model.graph.value_info.append(tensors[i])
+        model.set_tensor_datatype("acc_" + str(i - 1), acc)
         model.set_initializer("weights_" + str(i - 1), W)
         model.set_initializer("thresh_" + str(i - 1), T)
         model.set_tensor_datatype("weights_" + str(i - 1), wdt)
@@ -131,10 +152,22 @@ def test_set_folding(target_fps, platform):
     exp_cycles_dict = dataflow_model.analysis(exp_cycles_per_layer)
     achieved_cycles_per_frame = max(exp_cycles_dict.values())
 
+    # the fastest folding of the DotProds within the default weight stream width
+    # (36 bits: SIMD 8 of INT4) and fully parallel PE
+    fastest = 0
+    for node in dataflow_model.get_nodes_by_op_type("DotProd_hls"):
+        inst = getCustomOp(node)
+        folding = (inst.get_nodeattr("PE"), inst.get_nodeattr("SIMD"))
+        inst.set_nodeattr("PE", 128)
+        inst.set_nodeattr("SIMD", 8)
+        fastest = max(fastest, inst.get_exp_cycles())
+        inst.set_nodeattr("PE", folding[0])
+        inst.set_nodeattr("SIMD", folding[1])
+
     min_cycles = dict()
     min_cycles["AUP-ZU3_8GB"] = 64
     min_cycles["Ultra96"] = 64
-    min_cycles["U200"] = 1
+    min_cycles["U200"] = fastest
 
     assert achieved_cycles_per_frame <= max(
         min_cycles[platform], target_cycles_per_frame

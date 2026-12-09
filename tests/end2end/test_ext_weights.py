@@ -147,7 +147,6 @@ def test_end2end_ext_weights_build(topology):
         output_dir=output_dir,
         enable_build_pdb_debug=False,
         verbose=True,
-        standalone_thresholds=True,
         folding_config_file=folding_config_file,
         specialize_layers_config_file=specialize_layers_config_file,
         synth_clk_period_ns=target_clk_ns,

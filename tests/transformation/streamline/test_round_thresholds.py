@@ -37,10 +37,17 @@ from qonnx.custom_op.registry import getCustomOp
 from qonnx.util.basic import gen_finn_dt_tensor
 
 import finn.core.onnx_exec as oxe
-from finn.transformation.fpgadataflow.minimize_accumulator_width import (
-    MinimizeAccumulatorWidth,
+from finn.transformation.streamline.round_thresholds import (
+    RoundAndClipThresholds,
+    widened_datatype,
 )
-from finn.transformation.streamline.round_thresholds import RoundAndClipThresholds
+
+
+def expected_threshold_datatype(model, i_dtype):
+    """The input type, or the widened one if a threshold is never met."""
+    step = 1 if i_dtype.is_integer() else i_dtype.scale_factor()
+    never = model.get_initializer("thresholds") == np.float32(i_dtype.max() + step)
+    return widened_datatype(i_dtype) if np.any(never) else i_dtype
 
 
 def float32_floor(x):
@@ -164,11 +171,8 @@ def test_round_and_clip_thresholds_ints(op_type, i_dtype, o_dtype, n_elems):
     model = model.transform(RoundAndClipThresholds())
 
     # After this transformation, the thresholds and output data type should be
-    # inferred correctly
-    if not i_dtype.signed():
-        new_tdt = DataType.get_smallest_possible(i_dtype.max() + 1)
-    else:
-        new_tdt = DataType.get_smallest_possible(-(i_dtype.max() + 1) - 1)
+    # inferred correctly: the input type, widened only for never-met thresholds
+    new_tdt = expected_threshold_datatype(model, i_dtype)
     assert model.get_tensor_datatype("thresholds") == new_tdt
     assert model.get_tensor_datatype("out") == o_dtype
 
@@ -309,10 +313,7 @@ def test_round_and_clip_thresholds_floats(op_type, i_dtype, o_dtype, n_elems):
 
     model = model.transform(RoundAndClipThresholds())
 
-    if not i_dtype.signed():
-        new_tdt = DataType.get_smallest_possible(i_dtype.max() + 1)
-    else:
-        new_tdt = DataType.get_smallest_possible(-(i_dtype.max() + 1) - 1)
+    new_tdt = expected_threshold_datatype(model, i_dtype)
     assert model.get_tensor_datatype("thresholds") == new_tdt
     assert model.get_tensor_datatype("out") == o_dtype
 
@@ -438,11 +439,7 @@ def test_round_and_clip_thresholds_fxp(op_type, i_dtype, o_dtype, n_elems):
 
     model = model.transform(RoundAndClipThresholds())
 
-    max_val = i_dtype.max() / i_dtype.scale_factor() + 1
-    new_tdt_int = DataType.get_smallest_possible(-max_val - 1)
-    new_tdt = DataType[
-        f"FIXED<{new_tdt_int.bitwidth()},{new_tdt_int.bitwidth() - i_dtype.frac_bits()}>"
-    ]
+    new_tdt = expected_threshold_datatype(model, i_dtype)
     assert model.get_tensor_datatype("thresholds") == new_tdt
     assert model.get_tensor_datatype("out") == o_dtype
 
@@ -570,11 +567,7 @@ def test_round_and_clip_thresholds_fxp_float(op_type, i_dtype, o_dtype, n_elems)
 
     model = model.transform(RoundAndClipThresholds())
 
-    max_val = i_dtype.max() / i_dtype.scale_factor() + 1
-    new_tdt_int = DataType.get_smallest_possible(-max_val - 1)
-    new_tdt = DataType[
-        f"FIXED<{new_tdt_int.bitwidth()},{new_tdt_int.bitwidth() - i_dtype.frac_bits()}>"
-    ]
+    new_tdt = expected_threshold_datatype(model, i_dtype)
     assert model.get_tensor_datatype("thresholds") == new_tdt
     assert model.get_tensor_datatype("out") == o_dtype
 
@@ -597,159 +590,146 @@ def test_round_and_clip_thresholds_fxp_float(op_type, i_dtype, o_dtype, n_elems)
     assert np.allclose(out_produced, out_expected, atol=1.0e-3)
 
 
-# Test RoundAndClipThresholds for MVAU and VVAU with thresholds
-@pytest.mark.parametrize("op_type", ["MVAU", "VVAU"])
+@pytest.mark.parametrize("op_type", ["MultiThreshold", "Thresholding"])
 @pytest.mark.parametrize(
-    "i_dtype",
+    "thresholds,kept,num_always,widened",
     [
-        # Test various input bitwidths to verify accumulator-based clipping
-        "INT8",
-        "UINT8",
-        "INT16",
-        "UINT16",
-        "INT24",
-        "UINT24",
-    ],
-)
-@pytest.mark.parametrize(
-    "o_dtype",
-    [
-        # Test different output datatypes
-        "INT4",
-        "UINT4",
-        "INT8",
-        "UINT8",
-    ],
-)
-@pytest.mark.parametrize("wdt", [DataType["INT4"], DataType["INT8"]])
-@pytest.mark.parametrize(
-    "n_channels",
-    [
-        # Test different sizes like the MultiThreshold/Thresholding tests
-        1,
-        4,
-        16,
+        # columns never met in all channels are dropped, always met ones go into the bias
+        ([[-200, -3, 5, 300], [-129, 0, 9, 128]], [[-3, 5], [0, 9]], 1, False),
+        # a channel keeps a never-met threshold: the type needs one more value
+        ([[-3, 5, 128], [0, 9, 10]], [[-3, 5, 128], [0, 9, 10]], 0, True),
+        # every column constant: the output does not depend on the input
+        ([[-200, 300], [-129, 128]], None, 0, False),
+        ([[300, 400], [128, 500]], None, 0, False),
+        # mixed across channels, yet every channel constant
+        ([[-200, -150], [300, 400]], None, 0, False),
+        # unsorted thresholds are sorted per channel
+        ([[5, -3, 300], [9, 0, 200]], [[-3, 5], [0, 9]], 0, False),
     ],
 )
 @pytest.mark.streamline
-def test_round_and_clip_thresholds_mvau_vvau(op_type, i_dtype, o_dtype, wdt, n_channels):
-    """Test RoundAndClipThresholds for MVAU and VVAU nodes with integrated thresholding.
-    Verifies that thresholds are rounded/clipped based on accumulator datatype
-    (not input datatype) and that threshold datatype is set correctly."""
-
-    i_dtype = DataType[i_dtype]
-    o_dtype = DataType[o_dtype]
-    n_steps = o_dtype.get_num_possible_values() - 1
-
-    if op_type == "MVAU":
-        mw = 8
-        mh = n_channels
-
-        inp = helper.make_tensor_value_info("inp", TensorProto.FLOAT, [1, mw])
-        outp = helper.make_tensor_value_info("outp", TensorProto.FLOAT, [1, mh])
-        weights = gen_finn_dt_tensor(wdt, (mw, mh))
-        inp_shape = [1, mw]
-
+def test_round_and_clip_thresholds_drop_constant(op_type, thresholds, kept, num_always, widened):
+    """Threshold columns constant over all channels are removed: never-met ones
+    without trace, always-met ones into the output bias. The threshold type is
+    the input type unless a channel keeps a never-met threshold. A node whose
+    thresholds are all constant is rejected."""
+    i_dtype, o_dtype = DataType["INT8"], DataType["INT4"]
+    thresholds = np.asarray(thresholds, dtype=np.float32)
+    n_elems, n_thresholds = thresholds.shape
+    bias = -8
+    if op_type == "MultiThreshold":
         node = helper.make_node(
-            "MVAU",
-            ["inp", "weights", "thresh"],
-            ["outp"],
+            "MultiThreshold",
+            domain="qonnx.custom_op.general",
+            inputs=["inp", "thresholds"],
+            outputs=["out"],
+            out_dtype=str(o_dtype),
+            out_bias=float(bias),
+        )
+    else:
+        node = helper.make_node(
+            "Thresholding",
+            ["inp", "thresholds"],
+            ["out"],
             domain="finn.custom_op.fpgadataflow",
             backend="fpgadataflow",
-            MW=mw,
-            MH=mh,
-            SIMD=1,
+            NumChannels=n_elems,
             PE=1,
             inputDataType=i_dtype.name,
+            weightDataType="INT32",
             outputDataType=o_dtype.name,
-            weightDataType=wdt.name,
-            accDataType="INT32",  # Will be minimized
-            ActVal=int(o_dtype.min()),
-            noActivation=0,
+            numInputVectors=[1],
+            numSteps=n_thresholds,
+            ActVal=bias,
         )
-    else:  # VVAU
-        k_h, k_w = 3, 3
-
-        inp = helper.make_tensor_value_info(
-            "inp", TensorProto.FLOAT, [1, 8, 8, n_channels * k_h * k_w]
-        )
-        outp = helper.make_tensor_value_info("outp", TensorProto.FLOAT, [1, 8, 8, n_channels])
-        weights = gen_finn_dt_tensor(wdt, (n_channels, 1, k_h, k_w))
-        inp_shape = [1, 8, 8, n_channels * k_h * k_w]
-
-        node = helper.make_node(
-            "VVAU",
-            ["inp", "weights", "thresh"],
-            ["outp"],
-            domain="finn.custom_op.fpgadataflow",
-            backend="fpgadataflow",
-            PE=1,
-            Channels=n_channels,
-            Dim=[8, 8],
-            Kernel=[k_h, k_w],
-            inputDataType=i_dtype.name,
-            outputDataType=o_dtype.name,
-            weightDataType=wdt.name,
-            accDataType="INT32",  # Will be minimized
-            ActVal=int(o_dtype.min()),
-            noActivation=0,
-        )
-
-    # Generate thresholds with some non-integer values
-    # Use a wide range that may exceed accumulator range
-    thresholds = np.random.rand(n_channels, n_steps) * 1000 - 500
-    thresholds = np.sort(thresholds, axis=1).astype(np.float32)
-
-    graph = helper.make_graph(
-        nodes=[node],
-        name=f"{op_type.lower()}_threshold_test",
-        inputs=[inp],
-        outputs=[outp],
-        initializer=[
-            helper.make_tensor("weights", TensorProto.FLOAT, weights.shape, weights.flatten()),
-            helper.make_tensor("thresh", TensorProto.FLOAT, thresholds.shape, thresholds.flatten()),
-        ],
-    )
-
-    model = helper.make_model(graph, producer_name=f"{op_type.lower()}-threshold-test")
-    model = ModelWrapper(model)
-
+    inp = helper.make_tensor_value_info("inp", TensorProto.FLOAT, [1, n_elems])
+    out = helper.make_tensor_value_info("out", TensorProto.FLOAT, [1, n_elems])
+    graph = helper.make_graph([node], "thresholds", [inp], [out])
+    model = ModelWrapper(helper.make_model(graph))
     model.set_tensor_datatype("inp", i_dtype)
-    model.set_tensor_datatype("outp", o_dtype)
-    model.set_tensor_datatype("weights", wdt)
-    model.set_tensor_datatype("thresh", DataType["FLOAT32"])
+    model.set_tensor_datatype("out", o_dtype)
+    model.set_initializer("thresholds", thresholds)
+    model.set_tensor_datatype("thresholds", DataType["INT32"])
 
-    # First run MinimizeAccumulatorWidth to set the actual accumulator datatype
-    model = model.transform(MinimizeAccumulatorWidth())
+    inputs = [np.full((1, n_elems), v, dtype=np.float32) for v in (-128, -4, 0, 5, 9, 10, 127)]
+    out_expected = [oxe.execute_onnx(model, {"inp": x})["out"] for x in inputs]
 
-    inst = getCustomOp(model.graph.node[0])
-    acc_dt = DataType[inst.get_nodeattr("accDataType")]
-
-    # Generate test input and execute before RoundAndClipThresholds
-    test_input = gen_finn_dt_tensor(i_dtype, inp_shape)
-    output_before = oxe.execute_onnx(model, {"inp": test_input})["outp"]
-
-    # Now run RoundAndClipThresholds
+    if kept is None:
+        with pytest.raises(ValueError, match="output is constant"):
+            model.transform(RoundAndClipThresholds())
+        return
     model = model.transform(RoundAndClipThresholds())
 
-    # Verify threshold datatype is set correctly (one bit wider than accumulator)
-    if not acc_dt.signed():
-        expected_tdt = DataType.get_smallest_possible(acc_dt.max() + 1)
+    assert np.array_equal(model.get_initializer("thresholds"), np.asarray(kept, np.float32))
+    expected_tdt = widened_datatype(i_dtype) if widened else i_dtype
+    assert model.get_tensor_datatype("thresholds") == expected_tdt
+    inst = getCustomOp(model.graph.node[0])
+    if op_type == "MultiThreshold":
+        assert inst.get_nodeattr("out_bias") == bias + num_always
     else:
-        expected_tdt = DataType.get_smallest_possible(-(acc_dt.max() + 1) - 1)
+        assert inst.get_nodeattr("ActVal") == bias + num_always
+        assert inst.get_nodeattr("numSteps") == len(kept[0])
+    for x, y in zip(inputs, out_expected):
+        assert np.array_equal(oxe.execute_onnx(model, {"inp": x})["out"], y)
 
-    assert model.get_tensor_datatype("thresh") == expected_tdt
 
-    # Verify thresholds are rounded to integers
-    rounded_thresholds = model.get_initializer("thresh")
-    assert all(x.is_integer() for x in rounded_thresholds.flatten())
+@pytest.mark.parametrize("op_type", ["MultiThreshold", "Thresholding"])
+@pytest.mark.streamline
+def test_round_and_clip_thresholds_float16_input(op_type):
+    """Float32 thresholds of a FLOAT16 input are rounded up into the float16
+    grid; round-to-nearest would count an input equal to the rounded value.
+    Beyond the finite range, +inf takes the never-met thresholds."""
+    i_dtype, o_dtype = DataType["FLOAT16"], DataType["UINT3"]
+    thresholds = np.array([[1.0001, 2.0, 70000.0], [-70000.0, 0.1, 1.0]], dtype=np.float32)
+    n_elems, n_thresholds = thresholds.shape
+    if op_type == "MultiThreshold":
+        node = helper.make_node(
+            "MultiThreshold",
+            domain="qonnx.custom_op.general",
+            inputs=["inp", "thresholds"],
+            outputs=["out"],
+            out_dtype=str(o_dtype),
+        )
+    else:
+        node = helper.make_node(
+            "Thresholding",
+            ["inp", "thresholds"],
+            ["out"],
+            domain="finn.custom_op.fpgadataflow",
+            backend="fpgadataflow",
+            NumChannels=n_elems,
+            PE=1,
+            inputDataType=i_dtype.name,
+            weightDataType="FLOAT32",
+            outputDataType=o_dtype.name,
+            numInputVectors=[1],
+            numSteps=n_thresholds,
+            ActVal=0,
+        )
+    inp = helper.make_tensor_value_info("inp", TensorProto.FLOAT, [1, n_elems])
+    out = helper.make_tensor_value_info("out", TensorProto.FLOAT, [1, n_elems])
+    graph = helper.make_graph([node], "thresholds", [inp], [out])
+    model = ModelWrapper(helper.make_model(graph))
+    model.set_tensor_datatype("inp", i_dtype)
+    model.set_tensor_datatype("out", o_dtype)
+    model.set_initializer("thresholds", thresholds)
+    model.set_tensor_datatype("thresholds", DataType["FLOAT32"])
 
-    # Verify thresholds are clipped to accumulator range
-    assert rounded_thresholds.min() >= acc_dt.min()
-    assert rounded_thresholds.max() <= acc_dt.max() + 1
+    values = [1.0, 1.0009765625, 2.0, 0.1, 65504.0, -65504.0, np.inf, -np.inf]
+    inputs = [np.full((1, n_elems), np.float16(v), dtype=np.float32) for v in values]
+    out_expected = [oxe.execute_onnx(model, {"inp": x})["out"] for x in inputs]
 
-    # Verify functional equivalence
-    output_after = oxe.execute_onnx(model, {"inp": test_input})["outp"]
-    assert np.all(
-        output_before == output_after
-    ), "Output changed after RoundAndClipThresholds transformation"
+    model = model.transform(RoundAndClipThresholds())
+
+    rounded = model.get_initializer("thresholds")
+    assert rounded.dtype == np.float32
+    assert np.array_equal(rounded.astype(np.float16).astype(np.float32), rounded)
+    assert np.all(rounded >= thresholds)
+    assert model.get_tensor_datatype("thresholds") == i_dtype
+    if op_type == "Thresholding":
+        assert getCustomOp(model.graph.node[0]).get_nodeattr("weightDataType") == "FLOAT16"
+    for x, y in zip(inputs, out_expected):
+        # the rounded thresholds compared in the float16 type of the input
+        y_half = (rounded[None, :, :] <= x[:, :, None].astype(np.float16)).sum(axis=-1)
+        assert np.array_equal(y_half, y)
+        assert np.array_equal(oxe.execute_onnx(model, {"inp": x})["out"], y)
