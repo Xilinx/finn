@@ -29,6 +29,9 @@
 import numpy as np
 import os
 from abc import ABC, abstractmethod
+from onnx import GraphProto
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import TYPE_CHECKING, Any
 
 from finn import xsi
 from finn.util.basic import make_build_dir
@@ -37,24 +40,30 @@ from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 # loads finn_xsi on first use; raises with xsi.unavailable_reason() if it cannot
 finnxsi = xsi
 
+if TYPE_CHECKING:
+    # for mypy, the mixin derives from the members of HWCustomOp it uses
+    from finn.custom_op.fpgadataflow.hwcustomop import BackendHost
+else:
+    BackendHost = object
 
-class RTLBackend(ABC):
+
+class RTLBackend(ABC, BackendHost):
     """RTLBackend class all custom ops that correspond to a module in finn-rtllib
     are using functionality of. Contains different functions every RTL
     custom node should have. Some as abstract methods, these have to be filled
     when writing a new RTL custom op node."""
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         return {
             # attribute to save top module name - not user configurable
             "gen_top_module": ("s", False, ""),
         }
 
     @abstractmethod
-    def generate_hdl(self, model, fpgapart, clk):
+    def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
         pass
 
-    def prepare_rtlsim(self, behav=False):
+    def prepare_rtlsim(self, behav: bool | None = False) -> None:
         """Creates a xsi emulation library for the RTL code generated
         for this node, sets the rtlsim_so attribute to its path."""
 
@@ -68,25 +77,25 @@ class RTLBackend(ABC):
         # save generated lib filename in attribute
         self.set_nodeattr("rtlsim_so", ret[0] + "/" + ret[1])
 
-    def get_verilog_paths(self):
+    def get_verilog_paths(self) -> list[str]:
         """Returns path to code gen directory. Can be overwritten to
         return additional paths to relevant verilog files"""
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
         return [code_gen_dir]
 
     @abstractmethod
-    def get_rtl_file_list(self, abspath=False):
+    def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
         """Returns list of rtl files. Needs to be filled by each node."""
         pass
 
     @abstractmethod
-    def code_generation_ipi(self):
+    def code_generation_ipi(self) -> list[str]:
         pass
 
-    def code_generation_ipgen(self, model, fpgapart, clk):
+    def code_generation_ipgen(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
         self.generate_hdl(model, fpgapart, clk)
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         mode = self.get_nodeattr("exec_mode")
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
 
@@ -111,7 +120,7 @@ class RTLBackend(ABC):
                     "{}/input_{}.npy".format(code_gen_dir, i), export_idt, nbits
                 )
                 inputs["in%s" % i] = rtlsim_inp
-            outputs = {}
+            outputs: dict[str, list[int]] = {}
             for o, outp in enumerate(node.output):
                 outputs["out%s" % o] = []
             # assembled execution context

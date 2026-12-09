@@ -25,9 +25,12 @@
 # CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+import numpy as np
 import onnx
+from onnx import GraphProto
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.base import CustomOp
+from typing import Any
 
 from finn.core.onnx_exec import execute_onnx
 
@@ -40,7 +43,7 @@ class StreamingDataflowPartition(CustomOp):
     out into a FINN-ONNX model of its own. Note that is does not produce any HLS or
     bitfile by itself."""
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         return {
             "model": ("s", True, ""),
             "res_estimate": ("s", False, ""),
@@ -54,13 +57,13 @@ class StreamingDataflowPartition(CustomOp):
             "return_full_exec_context": ("i", False, 0),
         }
 
-    def make_shape_compatible_op(self, model):
+    def make_shape_compatible_op(self, model: ModelWrapper) -> None:  # type: ignore[override]
         pass
 
-    def infer_node_datatype(self, model):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         pass
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         model = ModelWrapper(self.get_nodeattr("model"))
         return_full_exec_context = self.get_nodeattr("return_full_exec_context") == 1
         node = self.onnx_node
@@ -86,7 +89,7 @@ class StreamingDataflowPartition(CustomOp):
                 if tname not in [x.name for x in model.graph.output]:
                     context[node.name + "_" + tname] = ret[tname]
 
-    def verify_node(self):
+    def verify_node(self) -> list[str]:  # type: ignore[override]
         info_messages = []
 
         # verify number of attributes
