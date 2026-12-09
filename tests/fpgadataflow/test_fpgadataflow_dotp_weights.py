@@ -239,7 +239,7 @@ def _simulate(c: dict) -> tuple[list, str]:
     for key, value in generics.items():
         cmd += ["-generic_top", "%s=%s" % (key, value)]
     # The transcript goes outside sim_dir: a tool dispatcher may run xelab in a
-    # copy of its working directory and copy that back afterwards (finn-lsf).
+    # copy of its working directory and copy that back afterwards (a batch-farm wrapper).
     log_dir = make_build_dir("dotp_weights_tb_log_")
     run_tool(
         cmd,

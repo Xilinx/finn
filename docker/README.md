@@ -95,15 +95,15 @@ which any host Python reads:
 [container]
 network = host
 mounts =                     # SOURCE[:TARGET][:ro|rw], one per line
-    {site}:/opt/finn-lsf:ro  # {site}: this file's directory, symlinks resolved once
-    /proj/licences:ro
+    {site}:/opt/kit:ro       # {site}: this file's directory, symlinks resolved once
+    /opt/licenses:ro
 pass = LSF_QUEUE             # host variables passed on when set, over [env]'s
 
 [env]
-LSF_QUEUE = bigmem
+LSF_QUEUE = long
 
 [tools]                      # applies when the AMD tools come in
-dir = /opt/finn-lsf/shim     # wrappers first on PATH (FINN_TOOL_DIR_OVERRIDE)
+dir = /opt/kit/shim          # wrappers first on PATH (FINN_TOOL_DIR_OVERRIDE)
 remote = nfs nfs4            # the wrapped tools run on hosts that see only these
 ```
 

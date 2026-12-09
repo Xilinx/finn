@@ -97,7 +97,7 @@ def test_fpgadataflow_input_gen_rtl(geometry, read_ahead, full_rate, finn_test_s
         cmd += ["-generic_top", f"{name}={value}"]
     # The transcript goes outside sim_dir: a tool dispatcher may run xelab in a
     # copy of its working directory and copy that back afterwards, which would
-    # replace the transcript written meanwhile by its stale copy (finn-lsf).
+    # replace the transcript written meanwhile by its stale copy (a batch-farm wrapper).
     log_dir = make_build_dir("input_gen_tb_log_")
     run_tool(
         cmd,
@@ -106,7 +106,7 @@ def test_fpgadataflow_input_gen_rtl(geometry, read_ahead, full_rate, finn_test_s
         transcript=os.path.join(log_dir, "sim"),
     )
     # Read the simulator's own log rather than the transcript: a tool dispatcher may
-    # hand back the tool's standard output incompletely (finn-lsf copies the LSF job
+    # hand back the tool's standard output incompletely (a batch-farm wrapper copies the job
     # output before it is complete on NFS), but it copies the working directory back.
     with open(os.path.join(sim_dir, "xsim.log")) as f:
         log = f.read()

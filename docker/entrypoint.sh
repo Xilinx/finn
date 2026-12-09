@@ -13,8 +13,8 @@ export USER=${USER:-finn} LOGNAME=${LOGNAME:-${USER:-finn}}
 identity=$(finn-identity --directory "$FINN_HOME/identity/$(id -u)" --username "$USER" --home "$HOME")
 eval "$identity"
 # The same identity in /etc (writable in the image), for programs that run without the
-# nss_wrapper preload: the LSF farm wrapper calls bsub with LD_PRELOAD unset, and bsub
-# rejects a uid without a name ("Bad argument. Job not submitted.").
+# nss_wrapper preload, such as batch-farm clients that run without the preload and
+# reject a uid without a name.
 uid=$(id -u) gid=$(id -g)
 if [ -w /etc/passwd ] && ! LD_PRELOAD= getent passwd "$uid" >/dev/null; then
     name=$USER

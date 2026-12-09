@@ -66,7 +66,7 @@ def test_fpgadataflow_dotp_rtl(tb: str):
         f.write("verilog work %s\n" % prj_word(glbl))
     # The transcript goes outside sim_dir: a tool dispatcher may run xelab in a
     # copy of its working directory and copy that back afterwards, which would
-    # replace the transcript written meanwhile by its stale copy (finn-lsf).
+    # replace the transcript written meanwhile by its stale copy (a batch-farm wrapper).
     log_dir = make_build_dir(tb + "_log_")
     run_tool(
         ["xelab", "-relax", "-prj", "tb.prj", "-L", "unisims_ver"]
