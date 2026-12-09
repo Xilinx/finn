@@ -28,7 +28,10 @@
 
 import numpy as np
 import warnings
-from qonnx.core.datatype import DataType
+from onnx import GraphProto, NodeProto
+from qonnx.core.datatype import BaseDataType, DataType
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
@@ -36,10 +39,10 @@ from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 class DuplicateStreams(HWCustomOp):
     """Abstraction layer for HW implementation of DuplicateStreams"""
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {
             "NumChannels": ("i", True, 0),
             "PE": ("i", True, 0),
@@ -56,16 +59,16 @@ class DuplicateStreams(HWCustomOp):
         my_attrs.update(super().get_nodeattr_types())
         return my_attrs
 
-    def get_num_output_streams(self):
+    def get_num_output_streams(self) -> int:
         return self.get_nodeattr("NumOutputStreams")
 
-    def get_normal_input_shape(self, ind=0):
+    def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         ch = self.get_nodeattr("NumChannels")
         vecs = list(self.get_nodeattr("numInputVectors"))
         ishape = tuple(vecs + [ch])
         return ishape
 
-    def get_folded_input_shape(self, ind=0):
+    def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         ch = self.get_nodeattr("NumChannels")
         pe = self.get_nodeattr("PE")
         vecs = list(self.get_nodeattr("numInputVectors"))
@@ -74,22 +77,22 @@ class DuplicateStreams(HWCustomOp):
         folded_ishape = tuple(vecs + [folds, pe])
         return folded_ishape
 
-    def get_normal_output_shape(self, ind=0):
+    def get_normal_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         # since the output shape of both out streams are the same
         # return independently from index
         return self.get_normal_input_shape()
 
-    def get_folded_output_shape(self, ind=0):
+    def get_folded_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         # since the output shape of both out streams are the same
         # return independently from index
         return self.get_folded_input_shape()
 
-    def make_shape_compatible_op(self, model):
+    def make_shape_compatible_op(self, model: ModelWrapper) -> NodeProto:
         ret = super().make_shape_compatible_op(model)
         ret.output[:] = self.onnx_node.output
         return ret
 
-    def infer_node_datatype(self, model):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         node = self.onnx_node
         idt = model.get_tensor_datatype(node.input[0])
         if idt != self.get_input_datatype():
@@ -104,39 +107,39 @@ class DuplicateStreams(HWCustomOp):
         for my_out in self.onnx_node.output:
             model.set_tensor_datatype(my_out, odt)
 
-    def get_input_datatype(self, ind=0):
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         """Returns FINN DataType of input."""
         return DataType[self.get_nodeattr("inputDataType")]
 
-    def get_output_datatype(self, ind=0):
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         """Returns FINN DataType of output."""
         return DataType[self.get_nodeattr("inputDataType")]
 
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         """Returns input stream width."""
         ibits = self.get_input_datatype().bitwidth()
         pe = self.get_nodeattr("PE")
         in_width = pe * ibits
         return in_width
 
-    def get_outstream_width(self, ind=0):
+    def get_outstream_width(self, ind: int = 0) -> int:
         """Returns output stream width."""
         obits = self.get_output_datatype().bitwidth()
         pe = self.get_nodeattr("PE")
         out_width = pe * obits
         return out_width
 
-    def get_number_output_values(self):
+    def get_number_output_values(self) -> dict[str, int]:
         out_val = {}
         for i in range(len(self.onnx_node.output)):
-            out_val["out%s" % i] = np.prod(self.get_folded_output_shape(i)[1:-1])
+            out_val["out%s" % i] = int(np.prod(self.get_folded_output_shape(i)[1:-1]))
         return out_val
 
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         # Channels/PE * batch size * fmdim * fmdim
         return np.prod(self.get_folded_output_shape()[:-1])
 
-    def get_tav_io_dict(self):
+    def get_tav_io_dict(self) -> dict[str, dict[str, list]]:
         # rtlsim has to drain every output: a word leaves on all outputs
         # together, so one that is not read stalls the node
         n_inps = np.prod(self.get_folded_input_shape()[:-1])
@@ -145,7 +148,7 @@ class DuplicateStreams(HWCustomOp):
             "outputs": {"out%d" % i: [] for i in range(self.get_num_output_streams())},
         }
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         # passing input to both outputs to make
         # abstraction layer executable
         node = self.onnx_node

@@ -9,10 +9,11 @@
 
 import numpy as np
 import warnings
-from onnx import helper
+from onnx import GraphProto, NodeProto, helper
 from operator import itemgetter
-from qonnx.core.datatype import DataType
-from qonnx.custom_op.registry import getCustomOp
+from qonnx.core.datatype import BaseDataType, DataType
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 from finn.transformation.fpgadataflow.transpose_decomposition import (
@@ -23,16 +24,17 @@ from finn.transformation.fpgadataflow.transpose_decomposition import (
     shuffle_simd_dims,
     shuffle_stage_simd_dim,
 )
+from finn.util.fpgadataflow import get_hw_custom_op
 
 
 class Shuffle(HWCustomOp):
     """Abstraction layer for Shuffle (rearrange and transpose) layers.
     This operator is later transformed into InnerShuffle and OuterShuffle operations."""
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         """
         The attributes for the Shuffle node capture the
         optional reshapes either side of the transpose.
@@ -79,13 +81,13 @@ class Shuffle(HWCustomOp):
         my_attrs.update(super().get_nodeattr_types())
         return my_attrs
 
-    def get_normal_input_shape(self, ind=0):
+    def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         return tuple(self.get_nodeattr("in_shape"))
 
-    def get_normal_output_shape(self, ind=0):
+    def get_normal_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         return tuple(self.get_nodeattr("out_shape"))
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         node = self.onnx_node
         input_data = context[node.input[0]]
         input_reshaped = input_data.reshape(self.get_nodeattr("transpose_in_shape"))
@@ -93,11 +95,11 @@ class Shuffle(HWCustomOp):
         output_reshaped = transposed.reshape(self.get_nodeattr("out_shape"))
         context[node.output[0]] = output_reshaped
 
-    def get_input_datatype(self, ind=0):
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         data_type = DataType[self.get_nodeattr("data_type")]
         return data_type
 
-    def infer_node_datatype(self, model):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         node = self.onnx_node
         dt = model.get_tensor_datatype(node.input[0])
         if dt != self.get_input_datatype():
@@ -108,24 +110,24 @@ class Shuffle(HWCustomOp):
         self.set_nodeattr("data_type", dt.name)
         model.set_tensor_datatype(node.output[0], dt)
 
-    def verify_node(self):
+    def verify_node(self) -> list[str]:
         raise NotImplementedError("This function is not yet immplemented.")
 
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         ibits = self.get_input_datatype().bitwidth()
         simd = self.get_nodeattr("SIMD")
         return ibits * simd
 
-    def get_outstream_width(self, ind=0):
+    def get_outstream_width(self, ind: int = 0) -> int:
         obits = self.get_output_datatype().bitwidth()
         simd = self.get_nodeattr("SIMD")
         return obits * simd
 
-    def get_output_datatype(self, ind=0):
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         data_type = DataType[self.get_nodeattr("data_type")]
         return data_type
 
-    def get_folded_output_shape(self, ind=0):
+    def get_folded_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         normal_oshape = list(self.get_normal_output_shape())
         simd = self.get_nodeattr("SIMD")
         assert normal_oshape[-1] % simd == 0, "SIMD must divide into the innermost output dimension"
@@ -133,7 +135,7 @@ class Shuffle(HWCustomOp):
         folded_oshape = normal_oshape[:-1] + [fold, simd]
         return tuple(folded_oshape)
 
-    def get_folded_input_shape(self, ind=0):
+    def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         normal_ishape = list(self.get_normal_input_shape())
         simd = self.get_nodeattr("SIMD")
         assert normal_ishape[-1] % simd == 0, "SIMD must divide into the innermost input dimension"
@@ -141,7 +143,7 @@ class Shuffle(HWCustomOp):
         folded_ishape = normal_ishape[:-1] + [fold, simd]
         return tuple(folded_ishape)
 
-    def get_simd_dims(self):
+    def get_simd_dims(self) -> list[int]:
         """Dimensions that SIMD has to divide so that the node itself and every stage
         of its decomposition into Inner/OuterShuffle can use it unchanged. SetFolding
         only picks SIMD values from the common divisors of these."""
@@ -152,7 +154,7 @@ class Shuffle(HWCustomOp):
         )
         return [in_dim, out_dim] + stage_dims
 
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         """Estimate cycles by decomposing into Inner/OuterShuffle stages.
 
         Decomposes the transpose into a sequence of hardware-constrained
@@ -220,7 +222,7 @@ class Shuffle(HWCustomOp):
                     name=f"tmp_outer_{step_idx}",
                 )
 
-            inst = getCustomOp(tmp_node)
+            inst = get_hw_custom_op(tmp_node)
             stage_cycles.append(inst.get_exp_cycles())
             current_shape = out_shape
 
