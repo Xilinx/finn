@@ -63,6 +63,7 @@ paths; the caller's uid; with the AMD tools, the install root of `XILINX_VIVADO`
 read-only, and AMD's own variables. `docker/run` derives its variables from the host
 and starts it with plain `docker run`, which needs no Docker Compose (Ubuntu's
 `docker.io` ships none); `--dry-run` prints the variables and the command.
+`docker/run` runs with the host's `python3`, which must be Python 3.9 or later.
 
 AMD tools follow the shell, as natively: with `XILINX_VIVADO` set (a sourced
 `settings64.sh`, a site module, a CI job), the install root is mounted and the
