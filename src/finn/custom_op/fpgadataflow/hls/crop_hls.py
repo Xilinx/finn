@@ -10,21 +10,25 @@
 #
 ###################################################################################
 
+import numpy as np
+from onnx import GraphProto
+from typing import Any
+
 from finn.custom_op.fpgadataflow.crop import Crop
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
 from finn.util.data_packing import hls_datatype_str
 
 
 class Crop_hls(Crop, HLSBackend):
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         return Crop.get_nodeattr_types(self) | HLSBackend.get_nodeattr_types(self)
 
-    def global_includes(self):
+    def global_includes(self) -> None:
         self.code_gen_dict["$GLOBALS$"] = [
             '#include "crop.hpp"',
         ]
 
-    def defines(self, var):
+    def defines(self, var: str) -> None:
         simd = self.get_nodeattr("SIMD")
         dtype = self.get_input_datatype()
         height, width = self.get_nodeattr("ImgDim")
@@ -46,7 +50,7 @@ class Crop_hls(Crop, HLSBackend):
             """
         ]
 
-    def docompute(self):
+    def docompute(self) -> None:
         self.code_gen_dict["$DOCOMPUTE$"] = [
             """
             hls::stream<TV>  src0;
@@ -60,7 +64,7 @@ class Crop_hls(Crop, HLSBackend):
             """
         ]
 
-    def blackboxfunction(self):
+    def blackboxfunction(self) -> None:
         self.code_gen_dict["$BLACKBOXFUNCTION$"] = [
             f"""
             void {self.onnx_node.name} (
@@ -70,7 +74,7 @@ class Crop_hls(Crop, HLSBackend):
             """
         ]
 
-    def pragmas(self):
+    def pragmas(self) -> None:
         self.code_gen_dict["$PRAGMAS$"] = [
             """
             #pragma HLS interface AXIS port=in0_V
@@ -83,5 +87,5 @@ class Crop_hls(Crop, HLSBackend):
             """
         ]
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         HLSBackend.execute_node(self, context, graph)

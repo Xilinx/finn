@@ -29,7 +29,10 @@
 
 import numpy as np
 import warnings
-from qonnx.core.datatype import DataType
+from onnx import GraphProto, NodeProto
+from qonnx.core.datatype import BaseDataType, DataType
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
@@ -39,10 +42,10 @@ from finn.util.data_packing import hls_datatype_str
 class CheckSum_hls(HWCustomOp, HLSBackend):
     """Checksum over the stream it forwards, on the finn-hlslib checksum kernel."""
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {
             # number of data words in a frame
             "words_per_frame": ("i", True, 0),
@@ -57,7 +60,7 @@ class CheckSum_hls(HWCustomOp, HLSBackend):
         my_attrs.update(HLSBackend.get_nodeattr_types(self))
         return my_attrs
 
-    def infer_node_datatype(self, model):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         node = self.onnx_node
         idt = model.get_tensor_datatype(node.input[0])
         if idt != self.get_input_datatype():
@@ -72,31 +75,31 @@ class CheckSum_hls(HWCustomOp, HLSBackend):
         odt = self.get_output_datatype()
         model.set_tensor_datatype(node.output[0], odt)
 
-    def get_input_datatype(self, ind=0):
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         """Returns FINN DataType of input."""
         return DataType[self.get_nodeattr("inputDataType")]
 
-    def get_output_datatype(self, ind=0):
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         """Returns FINN DataType of output."""
         # here same as input data type
         return DataType[self.get_nodeattr("inputDataType")]
 
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         dtype = DataType[self.get_nodeattr("inputDataType")]
         folded_shape = self.get_nodeattr("folded_shape")
         in_width = folded_shape[-1] * dtype.bitwidth()
         return in_width
 
-    def get_outstream_width(self, ind=0):
+    def get_outstream_width(self, ind: int = 0) -> int:
         return self.get_instream_width()
 
-    def get_folded_input_shape(self, ind=0):
+    def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         return tuple(self.get_nodeattr("folded_shape"))
 
-    def get_folded_output_shape(self, ind=0):
+    def get_folded_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         return tuple(self.get_nodeattr("folded_shape"))
 
-    def get_normal_input_shape(self, ind=0):
+    def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         # derive normal shape from folded shape
         # checksum nodes are inserted in between fpgadataflow nodes
         # the folded shape could be for example (1, nf, pe)
@@ -119,10 +122,10 @@ class CheckSum_hls(HWCustomOp, HLSBackend):
 
         return tuple(normal_ishape)
 
-    def get_ap_int_max_w(self):
+    def get_ap_int_max_w(self) -> int:
         return max(super().get_ap_int_max_w(), 32)
 
-    def get_normal_output_shape(self, ind=0):
+    def get_normal_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         if ind == 0:
             # same shape as input
             return self.get_normal_input_shape()
@@ -132,20 +135,20 @@ class CheckSum_hls(HWCustomOp, HLSBackend):
         else:
             raise Exception("Undefined input ind for this layer type")
 
-    def npy_to_dynamic_output(self, context):
+    def npy_to_dynamic_output(self, context: dict[str, np.ndarray]) -> None:
         super().npy_to_dynamic_output(context)
         node = self.onnx_node
         code_gen_dir = self.get_nodeattr("code_gen_dir_cppsim")
         output_checksum = np.load("{}/output_1.npy".format(code_gen_dir))
         context[node.output[1]] = output_checksum
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         HLSBackend.execute_node(self, context, graph)
 
-    def global_includes(self):
+    def global_includes(self) -> None:
         self.code_gen_dict["$GLOBALS$"] = ['#include "checksum.hpp"', '#include "tensor.hpp"']
 
-    def defines(self, var):
+    def defines(self, var: str) -> None:
         self.code_gen_dict["$DEFINES$"] = [
             """static constexpr unsigned WORDS_PER_FRAME = {};
             static constexpr unsigned ITEMS_PER_WORD = {};
@@ -156,7 +159,7 @@ class CheckSum_hls(HWCustomOp, HLSBackend):
             )
         ]
 
-    def read_npy_data(self):
+    def read_npy_data(self) -> None:
         code_gen_dir = self.get_nodeattr("code_gen_dir_cppsim")
         npy_type = "float"
         npy_in = "%s/input_0.npy" % code_gen_dir
@@ -165,7 +168,7 @@ class CheckSum_hls(HWCustomOp, HLSBackend):
             'npy2tensorstream<%s>("%s", in0_V);' % (npy_type, npy_in)
         )
 
-    def strm_decl(self):
+    def strm_decl(self) -> None:
         dtype = self.get_input_datatype()
         elem_hls_type = hls_datatype_str(dtype)
         i_n = self.get_folded_input_shape()[-1]
@@ -186,7 +189,7 @@ class CheckSum_hls(HWCustomOp, HLSBackend):
         # set drain = false for cppsim
         self.code_gen_dict["$STREAMDECLARATIONS$"].append("ap_uint<1> drain = false;")
 
-    def docompute(self):
+    def docompute(self) -> None:
         self.code_gen_dict["$DOCOMPUTE$"] = [
             """checksum<WORDS_PER_FRAME, ITEMS_PER_WORD>(in0_V, out0_V, chk, drain,
             [](auto const &x, unsigned j) -> ap_uint<WORD_SIZE/ITEMS_PER_WORD> {
@@ -194,7 +197,7 @@ class CheckSum_hls(HWCustomOp, HLSBackend):
             });"""
         ]
 
-    def dataoutstrm(self):
+    def dataoutstrm(self) -> None:
         code_gen_dir = self.get_nodeattr("code_gen_dir_cppsim")
         npy_type = "float"
         npy_out = "%s/output_0.npy" % code_gen_dir
@@ -208,7 +211,7 @@ class CheckSum_hls(HWCustomOp, HLSBackend):
             'cnpy::npy_save("%s/output_1.npy",&checksum[0],{1});' % code_gen_dir,
         ]
 
-    def blackboxfunction(self):
+    def blackboxfunction(self) -> None:
         dtype = self.get_input_datatype()
         elem_hls_type = hls_datatype_str(dtype)
         n_elems = self.get_folded_input_shape()[-1]
@@ -224,7 +227,7 @@ class CheckSum_hls(HWCustomOp, HLSBackend):
             )
         ]
 
-    def pragmas(self):
+    def pragmas(self) -> None:
         self.code_gen_dict["$PRAGMAS$"] = ["#pragma HLS interface axis port=in0_V"]
         self.code_gen_dict["$PRAGMAS$"].append("#pragma HLS interface axis port=out0_V")
         self.code_gen_dict["$PRAGMAS$"].append(
@@ -236,7 +239,7 @@ class CheckSum_hls(HWCustomOp, HLSBackend):
         self.code_gen_dict["$PRAGMAS$"].append("#pragma HLS interface ap_ctrl_none port=return")
         self.code_gen_dict["$PRAGMAS$"].append("#pragma HLS DATAFLOW disable_start_propagation")
 
-    def get_verilog_top_module_intf_names(self):
+    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
         intf_names = super().get_verilog_top_module_intf_names()
         # expose axilite interface
         intf_names["axilite"] = ["s_axi_checksum"]

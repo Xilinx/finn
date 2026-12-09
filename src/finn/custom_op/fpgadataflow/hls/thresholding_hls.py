@@ -29,7 +29,11 @@
 import math
 import numpy as np
 import os
-from qonnx.core.datatype import DataType
+from collections.abc import Callable
+from onnx import GraphProto, NodeProto
+from qonnx.core.datatype import BaseDataType, DataType
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
 from finn import resources
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
@@ -54,16 +58,16 @@ class Thresholding_hls(Thresholding, HLSBackend):
     threshold memories inside the kernel, optionally runtime-writeable through
     AXI-lite in the address layout of Thresholding_rtl."""
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {}
         my_attrs.update(Thresholding.get_nodeattr_types(self))
         my_attrs.update(HLSBackend.get_nodeattr_types(self))
         return my_attrs
 
-    def get_cfg_addr_bits(self, model):
+    def get_cfg_addr_bits(self, model: ModelWrapper) -> int:
         """Width of a threshold address of the configuration stream: channel fold,
         PE and threshold index fields (thresholding_addr_bits() of the kernel),
         at least one bit."""
@@ -71,19 +75,19 @@ class Thresholding_hls(Thresholding, HLSBackend):
         c = self.get_kernel_channels(model)
         n = self.get_nodeattr("numSteps")
 
-        def clog2(x):
+        def clog2(x: int) -> int:
             return math.ceil(math.log2(x))
 
         return max(1, clog2(c // pe) + clog2(pe) + clog2(n))
 
-    def get_kernel_channels(self, model):
+    def get_kernel_channels(self, model: ModelWrapper) -> int:
         """Channels with own thresholds: NumChannels, or PE for thresholds shared
         by all channels (a single row), which are then stored once per PE."""
         if model.get_tensor_shape(self.onnx_node.input[1])[0] == 1:
             return self.get_nodeattr("PE")
         return self.get_nodeattr("NumChannels")
 
-    def _check_types(self):
+    def _check_types(self) -> None:
         idt = self.get_input_datatype(0)
         tdt = self.get_input_datatype(1)
         if idt.is_integer() and not tdt.is_integer():
@@ -115,17 +119,17 @@ class Thresholding_hls(Thresholding, HLSBackend):
         if self.get_nodeattr("mlo_max_iter"):
             raise ValueError(f"{self.onnx_node.name}: MLO thresholding requires Thresholding_rtl.")
 
-    def code_generation_ipgen(self, model, fpgapart, clk):
+    def code_generation_ipgen(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
         """Generates c++ code and tcl script for ip generation, and the AXI-lite
         bridge for runtime-writeable thresholds."""
         super().code_generation_ipgen(model, fpgapart, clk)
         if self.get_nodeattr("runtime_writeable_weights"):
             self.generate_axilite_bridge(model)
 
-    def get_axilite_bridge_name(self):
+    def get_axilite_bridge_name(self) -> str:
         return self.onnx_node.name + "_axilite"
 
-    def generate_axilite_bridge(self, model):
+    def generate_axilite_bridge(self, model: ModelWrapper) -> None:
         """Fill the Verilog wrapper of axilite_stream that turns AXI-lite accesses
         into the kernel's configuration requests and responses."""
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
@@ -144,14 +148,14 @@ class Thresholding_hls(Thresholding, HLSBackend):
         with open(os.path.join(code_gen_dir, self.get_axilite_bridge_name() + ".v"), "w") as f:
             f.write(template)
 
-    def _hls_value(self, dtype):
+    def _hls_value(self, dtype: BaseDataType) -> Callable[[float], str]:
         """Return a formatter of threshold values as C++ initializer literals."""
         if dtype.is_integer():
             return lambda v: "%dLL" % int(v)
         if dtype.is_fixed_point():
             return lambda v: "%.17g" % float(v)
 
-        def fmt_float(v):
+        def fmt_float(v: float) -> str:
             v = float(v)
             if math.isinf(v):
                 return "INFINITY" if v > 0 else "-INFINITY"
@@ -159,7 +163,7 @@ class Thresholding_hls(Thresholding, HLSBackend):
 
         return fmt_float
 
-    def generate_params(self, model, path):
+    def generate_params(self, model: ModelWrapper, path: str, fpgapart: str | None = None) -> None:
         """Write thresh.h with the initial contents of the per-stage threshold
         memories as the specializations thresh_init<S> expected by thresholding<>."""
         self._check_types()
@@ -197,14 +201,16 @@ class Thresholding_hls(Thresholding, HLSBackend):
         with open(os.path.join(path, "thresh.h"), "w") as f:
             f.write("\n".join(lines) + "\n")
 
-    def make_weight_file(self, weights, weight_file_mode, weight_file_name):
+    def make_weight_file(
+        self, weights: np.ndarray, weight_file_mode: str, weight_file_name: str
+    ) -> None:
         """Produce the runtime weight file (weight_file_mode "decoupled_runtime"),
         which the driver writes over AXI-lite as is."""
         if weight_file_mode != "decoupled_runtime":
             raise Exception("Unknown weight_file_mode")
         self.make_runtime_weight_file(weights, weight_file_name)
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         mode = self.get_nodeattr("exec_mode")
         node = self.onnx_node
         if mode == "cppsim":
@@ -238,7 +244,10 @@ class Thresholding_hls(Thresholding, HLSBackend):
                 self.get_input_datatype(0),
                 self.get_instream_width(0),
             )
-            io_dict = {"inputs": {"in0": rtlsim_inp}, "outputs": {"out0": []}}
+            io_dict: dict[str, dict[str, Any]] = {
+                "inputs": {"in0": rtlsim_inp},
+                "outputs": {"out0": []},
+            }
             sim = self.get_rtlsim()
             self.reset_rtlsim(sim)
             self.rtlsim_multi_io(sim, io_dict)
@@ -260,7 +269,7 @@ class Thresholding_hls(Thresholding, HLSBackend):
             context[node.output[0]].shape == self.get_normal_output_shape()
         ), "Output shape is not as expected"
 
-    def _hls_types(self):
+    def _hls_types(self) -> tuple[str, str, str]:
         ti = hls_datatype_str(self.get_input_datatype(0))
         tt = hls_datatype_str(self.get_input_datatype(1))
         odt = self.get_output_datatype()
@@ -268,10 +277,10 @@ class Thresholding_hls(Thresholding, HLSBackend):
         to = hls_datatype_str(DataType["BINARY"] if odt == DataType["BIPOLAR"] else odt)
         return ti, tt, to
 
-    def global_includes(self):
+    def global_includes(self) -> None:
         self.code_gen_dict["$GLOBALS$"] = ['#include "thresholding.hpp"', '#include "thresh.h"']
 
-    def defines(self, var):
+    def defines(self, var: str) -> None:
         ti, tt, to = self._hls_types()
         self.code_gen_dict["$DEFINES$"] = [
             "static constexpr unsigned  N1 = %d;" % self.get_nodeattr("numSteps"),
@@ -286,14 +295,14 @@ class Thresholding_hls(Thresholding, HLSBackend):
             "using  Cfg1 = thresholding_cfg<N1, C1, PE1, TT1>;",
         ]
 
-    def read_npy_data(self):
+    def read_npy_data(self) -> None:
         code_gen_dir = self.get_nodeattr("code_gen_dir_cppsim")
         npy_type = "half" if self._hls_types()[0] == "half" else "float"
         self.code_gen_dict["$READNPYDATA$"] = [
             'npy2tensorstream<%s>("%s/input_0.npy", in0_V);' % (npy_type, code_gen_dir)
         ]
 
-    def strm_decl(self):
+    def strm_decl(self) -> None:
         pe = self.get_nodeattr("PE")
         self.code_gen_dict["$STREAMDECLARATIONS$"] = [
             'hls::stream<tensor<TI1, %d>> in0_V ("in0_V");' % pe,
@@ -307,7 +316,7 @@ class Thresholding_hls(Thresholding, HLSBackend):
                 'hls::stream<TT1> rsp_V ("rsp_V");',
             ]
 
-    def docompute(self):
+    def docompute(self) -> None:
         streams = "in0_V, out0_V"
         if self.get_nodeattr("runtime_writeable_weights"):
             streams += ", cfg_V, rsp_V"
@@ -315,7 +324,7 @@ class Thresholding_hls(Thresholding, HLSBackend):
             "thresholding<N1, C1, TT1, thresh_init, BIAS1, 1, DEPTH_TRIGGER_BRAM1>(%s);" % streams
         ]
 
-    def dataoutstrm(self):
+    def dataoutstrm(self) -> None:
         code_gen_dir = self.get_nodeattr("code_gen_dir_cppsim")
         shape = self.get_folded_output_shape()
         shape_cpp_str = str(tuple(int(x) for x in shape)).replace("(", "{").replace(")", "}")
@@ -323,7 +332,7 @@ class Thresholding_hls(Thresholding, HLSBackend):
             'tensorstream2npy<float>(strm0, %s, "%s/output_0.npy");' % (shape_cpp_str, code_gen_dir)
         ]
 
-    def blackboxfunction(self):
+    def blackboxfunction(self) -> None:
         pe = self.get_nodeattr("PE")
         ports = [
             "hls::stream<tensor<TI1, %d>> &in0_V" % pe,
@@ -335,7 +344,7 @@ class Thresholding_hls(Thresholding, HLSBackend):
             "void %s(%s)" % (self.onnx_node.name, ", ".join(ports))
         ]
 
-    def pragmas(self):
+    def pragmas(self) -> None:
         # The kernel is a stalling free-running pipeline: its input register
         # slices are dispensable, the output slice is required for AXI-Stream
         # compliance (see thresholding.hpp).
@@ -355,7 +364,7 @@ class Thresholding_hls(Thresholding, HLSBackend):
         ]
         self.code_gen_dict["$PRAGMAS$"] = pragmas
 
-    def code_generation_ipi(self):
+    def code_generation_ipi(self) -> list[str]:
         if not self.get_nodeattr("runtime_writeable_weights"):
             return super().code_generation_ipi()
         # A hierarchy of the HLS kernel and the AXI-lite bridge feeding its
@@ -417,12 +426,12 @@ class Thresholding_hls(Thresholding, HLSBackend):
         ]
         return cmd
 
-    def get_op_and_param_counts(self):
+    def get_op_and_param_counts(self) -> dict[str, int]:
         weight_bits = self.get_input_datatype(1).bitwidth()
         thres_count = self.get_nodeattr("NumChannels") * self.get_nodeattr("numSteps")
         # thresholds are called weights in this layer
         return {"param_threshold_%db" % weight_bits: thres_count}
 
-    def get_tav_io_dict(self):
+    def get_tav_io_dict(self) -> dict[str, dict[str, list]]:
         n_inps = np.prod(self.get_folded_input_shape()[:-1])
         return {"inputs": {"in0": [0 for i in range(n_inps)]}, "outputs": {"out0": []}}
