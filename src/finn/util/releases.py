@@ -91,6 +91,16 @@ NOTES: dict[str, ReleaseNote] = {
         ),
         finn_does="skips rtlsim verification of such a model, with a warning.",
     ),
+    "wide-ap-int": ReleaseNote(
+        tools="Vitis HLS",
+        first=(2026, 1),
+        last=None,
+        differs="ap_int and ap_uint may be up to 32768 bits wide; earlier releases allow 8191.",
+        finn_does=(
+            "lets a streamed DotProd weight tile be up to 32768 bits wide. Everything else, "
+            "and everything on an earlier or unknown release, stays within 8191 bits."
+        ),
+    ),
     "uram-init": ReleaseNote(
         tools="Vitis HLS",
         first=None,
