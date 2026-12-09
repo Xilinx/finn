@@ -36,6 +36,7 @@ from finn.util import compressor_sched
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
 from finn.util.vivado import parse_ooc_synth_results, synth_ooc_utilization
+from finn_test_helpers import prj_word
 
 PART_7SERIES = "xc7z020clg400-1"  # DSP48E1
 
@@ -328,8 +329,8 @@ def test_dotp_add_multi_tb_compressor(family: str, behavioral: int) -> None:
     sim_dir = make_build_dir("dotp_add_multi_tb_comp_")
     with open(os.path.join(sim_dir, "tb.prj"), "w") as f:
         for src in sources:
-            f.write("%s work %s\n" % ("vhdl2019" if src.endswith(".vhdl") else "sv", src))
-        f.write("verilog work %s\n" % os.path.join(os.environ["XILINX_VIVADO"], GLBL))
+            f.write("%s work %s\n" % ("vhdl2019" if src.endswith(".vhdl") else "sv", prj_word(src)))
+        f.write("verilog work %s\n" % prj_word(os.path.join(os.environ["XILINX_VIVADO"], GLBL)))
     generics = dict(COMPRESSOR=1, FAMILY=FAMILY_CODES[family], FORCE_BEHAVIORAL=behavioral)
     cmd = ["xelab", "-relax", "-prj", "tb.prj", "-L", "unisims_ver", "-L", "unisim"]
     cmd += ["work.dotp_add_multi_tb", "work.glbl", "-s", "tb", "-R"]

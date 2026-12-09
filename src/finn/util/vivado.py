@@ -226,19 +226,21 @@ def synth_ooc_utilization(
     log and report stay in ``build_dir``.
     """
     # imported here: the launcher reads tool messages with this module
+    from finn.util.basic import tcl_list, tcl_string  # noqa: PLC0415
     from finn.util.launcher import run_tool  # noqa: PLC0415
 
     def generic(name: str, value: Union[int, str]) -> str:
-        return "%s=%s" % (name, '\\"%s\\"' % value if isinstance(value, str) else value)
+        # One Tcl word for the whole assignment; a string value keeps its HDL quotes.
+        return tcl_string("%s=%s" % (name, '"%s"' % value if isinstance(value, str) else value))
 
     tcl = []
     for src in sources:
         if src.endswith((".idx", ".hex")):
             shutil.copy(src, build_dir)
         elif src.endswith(".vhdl"):
-            tcl.append(f"read_vhdl -vhdl2019 {{{os.path.abspath(src)}}}")
+            tcl.append(f"read_vhdl -vhdl2019 {tcl_list(os.path.abspath(src))}")
         else:
-            tcl.append(f"read_verilog -sv {{{os.path.abspath(src)}}}")
+            tcl.append(f"read_verilog -sv {tcl_list(os.path.abspath(src))}")
     tcl.append(
         "synth_design -mode out_of_context -top %s -part %s %s"
         % (top, part, " ".join("-generic " + generic(n, v) for n, v in (generics or {}).items()))

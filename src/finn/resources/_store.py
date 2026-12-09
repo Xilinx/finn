@@ -13,6 +13,7 @@ their cleanup stay off it, and a temporary directory that NFS will not let go
 (silly-renamed files) never fails a fetch.
 """
 import contextlib
+import errno
 import fcntl
 import hashlib
 import os
@@ -138,9 +139,13 @@ def fetch(resource, root):
                 dir=entry.parent, prefix=f".{resource.entry}.", ignore_cleanup_errors=True
             ) as stage:
                 staged = Path(stage, "tree")
-                if os.stat(tree.parent).st_dev == os.stat(stage).st_dev:
+                # Only the rename itself tells whether it can cross: two mounts of one
+                # file system share a device number but still refuse it with EXDEV.
+                try:
                     tree.rename(staged)
-                else:
+                except OSError as error:
+                    if error.errno != errno.EXDEV:
+                        raise
                     shutil.copytree(tree, staged, symlinks=True)
                     actual = tree_digest(staged)
                     if actual != resource.digest:

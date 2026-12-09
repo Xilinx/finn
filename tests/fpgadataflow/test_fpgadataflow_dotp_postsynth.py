@@ -19,8 +19,9 @@ import os
 import re
 
 from finn import resources
-from finn.util.basic import make_build_dir, robust_rmtree
+from finn.util.basic import make_build_dir, robust_rmtree, tcl_list
 from finn.util.launcher import run_tool
+from finn_test_helpers import prj_word
 
 RTLLIB = resources.path("rtllib")
 SOURCES = [
@@ -65,7 +66,7 @@ def test_fpgadataflow_dotp_postsynth(target: str):
     work = make_build_dir("dotp_postsynth_%s_" % target)
     log_dir = make_build_dir("dotp_postsynth_%s_log_" % target)
     with open(os.path.join(work, "synth.tcl"), "w") as f:
-        f.write("read_verilog -sv {%s}\n" % " ".join(SOURCES))
+        f.write("read_verilog -sv %s\n" % tcl_list(*SOURCES))
         f.write(
             "synth_design -top dotp_axi -part %s -mode out_of_context %s\n"
             % (part, " ".join("-generic %s=%d" % kv for kv in generics.items()))
@@ -82,8 +83,8 @@ def test_fpgadataflow_dotp_postsynth(target: str):
     tb_src = os.path.join(RTLLIB, "dotp", "tb", "dotp_postsynth_tb.sv")
     with open(os.path.join(work, "tb.prj"), "w") as f:
         f.write("verilog work netlist.v\n")
-        f.write("sv work %s\n" % tb_src)
-        f.write("verilog work %s\n" % glbl)
+        f.write("sv work %s\n" % prj_word(tb_src))
+        f.write("verilog work %s\n" % prj_word(glbl))
     run_tool(
         ["xelab", "-relax", "-timescale", "1ns/1ps", "-prj", "tb.prj"]
         + ["-L", "unisims_ver", "-L", "unimacro_ver", "-L", "secureip"]

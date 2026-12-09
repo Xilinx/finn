@@ -56,7 +56,7 @@ def test_zynq_shell_interconnect_accepts_axilite_limit():
         )
     run_tool(["vivado", "-mode", "batch", "-nojournal", "-source", tcl], cwd=build_dir)
     # Read Vivado's own log rather than the transcript: a tool dispatcher may hand
-    # back the tool's standard output incompletely (finn-lsf copies the LSF job
+    # back the tool's standard output incompletely (a batch-farm wrapper copies the job
     # output before it is complete on NFS).
     with open(os.path.join(build_dir, "vivado.log")) as f:
         log = f.read()

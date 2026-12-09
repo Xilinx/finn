@@ -25,7 +25,7 @@ def local_setup_step():
 
 @pytest.mark.parametrize("missing", [False, True], ids=["release", "missing-release"])
 def test_the_stage_gets_the_jobs_release_ahead_of_the_venv(tmp_path, missing):
-    # The FINN job's names (jenkins-deploy's finn.dsl) for xbuilds' separate trees:
+    # Names a CI site may use for installs with separate trees per tool:
     # <path>/Vivado/2024.2 and <path>/Vitis/2024.2.
     root = tmp_path / "Xilinx"
     trees = {
