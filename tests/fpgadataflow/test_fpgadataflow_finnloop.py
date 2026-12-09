@@ -1608,6 +1608,7 @@ def test_finnloop_end2end_mlo_ddr(
     if board in BOARDS:
         model_title = (
             f"mlo_ddr_dim{dim}_simd{simd}_pe{pe}_hpe{helper_pe}_a{bitwidth}w{weight_bitwidth}"
+            f"_{dotp_impl}"
         )
         stage_hw_deployment(tmp_output_dir + "/deploy", board, model_title, x, y_ref)
 
