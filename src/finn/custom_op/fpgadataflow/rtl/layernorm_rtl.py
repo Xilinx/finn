@@ -13,6 +13,9 @@
 import math
 import numpy as np
 import os
+from onnx import GraphProto, NodeProto
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
 from finn import resources
 from finn.custom_op.fpgadataflow.layernorm import LayerNorm
@@ -25,16 +28,16 @@ class LayerNorm_rtl(LayerNorm, RTLBackend):
     Generates RTL code for hardware synthesis of LayerNorm operations.
     """
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {}
         my_attrs.update(RTLBackend.get_nodeattr_types(self))
         my_attrs.update(LayerNorm.get_nodeattr_types(self))
         return my_attrs
 
-    def generate_hdl(self, model, fpgapart, clk):
+    def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
         rtllib_dir = resources.join("rtllib", "layernorm/")
         template_path = rtllib_dir + "layernorm_wrapper_template.v"
         simd = self.get_nodeattr("SIMD")
@@ -73,7 +76,7 @@ class LayerNorm_rtl(LayerNorm, RTLBackend):
         self.set_nodeattr("ipgen_path", code_gen_dir)
         self.set_nodeattr("ip_path", code_gen_dir)
 
-    def get_rtl_file_list(self, abspath=False):
+    def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
         if abspath:
             code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen") + "/"
             rtllib_dir = resources.join("rtllib", "layernorm/")
@@ -92,7 +95,7 @@ class LayerNorm_rtl(LayerNorm, RTLBackend):
             + fifo_rtl_files(abspath)
         )
 
-    def code_generation_ipi(self):
+    def code_generation_ipi(self) -> list[str]:
         cmd = []
         for f in self.get_rtl_file_list(abspath=True):
             cmd.append("add_files -norecurse %s" % tcl_list(f))
@@ -102,14 +105,14 @@ class LayerNorm_rtl(LayerNorm, RTLBackend):
         )
         return cmd
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         mode = self.get_nodeattr("exec_mode")
         if mode == "cppsim":
             LayerNorm.execute_node(self, context, graph)
         elif mode == "rtlsim":
             RTLBackend.execute_node(self, context, graph)
 
-    def _rsqrt_latency(self):
+    def _rsqrt_latency(self) -> int:
         """Latency allowance for rsqrtf, mirroring RSQRT_LATENCY of layernorm.sv:
         three 4-cycle DSP passes per Newton-Raphson iteration and, for the
         interleaving structures, 2 cycles of input skid and up to 3 cycles waiting
@@ -121,7 +124,7 @@ class LayerNorm_rtl(LayerNorm, RTLBackend):
         interleaved = 1 < nn < 12 * refinements - 3
         return 12 * refinements + (2 + 3 if interleaved else 0)
 
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         """Mirrors the queue lengths of layernorm.sv, which is the ground truth for
         the latency of the statistics paths of both normalization steps."""
         simd = self.get_nodeattr("SIMD")
@@ -142,7 +145,7 @@ class LayerNorm_rtl(LayerNorm, RTLBackend):
 
         return int(exp_cycles)
 
-    def dsp_estimation(self, fpgapart):
+    def dsp_estimation(self, fpgapart: str) -> int:
         """DSPFP32 slices of the RTL LayerNorm.
 
         Every SIMD lane takes five: the subtraction of the mean, the square, the
