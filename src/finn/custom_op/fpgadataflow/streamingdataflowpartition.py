@@ -89,7 +89,7 @@ class StreamingDataflowPartition(CustomOp):
                 if tname not in [x.name for x in model.graph.output]:
                     context[node.name + "_" + tname] = ret[tname]
 
-    def verify_node(self) -> list[str]:  # type: ignore[override]
+    def verify_node(self) -> list[str]:
         info_messages = []
 
         # verify number of attributes
