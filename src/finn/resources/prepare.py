@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import Optional, Sequence, cast
 
 from finn import resources
 from finn.resources import _store
@@ -52,7 +53,7 @@ def board_files() -> str:
     return str(entry)
 
 
-def _board_sources(fetch=True):
+def _board_sources(fetch: bool = True) -> list[tuple[str, Optional[str]]]:
     """(directory, identity) of each board source. A cached copy was verified
     against its pinned digest; an override or a local source is identified by
     its content, since users may edit it in place."""
@@ -70,12 +71,12 @@ def _board_sources(fetch=True):
     return sources
 
 
-def _board_digest(sources) -> str:
+def _board_digest(sources: Sequence[tuple[str, Optional[str]]]) -> str:
     identities = [identity for _, identity in sources]
     return "sha256:" + hashlib.sha256(json.dumps(identities).encode()).hexdigest()
 
 
-def board_entry(sources=None) -> Path:
+def board_entry(sources: Optional[Sequence[tuple[str, Optional[str]]]] = None) -> Path:
     """The cache entry of the board layout assembled from the board sources."""
     sources = _board_sources(fetch=False) if sources is None else sources
     return _store.fetch_root() / ("board-files-" + _board_digest(sources)[-16:])
@@ -93,7 +94,7 @@ def _golden_identity() -> dict:
     settings = Path(vivado) / "settings64.sh"
     return {
         # A local override or source is unverified, so its content is the identity.
-        "source": _store.tree_digest(pynq.path)
+        "source": _store.tree_digest(cast(str, pynq.path))
         if pynq.state in ("override", "package")
         else resources.declarations()["pynq"].digest,
         "vivado": str(Path(vivado).resolve()) if vivado else "",
@@ -104,7 +105,7 @@ def _golden_identity() -> dict:
     }
 
 
-def _golden_digest(identity) -> str:
+def _golden_digest(identity: dict) -> str:
     return "sha256:" + hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 
