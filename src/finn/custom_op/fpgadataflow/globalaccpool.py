@@ -34,7 +34,10 @@ from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
 
 class GlobalAccPool(HWCustomOp):
-    """Abstraction layer for HW implementation of GlobalAccPool"""
+    """Sum over all spatial positions per channel: a GlobalAveragePool without
+    its division. The input is channels-last, ``numInputVectors`` the batch
+    followed by one or more spatial dimensions (``[N, W]``, ``[N, H, W]``, ...);
+    the output keeps the spatial dimensions with size 1."""
 
     def __init__(self, onnx_node, **kwargs):
         super().__init__(onnx_node, **kwargs)
@@ -45,14 +48,26 @@ class GlobalAccPool(HWCustomOp):
             "PE": ("i", True, 0),
             # FINN DataTypes for input
             "inputDataType": ("s", True, ""),
-            # number of input vectors, examples:
-            # [1] is a single vector (like a FC layer with batch=1)
-            # [4] is four vectors (like a FC layer with batch=4)
-            # [1, 4, 4] is four * four vectors (like a conv layer with batch=1)
-            "numInputVectors": ("ints", False, [1]),
+            # batch and spatial dimensions of the input, e.g. [1, 4, 4] for a
+            # 4 x 4 feature map, [1, 9] for a one-dimensional one
+            "numInputVectors": ("ints", False, [1, 1]),
         }
         my_attrs.update(super().get_nodeattr_types())
         return my_attrs
+
+    def get_spatial_dims(self):
+        """The spatial dimensions summed over: all of numInputVectors but the
+        batch. At least one, as for an ONNX GlobalAveragePool."""
+        vecs = list(self.get_nodeattr("numInputVectors"))
+        assert len(vecs) >= 2, (
+            f"{self.onnx_node.name}: numInputVectors {vecs} needs the batch and at least "
+            "one spatial dimension"
+        )
+        return vecs[1:]
+
+    def get_num_pixels(self):
+        """The number of spatial positions summed per channel."""
+        return int(np.prod(self.get_spatial_dims()))
 
     def get_normal_input_shape(self, ind=0):
         ch = self.get_nodeattr("NumChannels")
@@ -72,11 +87,7 @@ class GlobalAccPool(HWCustomOp):
     def get_normal_output_shape(self, ind=0):
         ch = self.get_nodeattr("NumChannels")
         vecs = list(self.get_nodeattr("numInputVectors"))
-        if len(vecs) == 1:
-            oshape = tuple(vecs + [ch])
-        elif len(vecs) == 3:
-            oshape = tuple([vecs[0]] + [1, 1, ch])
-        return oshape
+        return tuple([vecs[0]] + [1] * len(self.get_spatial_dims()) + [ch])
 
     def get_folded_output_shape(self, ind=0):
         ch = self.get_nodeattr("NumChannels")
@@ -109,8 +120,7 @@ class GlobalAccPool(HWCustomOp):
         """Returns FINN DataType of output."""
         # determine data type from image size and input type
         idt = DataType[self.get_nodeattr("inputDataType")]
-        vecs = list(self.get_nodeattr("numInputVectors"))
-        npixels = vecs[-1] * vecs[-2]
+        npixels = self.get_num_pixels()
         if idt.signed():
             extreme_value = npixels * idt.min()
         else:
@@ -157,5 +167,6 @@ class GlobalAccPool(HWCustomOp):
         node = self.onnx_node
         inp_values = context[node.input[0]]
         oshape = context[node.output[0]].shape
-        result = np.apply_over_axes(np.sum, inp_values, [1, 2])
+        spatial_axes = list(range(1, inp_values.ndim - 1))
+        result = np.apply_over_axes(np.sum, inp_values, spatial_axes)
         context[node.output[0]] = np.asarray(result, dtype=np.float32).reshape(oshape)

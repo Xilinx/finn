@@ -30,6 +30,7 @@
 import pytest
 
 import numpy as np
+import qonnx.core.data_layout as DataLayout
 from onnx import TensorProto, helper
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
@@ -40,6 +41,9 @@ from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
 import finn.core.onnx_exec as oxe
 from finn.analysis.fpgadataflow.exp_cycles_per_layer import exp_cycles_per_layer
 from finn.transformation.fpgadataflow.compile_cppsim import CompileCppSim
+from finn.transformation.fpgadataflow.convert_to_hw_layers import (
+    InferGlobalAccPoolLayer,
+)
 from finn.transformation.fpgadataflow.hlssynth_ip import HLSSynthIP
 from finn.transformation.fpgadataflow.minimize_accumulator_width import (
     MinimizeAccumulatorWidth,
@@ -55,10 +59,16 @@ tree_model_fpga_part = "xczu7ev-ffvc1156-2-e"
 tree_model_clk_ns = 5.0
 
 
+def spatial_dims(idim):
+    """The spatial dimensions of a test input: an int is a square feature map,
+    a tuple lists them (one for 1D, two for 2D)."""
+    return [idim, idim] if isinstance(idim, int) else list(idim)
+
+
 def make_accpool_modelwrapper(ch, pe, idim, idt, impl_style):
-    idim_h, idim_w = (idim, idim) if isinstance(idim, int) else idim
-    inp = helper.make_tensor_value_info("inp", TensorProto.FLOAT, [1, idim_h, idim_w, ch])
-    outp = helper.make_tensor_value_info("outp", TensorProto.FLOAT, [1, 1, 1, ch])
+    dims = spatial_dims(idim)
+    inp = helper.make_tensor_value_info("inp", TensorProto.FLOAT, [1] + dims + [ch])
+    outp = helper.make_tensor_value_info("outp", TensorProto.FLOAT, [1] + [1] * len(dims) + [ch])
 
     accpool_node = helper.make_node(
         "GlobalAccPool",
@@ -69,7 +79,7 @@ def make_accpool_modelwrapper(ch, pe, idim, idt, impl_style):
         NumChannels=ch,
         PE=pe,
         inputDataType=idt.name,
-        numInputVectors=[1, idim_h, idim_w],
+        numInputVectors=[1] + dims,
         preferred_impl_style=impl_style,
     )
     graph = helper.make_graph(nodes=[accpool_node], name="graph", inputs=[inp], outputs=[outp])
@@ -93,7 +103,7 @@ def prepare_inputs(input_tensor, idt):
 # folding
 @pytest.mark.parametrize("fold", [-1, 2, 1])
 # image dimension: square size or (H, W)
-@pytest.mark.parametrize("imdim", [7, (5, 9)])
+@pytest.mark.parametrize("imdim", [7, (5, 9), (64,)])
 # execution mode
 @pytest.mark.parametrize("exec_mode", ["cppsim", "rtlsim"])
 # impl_style
@@ -108,12 +118,14 @@ def test_fpgadataflow_globalaccpool(idt, ch, fold, imdim, exec_mode, impl_style)
     assert ch % pe == 0
 
     # generate input data
-    imdim_h, imdim_w = (imdim, imdim) if isinstance(imdim, int) else imdim
-    x = gen_finn_dt_tensor(idt, (1, imdim_h, imdim_w, ch))
+    dims = spatial_dims(imdim)
+    x = gen_finn_dt_tensor(idt, tuple([1] + dims + [ch]))
 
     # prepare input data and execute
     input_dict = prepare_inputs(x, idt)
-    expected_y = np.sum(x, axis=(1, 2)).flatten()
+    expected_y = np.sum(x, axis=tuple(range(1, 1 + len(dims)))).reshape(
+        [1] + [1] * len(dims) + [ch]
+    )
 
     model = make_accpool_modelwrapper(ch, pe, imdim, idt, impl_style)
 
@@ -124,7 +136,7 @@ def test_fpgadataflow_globalaccpool(idt, ch, fold, imdim, exec_mode, impl_style)
     # MinimizeAccumulatorWidth - should set output datatype based on accumulation range
     model = model.transform(MinimizeAccumulatorWidth())
     odt = model.get_tensor_datatype("outp")
-    npixels = imdim_h * imdim_w
+    npixels = int(np.prod(dims))
     if idt.signed():
         assert odt.min() <= npixels * idt.min()
     else:
@@ -200,3 +212,40 @@ def test_fpgadataflow_analytical_characterization_globalaccpool(config):
         volume_const,
         length_const,
     ), "characterized TAV does not match RTLsim'd one!"
+
+
+# input layout: channels-first (with Transposes) or channels-last, 1D or 2D
+@pytest.mark.parametrize(
+    "ishape,layout",
+    [
+        ([1, 8, 11], DataLayout.NCW),
+        ([1, 11, 8], DataLayout.NWC),
+        ([1, 8, 5, 7], DataLayout.NCHW),
+    ],
+)
+@pytest.mark.fpgadataflow
+def test_infer_globalaccpool(ishape, layout):
+    """InferGlobalAccPoolLayer converts a GlobalAveragePool over one or two
+    spatial dimensions in either layout, and the result computes the same."""
+    channels_last = layout in (DataLayout.NWC, DataLayout.NHWC)
+    oshape = [1] + [1] * (len(ishape) - 2) + [ishape[-1] if channels_last else ishape[1]]
+    if not channels_last:
+        oshape = [oshape[0], oshape[-1]] + oshape[1:-1]
+    inp = helper.make_tensor_value_info("inp", TensorProto.FLOAT, ishape)
+    outp = helper.make_tensor_value_info("outp", TensorProto.FLOAT, oshape)
+    node = helper.make_node("GlobalAveragePool", ["inp"], ["outp"])
+    model = ModelWrapper(qonnx_make_model(helper.make_graph([node], "g", [inp], [outp])))
+    model.set_tensor_datatype("inp", DataType["UINT4"])
+    model.set_tensor_layout("inp", layout)
+    model.set_tensor_layout("outp", layout)
+    x = gen_finn_dt_tensor(DataType["UINT4"], ishape)
+    if channels_last:
+        # ONNX GlobalAveragePool is channels-first; the reference sums the middle axes
+        expected = np.mean(x, axis=tuple(range(1, len(ishape) - 1)), keepdims=True)
+    else:
+        expected = oxe.execute_onnx(model, {"inp": x})["outp"]
+    model = model.transform(InferGlobalAccPoolLayer())
+    assert len(model.get_nodes_by_op_type("GlobalAccPool")) == 1
+    assert len(model.get_nodes_by_op_type("GlobalAveragePool")) == 0
+    y = oxe.execute_onnx(model, {"inp": x})["outp"]
+    assert np.allclose(y, expected)
