@@ -11,9 +11,10 @@
 The container is docker/container.py's definition, started with plain `docker run`: this
 checkout and the working directory, FINN_HOME and the build directory are mounted
 at their host paths, and the container runs as the caller. AMD tools follow the
-shell, as natively: with XILINX_VIVADO set (a sourced settings64.sh, a site module,
-or a CI job's environment), the install root is mounted read-only and the container
-sources that release's settings64.sh. Without it, a job's FINN_XILINX_PATH and
+shell, as natively: with XILINX_VIVADO, XILINX_VITIS or XILINX_HLS set (a sourced
+settings64.sh, a site module, or a CI job's environment), they are passed on, their
+install roots are mounted read-only and the container sources each one's
+settings64.sh. Without XILINX_VIVADO, a job's FINN_XILINX_PATH and
 FINN_XILINX_VERSION (run-docker.sh's variables) do the same: the container finds the
 release under the install root. --no-tools leaves them out.
 
@@ -34,6 +35,7 @@ import container
 import importlib.util
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -42,6 +44,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 
+
+# A release in a path, as finn.util.launcher reads it (its _RELEASE): the last one, since
+# a site's install root may name a build of it too.
+RELEASE = re.compile(r"(?<![\d.])(20\d\d)\.([12])(?![\d.])")
 
 NO_DOCKER = (
     "FINN also runs without Docker: see Getting Started, "
@@ -101,25 +107,64 @@ def parse_args(argv):
 
 def amd_tools(args, env):
     """Whether the shell's AMD tools come in, and the mounts they need."""
-    vivado = None if args.no_tools else os.environ.get("XILINX_VIVADO")
-    install = None if args.no_tools else job_install_root()
-    if not vivado and not install:
+    if args.no_tools:
         return False, []
-    if vivado:
+    check_one_release()
+    trees = [os.environ.get(name) for name in container.RELEASE_VARIABLES]
+    install = job_install_root()
+    paths = []
+    for tree in filter(None, trees):
         # <root>/<release>/Vivado and <root>/Vivado/<release> alike: two levels up.
-        root = Path(vivado).resolve().parents[1]
-        selected = Path(vivado).absolute()
+        root = Path(tree).resolve().parents[1]
+        selected = Path(tree).absolute()
         # A short alias (/opt/vivado) has no such ancestor but /: mount it alone.
         if len(selected.parents) > 2:
             selected = selected.parents[1]
-    else:
+        paths += [root, selected]
+    if install and not trees[0]:
         # The container finds the release under it (scripts/xilinx-release.sh), in either layout.
-        selected = install.absolute()
-        root = install.resolve()
+        paths += [install.resolve(), install.absolute()]
+    if not paths:
+        return False, []
     # The container needs the tree at its canonical path, which AMD's settings scripts
     # may name, and also as the variable names it, when a symlink selects the release.
-    env["FINN_XILINX_ROOT"] = str(root)
-    return True, [] if selected == root else [f"{selected}:{selected}:ro"]
+    env["FINN_XILINX_ROOT"] = str(paths[0])
+    volumes = []
+    for path in paths[1:]:
+        if path != paths[0] and f"{path}:{path}:ro" not in volumes:
+            volumes.append(f"{path}:{path}:ro")
+    return True, volumes
+
+
+def release_of(path):
+    """The AMD release (year, half) that path names, or None: finn.util.launcher's
+    release_of, which docker/run cannot import."""
+    found = RELEASE.findall(os.fspath(path))
+    return (int(found[-1][0]), int(found[-1][1])) if found else None
+
+
+def tool_release(path):
+    """The release of the tree an AMD variable names, as finn.util.launcher's
+    expected_release reads it: a versionless link (<root>/current/Vivado) names its
+    release once resolved; a path that names none is not compared."""
+    return release_of(path) or release_of(os.path.realpath(path))
+
+
+def check_one_release():
+    """Stop unless the AMD variables that are set name one release, as FINN requires
+    (finn.util.launcher's expected_release)."""
+    releases = {}
+    for name in container.RELEASE_VARIABLES:
+        path = os.environ.get(name)
+        release = tool_release(path) if path else None
+        if release:
+            releases[name] = (release, path)
+    if len({release for release, _ in releases.values()}) > 1:
+        fail(
+            "the AMD tools in this shell come from different releases: "
+            + ", ".join(f"{name}={path}" for name, (_, path) in releases.items())
+            + ". Start docker/run from a shell that sourced one release's settings64.sh."
+        )
 
 
 def job_install_root():

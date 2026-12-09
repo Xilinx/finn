@@ -69,8 +69,9 @@ Python 3.12 and the locked dependencies; runtimes such as XRT on request; a
 release image from FINN's wheel). The container is defined in ``docker/container.py``;
 ``docker/run`` sets its variables from the host, mounts the checkout, installs
 FINN editable without dependencies, and runs the requested command. AMD tools
-follow the shell: with ``XILINX_VIVADO`` set, the install root is mounted and the
-container sources that release's ``settings64.sh``, as a native shell does;
+follow the shell: with ``XILINX_VIVADO``, ``XILINX_VITIS`` or ``XILINX_HLS`` set,
+they are passed on, their install roots are mounted and the container sources each
+one's ``settings64.sh``, as a native shell does;
 ``--no-tools`` leaves them out, and ``finn doctor`` shows what came in.
 ``--runtime xrt`` selects accelerator userspace independently of host tools.
 Board kernel drivers remain host responsibilities.

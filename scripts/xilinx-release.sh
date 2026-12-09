@@ -6,15 +6,15 @@
 #
 #   FINN_XILINX_PATH=/tools/Xilinx FINN_XILINX_VERSION=2025.2 . scripts/xilinx-release.sh
 #
-# With XILINX_VIVADO set (a sourced settings64.sh, a site module, a launcher), that
-# release. Otherwise a job written for run-docker.sh names it with FINN_XILINX_PATH and
-# FINN_XILINX_VERSION, in either of AMD's layouts: <path>/<version>/Vivado (from
-# 2025.1) or <path>/Vivado/<version> (separate trees per tool); with neither, a
-# return status of 1 and a message. This sources the release's settings64.sh, and its
-# Vitis and (before 2024.2) Vitis HLS beside it for what Vivado's did not set up, as
-# run-docker.sh's entrypoint did, and sets run-docker.sh's names for the release
-# (VIVADO_PATH, VITIS_PATH, HLS_PATH), which a site's LSF wrapper forwards. With neither
-# XILINX_VIVADO nor the pair, it does nothing.
+# With XILINX_VIVADO, XILINX_VITIS or XILINX_HLS set (a sourced settings64.sh, a site
+# module, a launcher), the settings64.sh of each. Without XILINX_VIVADO, a job written
+# for run-docker.sh names the release with FINN_XILINX_PATH and FINN_XILINX_VERSION, in
+# either of AMD's layouts: <path>/<version>/Vivado (from 2025.1) or
+# <path>/Vivado/<version> (separate trees per tool); with neither, a return status of
+# 1 and a message. This sources that release's settings64.sh, and its Vitis and
+# (before 2024.2) Vitis HLS beside it, as run-docker.sh's entrypoint did. It sets
+# run-docker.sh's names for the release (VIVADO_PATH, VITIS_PATH, HLS_PATH), which a
+# site's LSF wrapper forwards. With none of these set, it does nothing.
 finn_vitis=
 finn_hls=
 if [ -z "${XILINX_VIVADO:-}" ] && [ -n "${FINN_XILINX_PATH:-}" ] \
@@ -44,19 +44,36 @@ if [ -z "${XILINX_VIVADO:-}" ] && [ -n "${FINN_XILINX_PATH:-}" ] \
         return 1
     fi
 fi
+finn_vitis=${XILINX_VITIS:-$finn_vitis}
+finn_hls=${XILINX_HLS:-$finn_hls}
+finn_given_vitis=${XILINX_VITIS:-}
+finn_given_hls=${XILINX_HLS:-}
+# One settings64.sh may set up several tools (from 2025.1 Vivado's sets up Vitis and
+# HLS too): a tree is sourced only when none sourced before it set its variable to that
+# tree. A given tree other than that one is sourced after, and the names given are kept,
+# whatever a later settings64.sh set (Vitis's sets XILINX_HLS too, and the reverse).
+unset XILINX_VITIS XILINX_HLS
 # AMD's scripts may return non-zero; that does not fail the caller.
 if [ -n "${XILINX_VIVADO:-}" ] && [ -f "$XILINX_VIVADO/settings64.sh" ]; then
     . "$XILINX_VIVADO/settings64.sh" >/dev/null 2>&1 || true
 fi
-if [ -z "${XILINX_VITIS:-}" ] && [ -n "$finn_vitis" ] && [ -f "$finn_vitis/settings64.sh" ]; then
+if [ -n "$finn_vitis" ] && [ "${XILINX_VITIS:-}" != "$finn_vitis" ] \
+    && [ -f "$finn_vitis/settings64.sh" ]; then
     export XILINX_VITIS="$finn_vitis"
     . "$finn_vitis/settings64.sh" >/dev/null 2>&1 || true
 fi
-if [ -z "${XILINX_HLS:-}" ] && [ -n "$finn_hls" ] && [ -f "$finn_hls/settings64.sh" ]; then
+if [ -n "$finn_hls" ] && [ "${XILINX_HLS:-}" != "$finn_hls" ] \
+    && [ -f "$finn_hls/settings64.sh" ]; then
     export XILINX_HLS="$finn_hls"
     . "$finn_hls/settings64.sh" >/dev/null 2>&1 || true
 fi
-unset finn_vitis finn_hls
+if [ -n "$finn_given_vitis" ]; then
+    export XILINX_VITIS="$finn_given_vitis"
+fi
+if [ -n "$finn_given_hls" ]; then
+    export XILINX_HLS="$finn_given_hls"
+fi
+unset finn_vitis finn_hls finn_given_vitis finn_given_hls
 if [ -n "${XILINX_VIVADO:-}" ]; then
     export VIVADO_PATH="${VIVADO_PATH:-$XILINX_VIVADO}"
 fi

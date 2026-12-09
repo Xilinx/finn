@@ -16,8 +16,8 @@ SITE = "FINN_SITE"
 # Host variables the container takes when they are set: AMD's when the tools come in,
 # and FINN's test inputs and worker count always.
 # Those in PATHS are also mounted, read-only at their own paths (path_volumes).
-TOOL_VARIABLES = (
-    "XILINX_VIVADO",
+RELEASE_VARIABLES = ("XILINX_VIVADO", "XILINX_VITIS", "XILINX_HLS")
+TOOL_VARIABLES = RELEASE_VARIABLES + (
     "FINN_XILINX_PATH",
     "FINN_XILINX_VERSION",
     "XILINXD_LICENSE_FILE",
