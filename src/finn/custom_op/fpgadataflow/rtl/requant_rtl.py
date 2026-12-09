@@ -1,8 +1,14 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
+from __future__ import annotations
+
 import numpy as np
 import os
+from collections.abc import Sequence
+from onnx import GraphProto, NodeProto
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import TYPE_CHECKING, Any, SupportsInt
 
 from finn import resources
 from finn.custom_op.fpgadataflow.requant import Requant, float32_literal
@@ -18,20 +24,23 @@ from finn.util.basic import (
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 from finn.util.mlo import mlo_set_select_bits
 
+if TYPE_CHECKING:
+    from finn.transformation.fpgadataflow.loop_rolling import LoopBodyInputType
 
-def _twos(value, width):
+
+def _twos(value: SupportsInt, width: int) -> int:
     """Return the ``width``-bit two's-complement representation of ``value``."""
     return int(value) & ((1 << width) - 1)
 
 
-def _sv_shortreal_array(arr):
+def _sv_shortreal_array(arr: np.ndarray) -> str:
     """A [PE][CF] array as a SystemVerilog shortreal array literal, every element
     exact in float32."""
     rows = ["'{" + ", ".join(float32_literal(v) for v in row) + "}" for row in arr]
     return "'{" + ", ".join(rows) + "}"
 
 
-def _clog2(n):
+def _clog2(n: int) -> int:
     """Ceil(log2(n)) matching Verilog ``$clog2`` for n >= 1."""
     return (n - 1).bit_length()
 
@@ -39,10 +48,10 @@ def _clog2(n):
 class Requant_rtl(Requant, RTLBackend):
     """RTL backend for Requant operation using finn-rtllib/requant."""
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {}
         my_attrs.update(Requant.get_nodeattr_types(self))
         my_attrs.update(RTLBackend.get_nodeattr_types(self))
@@ -65,7 +74,7 @@ class Requant_rtl(Requant, RTLBackend):
         )
         return my_attrs
 
-    def adapt_for_loop_body(self, input_types):
+    def adapt_for_loop_body(self, input_types: Sequence[LoopBodyInputType]) -> None:
         """Adapt Requant_rtl for loop body (MLO) execution.
 
         Requant's default ``mem_mode`` is ``internal_embedded``, which
@@ -81,7 +90,7 @@ class Requant_rtl(Requant, RTLBackend):
         if self.get_nodeattr("mlo_max_iter") > 0:
             self.set_nodeattr("mem_mode", "internal_decoupled")
 
-    def _mlo_set_bits_padded(self):
+    def _mlo_set_bits_padded(self) -> int:
         """Byte-padded width of the per-iteration set-select stream.
 
         Must match the FINNLoop stream_tap ``$DATA_WIDTH$``
@@ -90,7 +99,7 @@ class Requant_rtl(Requant, RTLBackend):
         """
         return mlo_set_select_bits(self.get_nodeattr("mlo_max_iter"))
 
-    def get_verilog_top_module_intf_names(self):
+    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
         """Interface names for the Requant top module.
 
         Base case exposes only the activation stream ``in0_V`` and output
@@ -99,7 +108,7 @@ class Requant_rtl(Requant, RTLBackend):
         by a FINNLoop stream_tap and selects the active parameter set in the
         unified param memstream.
         """
-        intf_names = {"clk": ["ap_clk"], "rst": ["ap_rst_n"]}
+        intf_names: dict[str, list] = {"clk": ["ap_clk"], "rst": ["ap_rst_n"]}
         intf_names["s_axis"] = [("in0_V", self.get_instream_width_padded(0))]
         if (
             self.get_nodeattr("mlo_max_iter") > 0
@@ -115,12 +124,12 @@ class Requant_rtl(Requant, RTLBackend):
         intf_names["ap_none"] = []
         return intf_names
 
-    def _dsp_version(self, fpgapart=None):
+    def _dsp_version(self, fpgapart: str | None = None) -> int:
         """The DSP version (requant.sv's VERSION) of this node's DSP block,
         see ``resolve_dsp_block``."""
         return DSP_VERSIONS[resolve_dsp_block(self, fpgapart)]
 
-    def _derive_decoupled_widths(self, model, fpgapart):
+    def _derive_decoupled_widths(self, model: ModelWrapper, fpgapart: str | None) -> dict[str, Any]:
         """Derive the fixed-point stream layout for decoupled mode.
 
         Returns a dict with the decomposed params plus the per-lane and
@@ -179,7 +188,7 @@ class Requant_rtl(Requant, RTLBackend):
         )
         return info
 
-    def _derive_decoupled_widths_float(self, model):
+    def _derive_decoupled_widths_float(self, model: ModelWrapper) -> dict[str, Any]:
         """Decoupled stream layout for the FLOAT32 (requantf) datapath.
 
         Carries the [PE][CF] scale/bias so ``_pack_param_words`` can emit the raw
@@ -210,7 +219,7 @@ class Requant_rtl(Requant, RTLBackend):
             "params_stream_width": pe * 64,
         }
 
-    def _pack_param_words(self, info):
+    def _pack_param_words(self, info: dict[str, Any]) -> list[int]:
         """Pack the decomposed params into per-fold stream words.
 
         All three fields (scale, shift-offset, bias) are packed into a single
@@ -253,7 +262,7 @@ class Requant_rtl(Requant, RTLBackend):
             params_words.append(p_word)
         return params_words
 
-    def _pack_param_words_float(self, info):
+    def _pack_param_words_float(self, info: dict[str, Any]) -> list[int]:
         """Pack raw FP32 scale/bias pairs into per-fold stream words.
 
         Per-lane layout (LSB to MSB), matching ``requantf_decoupled.sv``
@@ -278,7 +287,7 @@ class Requant_rtl(Requant, RTLBackend):
         bias = info["bias"]
         bias_adj = (2.0 ** (n - 1) + 0.5) if odt.signed() else 0.5
 
-        def fp32_bits(v):
+        def fp32_bits(v: float) -> int:
             return int(np.float32(v).view(np.uint32))
 
         params_words = []
@@ -292,14 +301,14 @@ class Requant_rtl(Requant, RTLBackend):
         return params_words
 
     @staticmethod
-    def _write_memblock(path, words, stream_width):
+    def _write_memblock(path: str, words: Sequence[int], stream_width: int) -> None:
         """Write memstream init .dat: one hex word per line, zero-padded."""
         hex_digits = stream_width // 4
         with open(path, "w") as f:
             for w in words:
                 f.write("{:0{}x}\n".format(int(w), hex_digits))
 
-    def generate_params(self, model, path, fpgapart=None):
+    def generate_params(self, model: ModelWrapper, path: str, fpgapart: str | None = None) -> None:
         """Emit the unified decoupled memstream init file for the current params.
 
         Writes ``params_memblock.dat`` into ``path`` for the scale/bias
@@ -318,7 +327,7 @@ class Requant_rtl(Requant, RTLBackend):
             info["params_stream_width"],
         )
 
-    def generate_hdl(self, model, fpgapart, clk):
+    def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
         """Generate RTL code for the requant operation."""
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
         if code_gen_dir == "":
@@ -342,7 +351,9 @@ class Requant_rtl(Requant, RTLBackend):
         self.set_nodeattr("ipgen_path", code_gen_dir)
         self.set_nodeattr("ip_path", code_gen_dir)
 
-    def _generate_hdl_embedded(self, model, fpgapart, clk, code_gen_dir):
+    def _generate_hdl_embedded(
+        self, model: ModelWrapper, fpgapart: str, clk: float, code_gen_dir: str
+    ) -> None:
         """Embedded mode: constant-fold scale/bias into the SV datapath."""
         # Get parameters
         pe = self.get_nodeattr("PE")
@@ -420,7 +431,9 @@ class Requant_rtl(Requant, RTLBackend):
 
         self.set_nodeattr("gen_top_module", top_module_name)
 
-    def _generate_hdl_embedded_float(self, model, fpgapart, clk, code_gen_dir):
+    def _generate_hdl_embedded_float(
+        self, model: ModelWrapper, fpgapart: str, clk: float, code_gen_dir: str
+    ) -> None:
         """Embedded mode, FLOAT32 input: constant-fold scale/bias into requantf.
 
         Mirrors ``_generate_hdl_embedded`` but targets the requantf core: FP32
@@ -495,7 +508,9 @@ class Requant_rtl(Requant, RTLBackend):
 
         self.set_nodeattr("gen_top_module", top_module_name)
 
-    def _generate_hdl_decoupled(self, model, fpgapart, clk, code_gen_dir):
+    def _generate_hdl_decoupled(
+        self, model: ModelWrapper, fpgapart: str, clk: float, code_gen_dir: str
+    ) -> None:
         """Decoupled mode: stream params from a unified param memstream.
 
         Integer input: the float->fixed-point decomposition is done in Python
@@ -576,7 +591,7 @@ class Requant_rtl(Requant, RTLBackend):
             ram_style="auto",
         )
 
-    def get_rtl_file_list(self, abspath=False):
+    def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
         """Return list of RTL files needed for this node."""
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
 
@@ -629,7 +644,7 @@ class Requant_rtl(Requant, RTLBackend):
         else:
             return [os.path.basename(f) for f in rtl_files]
 
-    def code_generation_ipi(self):
+    def code_generation_ipi(self) -> list[str]:
         """Return the Vivado IPI Tcl commands that instantiate this node."""
         if self.get_nodeattr("mem_mode") == "internal_decoupled":
             return self._code_generation_ipi_decoupled()
@@ -645,7 +660,7 @@ class Requant_rtl(Requant, RTLBackend):
         ]
         return cmd
 
-    def _code_generation_ipi_decoupled(self):
+    def _code_generation_ipi_decoupled(self) -> list[str]:
         """Instantiate the decoupled core plus the unified param memstream."""
         node_name = self.onnx_node.name
         top_module = self.get_nodeattr("gen_top_module")
@@ -758,7 +773,7 @@ class Requant_rtl(Requant, RTLBackend):
         cmd.append("save_bd_design")
         return cmd
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         """Execute the node, using RTL simulation if exec_mode is rtlsim."""
         mode = self.get_nodeattr("exec_mode")
         if mode == "rtlsim":
@@ -782,7 +797,7 @@ class Requant_rtl(Requant, RTLBackend):
                 "{}/input_0.npy".format(code_gen_dir), export_idt, nbits
             )
 
-            io_dict = {
+            io_dict: dict[str, dict[str, Any]] = {
                 "inputs": {"in0": rtlsim_inp},
                 "outputs": {"out0": []},
             }
@@ -836,7 +851,7 @@ class Requant_rtl(Requant, RTLBackend):
                 # Use base class Python execution
                 Requant.execute_node(self, context, graph)
 
-    def _execute_node_integer(self, context):
+    def _execute_node_integer(self, context: dict[str, np.ndarray]) -> None:
         """Bit-exact model of requant.sv: clip((x * scale + bias) >> shift) on the
         fixed-point parameters from decompose_params for this node's DSP version."""
         node = self.onnx_node
