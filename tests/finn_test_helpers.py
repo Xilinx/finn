@@ -33,6 +33,7 @@ import json
 import numpy as np
 import os
 import shutil
+import sys
 import warnings
 import xml.etree.ElementTree as ET
 from numpy.typing import NDArray
@@ -44,6 +45,7 @@ from qonnx.transformation.general import GiveUniqueNodeNames
 from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
 from typing import Any
 
+from finn import resources
 from finn.core.onnx_exec import execute_onnx
 from finn.core.onnx_exec import execute_parent as execute_parent_model
 from finn.transformation.fpgadataflow.alveo_build import VitisLink, VitisOptStrategy
@@ -94,6 +96,18 @@ def fake_amd_release(root, release, layout="new", tools=AMD_TOOL_STUBS):
         stub.write_text("#!/bin/sh\n")
         stub.chmod(0o755)
     return vivado, vitis
+
+
+def prj_word(path: str) -> str:
+    """A path as one word of an xelab .prj line, quoted as finn_xsi quotes the .prj
+    files it writes (finn_xsi.srcutil.prj_word)."""
+    # finn_xsi is not an installed package; srcutil imports nothing that needs building.
+    root = resources.path("finn-xsi")
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from finn_xsi.srcutil import prj_word as word  # noqa: PLC0415
+
+    return word(path)
 
 
 def source_fake_release(monkeypatch, vivado, vitis):

@@ -24,6 +24,7 @@ from finn import resources
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
 from finn.util.window import Window
+from finn_test_helpers import prj_word
 
 RTLLIB = resources.path("rtllib")
 
@@ -61,8 +62,8 @@ def test_fpgadataflow_dotp_rtl(tb: str):
     sim_dir = make_build_dir(tb + "_")
     with open(os.path.join(sim_dir, "tb.prj"), "w") as f:
         for src in sources:
-            f.write("sv work %s\n" % src)
-        f.write("verilog work %s\n" % glbl)
+            f.write("sv work %s\n" % prj_word(src))
+        f.write("verilog work %s\n" % prj_word(glbl))
     # The transcript goes outside sim_dir: a tool dispatcher may run xelab in a
     # copy of its working directory and copy that back afterwards, which would
     # replace the transcript written meanwhile by its stale copy (finn-lsf).
