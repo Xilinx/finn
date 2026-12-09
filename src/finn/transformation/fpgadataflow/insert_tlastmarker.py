@@ -59,7 +59,12 @@ class InsertTLastMarker(Transformation):
             and get_by_name(final_node.attribute, "direction").s.decode("UTF-8") == "out"
         ):
             custom_op = get_hw_custom_op(final_node)
-            num_iters = int(custom_op.get_number_output_values())
+            num_out_values = custom_op.get_number_output_values()
+            # multi-output nodes count per stream; the marker follows a single one
+            assert not isinstance(
+                num_out_values, dict
+            ), f"{final_node.name}: InsertTLastMarker needs a single-output final node"
+            num_iters = int(num_out_values)
             stream_width = int(custom_op.get_outstream_width())
             out_shape = model.get_tensor_shape(graph_out_name)
             out_dtype = model.get_tensor_datatype(graph_out_name)
