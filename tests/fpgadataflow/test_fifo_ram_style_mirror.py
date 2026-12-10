@@ -35,8 +35,9 @@ def _read_ram_style_eff():
             "selection was restructured, update resource_models._resolve() and this test." % sv_path
         )
     body = m.group(1)
-    # drop /* ... */ comments (e.g. the trailing "/* else */") so only code remains
+    # drop /* ... */ and // comments (e.g. the trailing "/* else */") so only code remains
     body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    body = re.sub(r"//[^\n]*", "", body)
     # the expression is  <cond>? <result> : <cond>? <result> : ... : <result>
     segments = [seg.strip() for seg in body.split(":") if seg.strip()]
     branches = []
@@ -59,6 +60,8 @@ def _eval_condition(cond_src, depth, width, requested):
     """Evaluate one SystemVerilog branch condition for the given inputs."""
     expr = cond_src
     expr = expr.replace("DATA_WIDTH", "width")
+    # fifo.sv's CAPACITY = DEPTH + 1 (the headroom slot of its registered irdy)
+    expr = expr.replace("CAPACITY", "(DEPTH + 1)")
     expr = expr.replace("DEPTH", "depth")
     expr = expr.replace("RAM_STYLE", "requested")
     expr = expr.replace("&&", " and ").replace("||", " or ")

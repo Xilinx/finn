@@ -496,7 +496,8 @@ def test_fifo_gauge_overflow_sentinel_matches_rtl():
 @pytest.mark.vivado
 @pytest.mark.fpgadataflow
 def test_fifosizing_residual_matches_gauge_maxfill():
-    """Checks the sized depth matches the peak occupancy the gauge measured."""
+    """Checks the sized depth equals the peak occupancy the gauge measured (the FIFO
+    adds its own headroom slot for its registered irdy)."""
     # Tiny insertion depth so the residual skew backs FIFOs up well beyond it
     max_depth = 4
     # Peak fill the model must produce for the sizing comparison to be meaningful
@@ -532,10 +533,12 @@ def test_fifosizing_residual_matches_gauge_maxfill():
     for name, fill in observed.items():
         if name not in sized:
             continue
-        # optimize_depth() floors small depths at 32; above that the sized depth
-        # should equal the fill the gauge measured
-        if fill > 32 and sized[name] != fill:
-            mismatches.append("%s: gauge observed %d, FIFO sized to %d" % (name, fill, sized[name]))
+        expected = max(2, fill)
+        if sized[name] != expected:
+            mismatches.append(
+                "%s: gauge observed %d, FIFO sized to %d, expected %d"
+                % (name, fill, sized[name], expected)
+            )
 
     assert (
         not mismatches
