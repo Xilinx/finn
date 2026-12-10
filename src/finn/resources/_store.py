@@ -25,7 +25,7 @@ import tarfile
 import tempfile
 import urllib.request
 from pathlib import Path
-from typing import Iterator, Optional, Union, cast
+from typing import Any, Iterator, Optional, Union, cast
 
 from finn.util.paths import home
 
@@ -158,7 +158,7 @@ def fetch(resource: Resource, root: Path) -> Path:
     return entry
 
 
-def copy_into(where, what, source, dest, **options):
+def copy_into(where: Path, what: str, source: Union[str, Path], dest: Path, **options: Any) -> None:
     """shutil.copytree into the directory where, with a short error when its file system
     is full."""
     try:
@@ -177,7 +177,7 @@ def copy_into(where, what, source, dest, **options):
         ) from None
 
 
-def _size(count):
+def _size(count: int) -> str:
     return f"{count / 2**20:.0f} MiB"
 
 
