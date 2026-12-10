@@ -38,6 +38,53 @@ void pad(hls::stream<T> &src, hls::stream<T> &dst, T const &pad_val) {
 }
 ```
 
+## Kernel Classes and Reset
+
+A stateful kernel that may be instantiated more than once in a top is a class
+(`finn::Dotp`, `finn::InputGen`): its state are members, `execute()` is the
+free-running kernel, and each instance is a `static` object in the top. Static
+locals of a free function would be shared by all calls with the same template
+arguments.
+
+- The control state that must start defined after reset is grouped in one
+  public struct member `rst`; its initializers are the reset values. Storage
+  and data stay outside: buffers, accumulators masked by a flag in `rst`, read
+  pipelines, values loaded before use (as in `style_sv.md`, memories and read
+  pipelines get no reset).
+- The class resets `rst` itself: `#pragma HLS reset variable=rst` in its member
+  function(s) (a multi-process class, such as `SoftMax`, resets the part of each
+  process: `rst.max`). Vitis HLS honours this from 2025.2.
+- Earlier releases ignore a reset pragma on a member (warning HLS 207-5555 on
+  2024.x), so `rst` would only get its power-on values. The instantiating top
+  adds `FINN_RESET(obj)` (`utils.hpp`, `#pragma HLS reset variable=obj.rst`),
+  which is redundant but harmless from 2025.2. FINN emits it for these releases
+  (`HLSBackend.kernel_object()`, releases `"member-reset"`).
+- Every converted kernel gets a mid-stream reset test: part of a frame, reset,
+  then a full frame checked against the reference. A missing reset passes every
+  test that does not reset mid-stream.
+
+```cpp
+template<unsigned  PE, unsigned  SIMD, unsigned  WMEM, typename  TA>
+class Dotp {
+	TA  Acc[PE];	// no reset: masked by rst.Clr
+public:
+	struct {
+		bool  Clr = true;
+		ap_uint<clog2(WMEM) + (WMEM == 1)>  Tile = 0;
+	}  rst;
+	void execute(...) {
+#pragma HLS pipeline II=1 style=flp
+#pragma HLS reset variable=rst
+		...
+	}
+};
+
+// in the top
+static finn::Dotp<PE, SIMD, WMEM, TA>  dot;
+FINN_RESET(dot)	// before Vitis HLS 2025.2
+dot.execute(wgt, src, dst);
+```
+
 ## Pragmas
 
 Pragma keywords are lowercase (see `style_cpp.md`).
