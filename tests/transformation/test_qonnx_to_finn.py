@@ -44,6 +44,8 @@ from qonnx.util.cleanup import cleanup
 from tempfile import TemporaryDirectory
 
 import finn.core.onnx_exec as oxe
+from finn.builder.build_dataflow_config import DataflowBuildConfig
+from finn.builder.build_dataflow_steps import step_qonnx_to_finn
 from finn.transformation.qonnx.convert_qonnx_to_finn import (
     QONNX_QUANT_OP_TYPES,
     ConvertQONNXtoFINN,
@@ -222,3 +224,19 @@ def test_QONNX_to_FINN_unsupported_channel_axis():
     model = _make_single_quant_model(x, scale, zeropt, bitwidth, 1, 0, "ROUND")
     with pytest.raises(ValueError):
         model.transform(ConvertQONNXtoFINN())
+
+
+@pytest.mark.transform
+def test_step_qonnx_to_finn_unset_max_multithreshold_bit_width(tmp_path):
+    """An unset max_multithreshold_bit_width (None) takes its documented default
+    of 16 instead of failing in the Quant filter's bit-width comparison."""
+    x = np.array([[[0.3, -0.7]]], dtype=np.float32)
+    model = _make_single_quant_model(x, [0.25], [0.0], [4.0], 1, 0, "ROUND")
+    cfg = DataflowBuildConfig(
+        output_dir=str(tmp_path),
+        synth_clk_period_ns=10.0,
+        generate_outputs=[],
+        max_multithreshold_bit_width=None,
+    )
+    model = step_qonnx_to_finn(model, cfg)
+    assert [n.op_type for n in model.graph.node].count("MultiThreshold") == 1

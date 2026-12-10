@@ -12,6 +12,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from typing import Any
 
 # Import constants from the ONNX custom op package (importing from the package
 # triggers registration of PWPolyFunction with QONNX's custom op registry)
@@ -31,7 +32,9 @@ REFERENCE_FUNCS = {
 }
 
 
-def _fit_coefficients(func_name, K, degree=2, num_samples=1000):
+def _fit_coefficients(
+    func_name: str, K: int, degree: int = 2, num_samples: int = 1000
+) -> torch.Tensor:
     """Fit degree-N polynomials per segment. Returns a (segments, degree+1) tensor."""
     ref_fn = REFERENCE_FUNCS[func_name]
     bounds = _segment_boundaries(K)
@@ -48,7 +51,9 @@ def _fit_coefficients(func_name, K, degree=2, num_samples=1000):
     return torch.from_numpy(coeffs.astype(np.float32))
 
 
-def _segment_index(x, K, num_subs, num_segs):
+def _segment_index(
+    x: torch.Tensor, K: int, num_subs: int, num_segs: int
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Map each element to its polynomial segment, mirroring SV addressing."""
     abs_x = x.abs()
     is_neg = x < 0
@@ -79,7 +84,15 @@ def _segment_index(x, K, num_subs, num_segs):
     return seg_idx, is_neg_clamp, is_pos_clamp
 
 
-def _pwpolyf_eval(x, coeffs, neg_clamp_val, pos_clamp_val, func, K, degree):
+def _pwpolyf_eval(
+    x: torch.Tensor,
+    coeffs: torch.Tensor,
+    neg_clamp_val: torch.Tensor,
+    pos_clamp_val: torch.Tensor,
+    func: str,
+    K: int,
+    degree: int,
+) -> torch.Tensor:
     """Evaluate piecewise polynomial activation. Used by both Module and Function."""
     num_subs = 1 << K
     num_segs = 1 + 2 * NUM_OCTAVES * num_subs
@@ -111,12 +124,30 @@ class PWPolyFFunction(torch.autograd.Function):
     """Emit a single PWPolyFunction ONNX node during torch.onnx export."""
 
     @staticmethod
-    def forward(ctx, x, coeffs, neg_clamp_val, pos_clamp_val, func, K, degree):
+    def forward(
+        ctx: Any,
+        x: torch.Tensor,
+        coeffs: torch.Tensor,
+        neg_clamp_val: torch.Tensor,
+        pos_clamp_val: torch.Tensor,
+        func: str,
+        K: int,
+        degree: int,
+    ) -> torch.Tensor:
         """Evaluate the piecewise polynomial activation of x, as the RTL computes it."""
         return _pwpolyf_eval(x, coeffs, neg_clamp_val, pos_clamp_val, func, K, degree)
 
     @staticmethod
-    def symbolic(g, x, coeffs, neg_clamp_val, pos_clamp_val, func, K, degree):
+    def symbolic(
+        g: Any,
+        x: Any,
+        coeffs: Any,
+        neg_clamp_val: Any,
+        pos_clamp_val: Any,
+        func: str,
+        K: int,
+        degree: int,
+    ) -> Any:
         # Use qonnx.custom_op.general domain to match Brevitas export convention
         # and enable QONNX's registry to find the PWPolyFunction custom op
         ret = g.op(
@@ -139,7 +170,9 @@ class PWPolyFActivation(nn.Module):
     Horner's method to match the DSPFP32 FMA chain used by the RTL.
     """
 
-    def __init__(self, func="gelu", K=3, degree=2, fit_samples=1000):
+    def __init__(
+        self, func: str = "gelu", K: int = 3, degree: int = 2, fit_samples: int = 1000
+    ) -> None:
         super().__init__()
         if func not in SUPPORTED_FUNCS:
             raise ValueError("Unsupported func=%r; choose from %s" % (func, SUPPORTED_FUNCS))
@@ -159,7 +192,7 @@ class PWPolyFActivation(nn.Module):
         self.register_buffer("neg_clamp_val", neg_cv)
         self.register_buffer("pos_clamp_val", pos_cv)
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         return PWPolyFFunction.apply(
             x,
             self.coeffs,

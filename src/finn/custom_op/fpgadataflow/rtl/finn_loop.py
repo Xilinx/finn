@@ -29,13 +29,17 @@
 import copy
 import math
 import numpy as np
+import numpy.typing as npt
 import os
 import shutil
+from collections.abc import Iterable, Sequence
+from onnx import GraphProto, NodeProto
 from pathlib import Path
-from qonnx.core.datatype import DataType
+from qonnx.core.datatype import BaseDataType, DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp, is_custom_op
 from qonnx.util.basic import get_by_name, qonnx_make_model
+from typing import TYPE_CHECKING, Any, cast
 
 import finn.core.onnx_exec as oxe
 from finn import resources, xsi
@@ -47,15 +51,20 @@ from finn.transformation.fpgadataflow.annotate_cycles import AnnotateCycles
 from finn.util.basic import make_build_dir, tcl_list, tcl_string, verilog_sources
 from finn.util.create import adjacency_list
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
+from finn.util.fpgadataflow import get_hw_custom_op
 from finn.util.launcher import run_tool
 from finn.util.mlo import DMA_DATA_BITS, N_OUTSTANDING_DMAS, mlo_set_select_bits
 from finn.util.rtlsim import dat_file_to_numpy_array, mlo_prehook_func_factory
+
+if TYPE_CHECKING:
+    from finn.custom_op.fpgadataflow.dotprod import DotProd
+    from finn.custom_op.fpgadataflow.thresholding import Thresholding
 
 # loads finn_xsi on first use; raises with xsi.unavailable_reason() if it cannot
 finnxsi = xsi
 
 
-def collect_ip_dirs(model, ipstitch_path):
+def collect_ip_dirs(model: ModelWrapper, ipstitch_path: str) -> list[str]:
     # collect list of all IP dirs
     ip_dirs = []
     need_memstreamer = False
@@ -82,7 +91,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
     which is a placeholder for a group of fpgadataflow nodes that have been separated
     out into a FINN-ONNX model of its own and are meant to be executed in a loop."""
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {
             "body": ("g", True, ""),
             "iteration": ("i", False, 1),
@@ -102,7 +111,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
         my_attrs.update(RTLBackend.get_nodeattr_types(self))
         return my_attrs
 
-    def get_nodeattr(self, name):
+    def get_nodeattr(self, name: str) -> Any:
         """Get a node attribute by name. Data is stored inside the ONNX node's
         AttributeProto container. Attribute must be part of get_nodeattr_types.
         Default value is returned if attribute is not set."""
@@ -131,7 +140,11 @@ class FINNLoop(HWCustomOp, RTLBackend):
         except KeyError:
             raise AttributeError("Op has no such attribute: " + name)
 
-    def set_nodeattr(self, name, value):
+    def set_nodeattr(
+        self,
+        name: str,
+        value: int | float | str | bool | npt.NDArray | list[str | int | float] | GraphProto | None,
+    ) -> None:
         """Set a node attribute by name. Data is stored inside the ONNX node's
         AttributeProto container. Attribute must be part of get_nodeattr_types."""
         try:
@@ -149,14 +162,14 @@ class FINNLoop(HWCustomOp, RTLBackend):
         except KeyError:
             raise AttributeError("Op has no such attribute: " + name)
 
-    def get_normal_input_shape(self, ind=0):
+    def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         loop_body = self.get_nodeattr("body")
         if ind == 0:
             # get first node in loop body and return
             # normal input shape
             node = loop_body.graph.node[0]
             if is_custom_op(node.domain):
-                inst = getCustomOp(node)
+                inst = get_hw_custom_op(node)
                 ishape = inst.get_normal_input_shape(0)
             else:
                 ishape = loop_body.get_tensor_shape(node.input[0])
@@ -165,52 +178,52 @@ class FINNLoop(HWCustomOp, RTLBackend):
             # get consumer, assuming the second input is the parameter input
             param_node = loop_body.find_consumer(tensor)
             if is_custom_op(param_node.domain):
-                inst = getCustomOp(param_node)
+                inst = get_hw_custom_op(param_node)
                 ishape = inst.get_normal_input_shape(1)
             else:
                 ishape = loop_body.get_tensor_shape(tensor)
         return tuple(ishape)
 
-    def get_normal_output_shape(self, ind=0):
+    def get_normal_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         loop_body = self.get_nodeattr("body")
         # get last node in loop body and return
         # normal output shape
         node = loop_body.graph.node[-1]
         if is_custom_op(node.domain):
-            inst = getCustomOp(node)
+            inst = get_hw_custom_op(node)
             oshape = inst.get_normal_output_shape(0)
         else:
             oshape = loop_body.get_tensor_shape(node.output[0])
         return tuple(oshape)
 
-    def get_folded_input_shape(self, ind=0):
+    def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         loop_body = self.get_nodeattr("body")
         if ind == 0:
             # get first node in loop body and return
             # normal input shape
             node = loop_body.graph.node[0]
-            inst = getCustomOp(node)
+            inst = get_hw_custom_op(node)
             ishape = inst.get_folded_input_shape(0)
         else:
             tensor = loop_body.graph.input[ind].name
             # get consumer, assuming the second input is the parameter input
             param_node = loop_body.find_consumer(tensor)
-            inst = getCustomOp(param_node)
+            inst = get_hw_custom_op(param_node)
             ishape = inst.get_folded_input_shape(1)
         return ishape
 
-    def get_folded_output_shape(self, ind=0):
+    def get_folded_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         loop_body = self.get_nodeattr("body")
         # get last node in loop body and return
         # normal output shape
         node = loop_body.graph.node[-1]
-        inst = getCustomOp(node)
+        inst = get_hw_custom_op(node)
         return inst.get_folded_output_shape(0)
 
-    def infer_node_datatype(self, model):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         pass
 
-    def get_input_datatype(self, ind=0):
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         """Returns FINN DataType of input."""
         if ind == 0:
             idt = DataType[self.get_nodeattr("inputDataType")]
@@ -220,33 +233,33 @@ class FINNLoop(HWCustomOp, RTLBackend):
             # get consumer, assuming the second input is the parameter input
             param_node = loop_body.find_consumer(tensor)
             if is_custom_op(param_node.domain):
-                inst = getCustomOp(param_node)
+                inst = get_hw_custom_op(param_node)
                 idt = inst.get_input_datatype(1)
             else:
                 idt = loop_body.get_tensor_datatype(tensor)
         return idt
 
-    def get_output_datatype(self, ind=0):
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         odt = DataType[self.get_nodeattr("outputDataType")]
         return odt
 
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         loop_body = self.get_nodeattr("body")
         if ind == 0:
             # get first node in loop body and return
             # normal input shape
             node = loop_body.graph.node[0]
-            inst = getCustomOp(node)
+            inst = get_hw_custom_op(node)
             iwidth = inst.get_instream_width(0)
         else:
             tensor = loop_body.graph.input[ind].name
             # get consumer, assuming the second input is the parameter input
             param_node = loop_body.find_consumer(tensor)
-            inst = getCustomOp(param_node)
+            inst = get_hw_custom_op(param_node)
             iwidth = inst.get_instream_width(1)
         return iwidth
 
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         loop_body = self.get_nodeattr("body")
         check_if_cycles_annotated = False
 
@@ -267,23 +280,24 @@ class FINNLoop(HWCustomOp, RTLBackend):
         overhead_between_iter = 40
         return body_latency * iteration + overhead_between_iter * (iteration - 1)
 
-    def get_outstream_width(self, ind=0):
+    def get_outstream_width(self, ind: int = 0) -> int:
         loop_body = self.get_nodeattr("body")
         # get last node in loop body and return
         # normal output shape
         node = loop_body.graph.node[-1]
-        inst = getCustomOp(node)
+        inst = get_hw_custom_op(node)
         return inst.get_outstream_width(0)
 
-    def get_number_output_values(self):
+    def get_number_output_values(self) -> int:
         loop_body = self.get_nodeattr("body")
         # get last node in loop body and return
         # normal output values
         node = loop_body.graph.node[-1]
-        inst = getCustomOp(node)
-        return inst.get_number_output_values()
+        inst = get_hw_custom_op(node)
+        # the loop has a single output stream: that of the body's last node
+        return cast(int, inst.get_number_output_values())
 
-    def prepare_rtlsim(self, behav=False):
+    def prepare_rtlsim(self, behav: bool | None = False) -> None:
         """Creates a xsi emulation library for the RTL code generated
         for this node, sets the rtlsim_so attribute to its path."""
 
@@ -301,7 +315,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
         sim_base, sim_rel = rtlsim_so
         self.set_nodeattr("rtlsim_so", sim_base + "/" + sim_rel)
 
-    def derive_token_access_vectors(self, strategy):
+    def derive_token_access_vectors(self, strategy: str) -> None:
         """Characterize with rtlsim over a single frame, and with the MLO prehook,
         whatever the strategy: the loop has no tree model.
 
@@ -323,12 +337,12 @@ class FINNLoop(HWCustomOp, RTLBackend):
             pre_hook=mlo_prehook_func_factory(self.onnx_node), periods_to_simulate=1
         )
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         node = self.onnx_node
         inp_values = context[node.input[0]]
         if self.get_nodeattr("exec_mode") == "rtlsim":
             # prepare input io_dict
-            io_dict = {"inputs": {}, "outputs": {}}
+            io_dict: dict[str, dict[str, Any]] = {"inputs": {}, "outputs": {}}
             itensor = inp_values.reshape(self.get_folded_input_shape(0))
             idt = self.get_input_datatype(0)
             iwidth = self.get_instream_width(0)
@@ -388,12 +402,12 @@ class FINNLoop(HWCustomOp, RTLBackend):
                 np.savez(iteration_context_path, **all_iteration_contexts)
         context[node.output[0]] = np.asarray(result, dtype=np.float32)
 
-    def generate_hdl(self, model, fpgapart, clk):
+    def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
         # Generate params as part of IP preparation
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
         self.generate_hdl_stream_tap()
         self.generate_params(model, code_gen_dir, fpgapart)
-        code_gen_dict = {}
+        code_gen_dict: dict[str, Sequence[str]] = {}
         code_gen_dict["$LOOP_CONTROL_WRAPPER_NAME$"] = [f"{self.onnx_node.name}_loop_cont_wrapper"]
         code_gen_dict["$N_MAX_LAYERS$"] = (str(self.get_nodeattr("iteration")),)
         code_gen_dict["$N_LAYERS$"] = [str(self.get_nodeattr("iteration"))]
@@ -423,7 +437,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
         ) as f:
             f.write(template_wrapper)
 
-    def generate_params(self, model, path, fpgapart=None):
+    def generate_params(self, model: ModelWrapper, path: str, fpgapart: str | None = None) -> None:
         if get_by_name(self.onnx_node.attribute, "address_offset") is not None:
             ac_template_path = resources.join("rtllib", "mlo/address_config_wrapper.v")
             ac_module_name = self.onnx_node.name + "_address_config_wrapper"
@@ -458,7 +472,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
             for iter in range(iteration):
                 loop_body.set_initializer(loop_tensor, params[iter])
                 loop_body.set_tensor_datatype(loop_tensor, param_dtype)
-                inst = getCustomOp(param_node)
+                inst = get_hw_custom_op(param_node)
                 inst.generate_params(loop_body, path)
                 param_file = "{}/memblock.dat".format(path)
                 new_param_file = "{}/{}_memblock_{}.dat".format(path, param_node.op_type, iter)
@@ -469,7 +483,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
                     # get all generated Thresholding dat files
                     pe = inst.get_nodeattr("PE")
                     param_files = []
-                    for stage in range(inst.get_search_stages()):
+                    for stage in range(cast("Thresholding", inst).get_search_stages()):
                         for pe_value in range(pe):
                             param_files.append(
                                 path
@@ -482,10 +496,10 @@ class FINNLoop(HWCustomOp, RTLBackend):
                             )
                     for param_file in param_files:
                         param_path = Path(param_file)
-                        new_param_file = param_path.with_name(
+                        new_param_path = param_path.with_name(
                             param_path.stem + "_i" + str(iter) + param_path.suffix
                         )
-                        shutil.move(param_path, new_param_file)
+                        shutil.move(param_path, new_param_path)
                 else:
                     raise Exception
 
@@ -497,7 +511,9 @@ class FINNLoop(HWCustomOp, RTLBackend):
                 # (make_driver.py) consume this file as-is. Written one hex byte per
                 # line.
                 param_file = "{}/memblock_{}_id_{}.dat".format(path, param_node.op_type, i + 1)
-                layer_bytes, layer_offs = getCustomOp(param_node).get_weight_mem_bytes()
+                layer_bytes, layer_offs = cast(
+                    "DotProd", getCustomOp(param_node)
+                ).get_weight_mem_bytes()
                 padded = np.zeros(iteration * layer_offs, dtype=np.uint8)
                 for iter in range(iteration):
                     memblock_file = "{}/{}_memblock_{}.dat".format(path, param_node.op_type, iter)
@@ -546,7 +562,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
                 pe = inst.get_nodeattr("PE")
                 output_data_type = inst.get_nodeattr("outputDataType")
                 o_bitwidth = DataType[output_data_type].bitwidth()
-                for stage in range(inst.get_search_stages()):
+                for stage in range(cast("Thresholding", inst).get_search_stages()):
                     for pe_value in range(pe):
                         param_file = path + "/Thresholding_id_%s_threshs_%s_%s.dat" % (
                             i + 1,
@@ -592,7 +608,15 @@ class FINNLoop(HWCustomOp, RTLBackend):
                                 with open(fpath, "w") as f:
                                     f.write(s)
 
-    def _generate_params_requant(self, model, path, loop_node, loop_body, param_node, fpgapart):
+    def _generate_params_requant(
+        self,
+        model: ModelWrapper,
+        path: str,
+        loop_node: NodeProto,
+        loop_body: ModelWrapper,
+        param_node: NodeProto,
+        fpgapart: str | None,
+    ) -> None:
         """Generate per-iteration memstream init files for a Requant_rtl body node.
 
         Requant has two parameter inputs (scale=input[1], bias=input[2]) whose
@@ -608,7 +632,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
         ``$INIT_FILE$`` path is rewritten to point at the concatenated file.
         """
         iteration = self.get_nodeattr("iteration")
-        inst = getCustomOp(param_node)
+        inst = get_hw_custom_op(param_node)
 
         # Map the Requant's scale/bias tensors to loop-body graph-input ids.
         graph_input_names = [x.name for x in loop_body.graph.input]
@@ -662,7 +686,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
                         with open(fpath, "w") as f:
                             f.write(s)
 
-    def generate_hdl_stream_tap(self):
+    def generate_hdl_stream_tap(self) -> None:
         """Helper function to generate verilog code for stream tap components."""
         template_path = resources.join("rtllib", "stream_tap/hdl/stream_tap_wrapper_template.v")
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
@@ -671,7 +695,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
         graph_inputs = [x.name for x in loop_body.graph.input]
         data_width = mlo_set_select_bits(iteration)
         for node in loop_body.graph.node:
-            node_inst = getCustomOp(node)
+            node_inst = get_hw_custom_op(node)
             if node_inst.get_nodeattr("mlo_max_iter"):
                 # calculate TAP_REP
                 # for Thresholds this value is fm size / pe
@@ -720,11 +744,11 @@ class FINNLoop(HWCustomOp, RTLBackend):
                     ) as f:
                         f.write(template_wrapper)
 
-    def ipgen_singlenode_code(self, fpgapart=None):
+    def ipgen_singlenode_code(self, fpgapart: str | None = None) -> None:
         """Build the FINNLoop IP: loop shell, stream taps and the stitched body."""
         self._ipgen_loop_bd(fpgapart, parallel=False)
 
-    def ipgen_parallel_sim_code(self, fpgapart=None):
+    def ipgen_parallel_sim_code(self, fpgapart: str | None = None) -> str:
         """Build the standalone "stream tap + body" IP of the parallel MLO rtlsim
         (finn.util.rtlsim.run_parallel_mlo_rtlsim): no loop shell and no
         intermediate frames; the body is driven directly through in0_V/out0_V,
@@ -736,9 +760,10 @@ class FINNLoop(HWCustomOp, RTLBackend):
         """
         return self._ipgen_loop_bd(fpgapart, parallel=True)
 
-    def _ipgen_loop_bd(self, fpgapart, parallel):
+    def _ipgen_loop_bd(self, fpgapart: str | None, parallel: bool) -> str:
         """Block-design generation shared by the loop IP and the parallel
         simulation IP (see ipgen_singlenode_code, ipgen_parallel_sim_code)."""
+        assert fpgapart is not None, f"{self.onnx_node.name}: IP generation needs fpgapart"
         prjname = "MakeParallelIP" if parallel else "MakeLoopIP"
         block_name = self.onnx_node.name + ("_parallel" if parallel else "")
         vivado_stitch_proj_dir = self.get_nodeattr("code_gen_dir_ipgen")
@@ -874,7 +899,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
         # Requant packs scale (input[1]) and bias (input[2]) into one memstream
         # driven by the scale tap, so the bias gets no tap of its own.
         taps = []
-        node_to_taps = {}
+        node_to_taps: dict[str, list[int]] = {}
         for gid, inp in enumerate(loop_body.graph.input[1:], start=1):
             consumer = loop_body.find_consumer(inp.name)
             if consumer.op_type == "Requant_rtl" and inp.name in consumer.input[2:]:
@@ -927,18 +952,18 @@ class FINNLoop(HWCustomOp, RTLBackend):
             ),
         )
 
-        def node_entry(node_name):
+        def node_entry(node_name: str) -> str:
             # Entry tap (lowest gid) of a node: where the set index enters the
             # node's param taps. A multi-param node chains its taps internally
             # (below), so the index flows in here and out of node_exit.
             return "IN_%d_stream_tap_wrapper" % min(node_to_taps[node_name])
 
-        def node_exit(node_name):
+        def node_exit(node_name: str) -> str:
             # Exit tap (highest gid) of a node: forwards the set index onward to
             # the next node in the chain. For a single-param node entry == exit.
             return "IN_%d_stream_tap_wrapper" % max(node_to_taps[node_name])
 
-        def dst_entry_taps(dsts):
+        def dst_entry_taps(dsts: Iterable[str]) -> list[str]:
             # One entry tap per destination node. Intra-node params (e.g. Requant
             # scale+bias) are chained in series internally, so a multi-param node
             # contributes exactly one sink here -- fork duplication only applies
@@ -988,8 +1013,10 @@ class FINNLoop(HWCustomOp, RTLBackend):
             if "__OUTPUT0__" in adj_list[key] and len(adj_list[key]) > 1:
                 pruned_adj_list[key].remove("__OUTPUT0__")
 
-        pruned_adj_list = {tuple(v): k for k, v in pruned_adj_list.items()}  # exchange keys, values
-        pruned_adj_list = {v: list(k) for k, v in pruned_adj_list.items()}
+        inverted_adj_list = {
+            tuple(v): k for k, v in pruned_adj_list.items()
+        }  # exchange keys, values
+        pruned_adj_list = {v: list(k) for k, v in inverted_adj_list.items()}
 
         # look for double edges,
         # e.g. input connected to node_x and intermediate node connected to node_x
@@ -1396,8 +1423,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
         template = templates.ip_gen_loop_op
 
         # transform list into long string separated by '\n'
-        cmd = "\n".join(cmd)
-        template = template.replace("@IP_GEN@", cmd)
+        template = template.replace("@IP_GEN@", "\n".join(cmd))
         template = template.replace("@PRJNAME@", prjname)
         template = template.replace("@PRJFOLDER@", vivado_stitch_proj_dir)
         template = template.replace("@FPGAPART@", fpgapart)
@@ -1406,9 +1432,9 @@ class FINNLoop(HWCustomOp, RTLBackend):
             "@TOP_VERILOG_FILE@",
             f"{self.get_nodeattr('code_gen_dir_ipgen')}/{self.onnx_node.name}_wrapper.v",
         )
-        f = open(os.path.join(vivado_stitch_proj_dir, "make_loop_ip.tcl"), "w")
-        f.write(template)
-        f.close()
+        tcl_file = open(os.path.join(vivado_stitch_proj_dir, "make_loop_ip.tcl"), "w")
+        tcl_file.write(template)
+        tcl_file.close()
 
         # call Vivado; make_loop_ip.sh repeats the run by hand
         run_tool(
@@ -1423,12 +1449,13 @@ class FINNLoop(HWCustomOp, RTLBackend):
         self.set_nodeattr("ip_path", vivado_stitch_proj_dir + "/ip")
         self.set_nodeattr("gen_top_module", "%s_bd_design_wrapper" % block_name)
         self.set_nodeattr("ip_vlnv", block_vlnv)
+        return wrapper_filename
 
-    def get_verilog_top_module_intf_names(self):
+    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
         # from wrapper template
         addr_bits = 64
 
-        intf_names = {}
+        intf_names: dict[str, list] = {}
         intf_names["clk"] = ["ap_clk"]
         intf_names["rst"] = ["ap_rst_n"]
 
@@ -1459,7 +1486,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
 
         return intf_names
 
-    def code_generation_ipi(self):
+    def code_generation_ipi(self) -> list[str]:
         vlnv = self.get_nodeattr("ip_vlnv")
         cmd = []
         # add all the generated IP dirs to ip_repo_paths
@@ -1482,12 +1509,14 @@ class FINNLoop(HWCustomOp, RTLBackend):
         """The module constraints of the loop body's nodes: the IP stitched around
         this node must carry them, as it drops those of the body's IP (subcore)."""
         body = self.get_nodeattr("body")
-        return [xdc for node in body.graph.node for xdc in getCustomOp(node).get_xdc_files()]
+        return [xdc for node in body.graph.node for xdc in get_hw_custom_op(node).get_xdc_files()]
 
-    def get_rtl_file_list(self, abspath=False):
+    def get_rtl_file_list(  # type: ignore[empty-body]  # packaged IP: no RTL file list
+        self, abspath: bool = False
+    ) -> list[str]:
         pass
 
-    def dma_data_bits(self):
+    def dma_data_bits(self) -> int:
         """
         AXI data width of this loop's intermediate-frame DMA bus.
         `DMA_DATA_BITS` is the floor, scale using max as needed.
@@ -1497,7 +1526,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
         assert bits <= 1024, f"DMA width {bits} exceeds the AXI4 maximum of 1024"
         return bits
 
-    def intermediate_frame_bytes(self):
+    def intermediate_frame_bytes(self) -> int:
         """External memory in bytes for all intermediate-frame slots of this loop."""
         data_bits = self.dma_data_bits()
         input_elements = int(np.prod(self.get_normal_input_shape(0)))

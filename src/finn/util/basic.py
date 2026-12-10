@@ -37,8 +37,10 @@ import shlex
 import shutil
 import tempfile
 import time
+from onnx import NodeProto
 from pathlib import Path
 from qonnx.core.modelwrapper import ModelWrapper
+from qonnx.custom_op.base import CustomOp
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.util.basic import gen_finn_dt_tensor, roundup_to_integer_multiple
 from typing import Dict, Optional, Sequence, Tuple, Union
@@ -46,6 +48,8 @@ from typing import Dict, Optional, Sequence, Tuple, Union
 from finn import resources
 from finn.resources.prepare import GOLDEN_FILES, golden_dir
 from finn.util.data_packing import finnpy_to_packed_bytearray
+from finn.util.fpga_part import fabric_generation
+from finn.util.fpgadataflow import get_hw_custom_op
 from finn.util.launcher import (
     TOOL_DIR_ENV,
     StrPath,
@@ -167,14 +171,14 @@ def get_finn_root() -> str:
 pynq_golden_files = list(GOLDEN_FILES)
 
 
-def get_pynq_golden_dir(board):
+def get_pynq_golden_dir(board: str) -> str:
     """Return the directory holding the golden reference design for a Versal PYNQ
     board."""
 
     return str(golden_dir(board))
 
 
-def fifo_rtl_files(abspath=True, gauge=False):
+def fifo_rtl_files(abspath: bool = True, gauge: bool = False) -> list[str]:
     """Return the shared FIFO RTL sources, referenced in place so that the flat
     elaboration namespace only ever sees one declaration of module fifo."""
     names = (["fifo_gauge.sv"] if gauge else []) + ["fifo.sv"]
@@ -184,7 +188,7 @@ def fifo_rtl_files(abspath=True, gauge=False):
     return [os.path.join(rtlsrc, n) for n in names]
 
 
-def arith_rtl_files(names, abspath=True):
+def arith_rtl_files(names: Sequence[str], abspath: bool = True) -> list[str]:
     """Return the shared arithmetic RTL sources (finn-rtllib/arith) named in
     names, referenced in place like the FIFO sources."""
     if not abspath:
@@ -234,7 +238,7 @@ def get_liveness_threshold_cycles() -> int:
     return int(os.getenv("LIVENESS_THRESHOLD", 10000))
 
 
-def get_watchdog_timeout_cycles(cycles_estimate=None):
+def get_watchdog_timeout_cycles(cycles_estimate: int | None = None) -> int:
     """Return the effective number of no-output cycles rtlsim will wait before
     assuming the simulation is not finishing and throwing an exception. This is
     the derived cycle estimate raised to at least the ``LIVENESS_THRESHOLD``
@@ -246,7 +250,7 @@ def get_watchdog_timeout_cycles(cycles_estimate=None):
     return max(int(cycles_estimate), override)
 
 
-def get_rtlsim_timeout_error_message(threshold, cycles_estimate=None):
+def get_rtlsim_timeout_error_message(threshold: int, cycles_estimate: int | None = None) -> str:
     """Return an actionable RTL simulation timeout error message."""
 
     message = f"RTL simulation timed out after {int(threshold)} cycles"
@@ -278,7 +282,7 @@ def tcl_list(*values: object) -> str:
     return "[list %s]" % " ".join(tcl_string(v) for v in values)
 
 
-def verilog_sources(project_dir) -> list:
+def verilog_sources(project_dir: str) -> list[str]:
     """The source files a Vivado project listed in its all_verilog_srcs.txt, one per line."""
     with open(os.path.join(project_dir, "all_verilog_srcs.txt")) as f:
         return [line for line in f.read().splitlines() if line]
@@ -296,7 +300,9 @@ def make_build_dir(prefix: str = "") -> str:
     return new_dir
 
 
-def robust_rmtree(path, retries=6, initial_delay=0.1, backoff=2.0):
+def robust_rmtree(
+    path: str, retries: int = 6, initial_delay: float = 0.1, backoff: float = 2.0
+) -> None:
     """Remove a directory tree with retries for transient NFS cleanup races.
     Retries ``ENOTEMPTY``/``EBUSY``, and a ``FileNotFoundError`` for an entry
     that vanished while the tree still exists (``shutil.rmtree`` re-raises it,
@@ -441,7 +447,7 @@ def which(program: str) -> str | None:
 _XILINX_TOOL_DIR_ENV = TOOL_DIR_ENV
 
 
-def resolve_xilinx_tool(tool_name):
+def resolve_xilinx_tool(tool_name: str) -> str:
     """Resolve the command used to invoke a Xilinx tool. Update the following
     list if new tools use this resolver.
 
@@ -529,14 +535,12 @@ def memutil(
 
 
 def is_versal(fpgapart: str) -> bool:
-    """Returns whether board is part of the Versal family"""
-    return fpgapart[0:4] in ["xcvc", "xcve", "xcvp", "xcvm", "xqvc", "xqvm"] or fpgapart[0:5] in [
-        "xqrvc",
-        "xcv80",
-    ]
+    """Whether the part has a Versal fabric (any family, Gen 1 or Gen 2), by
+    its Vivado architecture (``finn.util.fpga_part``)."""
+    return fabric_generation(fpgapart) == "versal"
 
 
-def least_divisor_at_most(n, max_quotient):
+def least_divisor_at_most(n: int, max_quotient: int) -> int:
     """Smallest divisor d of n such that n/d <= max_quotient.
 
     Equivalently, the smallest d that divides n and is >= ceil(n/max_quotient).
@@ -548,20 +552,20 @@ def least_divisor_at_most(n, max_quotient):
     return n  # n always divides itself
 
 
+#: DSP slice of each fabric generation
+DSP_BLOCKS = {"7series": "DSP48E1", "ultrascale": "DSP48E2", "versal": "DSP58"}
+
+
 def get_dsp_block(fpgapart: str) -> str:
-    if is_versal(fpgapart):
-        return "DSP58"
-    elif fpgapart[2] == "7":
-        return "DSP48E1"
-    else:
-        return "DSP48E2"
+    """The DSP slice of the part's fabric generation."""
+    return DSP_BLOCKS[fabric_generation(fpgapart)]
 
 
 #: VERSION parameter of the DSP-based RTL cores (dotp.sv, requant.sv) per DSP block
 DSP_VERSIONS = {"DSP48E1": 1, "DSP48E2": 2, "DSP58": 3}
 
 
-def resolve_dsp_block(inst, fpgapart=None, record=True):
+def resolve_dsp_block(inst: CustomOp, fpgapart: str | None = None, record: bool = True) -> str:
     """The DSP block (generation) an RTL node with a ``dsp_block`` attribute targets.
 
     SpecializeLayers sets the attribute from the part it specializes for. Without
@@ -590,7 +594,7 @@ def resolve_dsp_block(inst, fpgapart=None, record=True):
     return block
 
 
-def get_dsp_datapath_limits(dsp_block):
+def get_dsp_datapath_limits(dsp_block: str) -> tuple[int, int, int]:
     """Return the maximum (activation, weight, accumulator) operand widths in bits
     that fit the datapath of the given DSP block. These correspond to the DSP B, A
     and P ports respectively. Widths exceeding these limits would be silently
@@ -633,7 +637,7 @@ def get_driver_shapes(model: ModelWrapper) -> Dict:
         first_node = successor_df_model.find_consumer(
             successor_df_model.graph.input[successor_input_num].name
         )
-        i_tensor_shape_folded = tuple(getCustomOp(first_node).get_folded_input_shape())
+        i_tensor_shape_folded = tuple(get_hw_custom_op(first_node).get_folded_input_shape())
         # generate dummy folded i/o tensors and their packed versions
         i_tensor_dummy_folded = gen_finn_dt_tensor(i_tensor_dt, i_tensor_shape_folded)
         i_tensor_dummy_packed = finnpy_to_packed_bytearray(i_tensor_dummy_folded, i_tensor_dt)
@@ -671,7 +675,7 @@ def get_driver_shapes(model: ModelWrapper) -> Dict:
         last_node = predecessor_df_model.find_producer(
             predecessor_df_model.graph.output[predecessor_output_num].name
         )
-        o_tensor_shape_folded = tuple(getCustomOp(last_node).get_folded_output_shape())
+        o_tensor_shape_folded = tuple(get_hw_custom_op(last_node).get_folded_output_shape())
         o_tensor_dummy_folded = gen_finn_dt_tensor(o_tensor_dt, o_tensor_shape_folded)
         o_tensor_dummy_packed = finnpy_to_packed_bytearray(o_tensor_dummy_folded, o_tensor_dt)
         o_tensor_shape_packed = o_tensor_dummy_packed.shape
@@ -696,7 +700,7 @@ def get_driver_shapes(model: ModelWrapper) -> Dict:
     }
 
 
-def resolve_resize_param_input(model, node):
+def resolve_resize_param_input(model: ModelWrapper, node: NodeProto) -> tuple[int, bool]:
     """Identify which input of an ONNX Resize node carries the resampling
     parameter, across the different opset input signatures, and whether that
     parameter is a target output size (``sizes``) rather than ``scales``.

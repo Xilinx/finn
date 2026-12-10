@@ -31,9 +31,10 @@ import numpy as np
 import qonnx.core.data_layout as DataLayout
 import warnings
 from copy import deepcopy
-from onnx import TensorProto
+from onnx import NodeProto, TensorProto
 from onnx import helper as oh
 from qonnx.core.datatype import DataType
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.core.onnx_exec import execute_node
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
@@ -42,6 +43,7 @@ from qonnx.transformation.infer_data_layouts import InferDataLayouts
 from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
 from qonnx.util.basic import get_by_name
+from typing import Sequence
 
 from finn.util.basic import resolve_resize_param_input
 
@@ -51,7 +53,7 @@ class MoveAddPastMul(Transformation):
     The aim is to have them next to each other such that they can be collapsed into
     a single add."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -113,7 +115,7 @@ class MoveScalarMulPastMatMul(Transformation):
     next to each other such that they can be collapsed into a single mul."""
 
     # Applies the transform to a whole model graph
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         # Get the model graph out of the model wrapper object
         graph = model.graph
         # Keep track of whether the graph has been modified
@@ -171,7 +173,7 @@ class MoveScalarAddPastMatMul(Transformation):
     """Move scalar add operations past matmul operations. We want to have adds
     next to each other such that they can be collapsed into a single add."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -229,7 +231,7 @@ class MoveAddPastConv(Transformation):
     """Move scalar and channelwise add operations past conv operations. We want to have adds
     next to each other such that they can be collapsed into a single add."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -310,7 +312,7 @@ class MoveScalarMulPastConv(Transformation):
     """Move scalar mul operations past conv operations. We want to have muls
     next to each other such that they can be collapsed into a single mul."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -360,7 +362,7 @@ class MoveScalarMulPastConvTranspose(Transformation):
     """Move scalar mul operations past ConvTranspose operations. We want to have muls
     next to each other such that they can be collapsed into a single mul."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -410,7 +412,7 @@ class MoveMulPastDWConv(Transformation):
     """Move channelwise mul operations past depthwise conv operations. We want to have muls
     next to each other such that they can be collapsed into a single mul."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -473,7 +475,7 @@ class MoveMulPastMaxPool(Transformation):
     We want to have muls next to each other such that they can be collapsed into a
     single mul."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -558,7 +560,7 @@ class MoveScalarLinearPastInvariants(Transformation):
         "Unsqueeze",
     }
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -637,7 +639,7 @@ class MakeMaxPoolNHWC(Transformation):
     """Convert (MaxPool, NHWCTranspose) into (NHWCTranspose, MaxPoolNHWC)
     and (NCHWTranspose, MaxPool) into (MaxPoolNHWC, NCHWTranspose)."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -723,7 +725,7 @@ class MakeScaleResizeNHWC(Transformation):
     from NCHW to NHWC.
     """
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         for n in graph.node:
@@ -802,11 +804,11 @@ class MoveOpPastFork(Transformation):
     can be merged with nodes in the branches
     """
 
-    def __init__(self, op_name_list):
+    def __init__(self, op_name_list: list[str]) -> None:
         super().__init__()
         self.ops_to_move = op_name_list
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         graph_modified = False
         nodes = [n for n in graph.node]
@@ -872,22 +874,22 @@ class MoveOpPastFork(Transformation):
 
 
 class MoveAddPastFork(MoveOpPastFork):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(["Add"])
 
 
 class MoveMulPastFork(MoveOpPastFork):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(["Mul"])
 
 
 class MoveLinearPastFork(MoveOpPastFork):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(["Add", "Mul"])
 
 
 class MoveTransposePastFork(MoveOpPastFork):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(["Transpose"])
 
 
@@ -901,7 +903,7 @@ class MoveTransposePastEltwise(Transformation):
     up adjacent and cancel via AbsorbConsecutiveTransposes. Only handles plain
     (non-fork, non-join) transposes feeding a non-join Add/Mul."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         graph_modified = False
         for node in graph.node:
@@ -953,7 +955,7 @@ class MoveTransposePastEltwise(Transformation):
         return model, graph_modified
 
 
-def permute_shape(shape, perm):
+def permute_shape(shape: Sequence[int], perm: Sequence[int]) -> list[int]:
     new_shape = np.zeros(len(shape))
     for i, p in enumerate(perm):
         new_shape[i] = shape[p]
@@ -965,12 +967,12 @@ class MoveScalarLinearPastSplit(Transformation):
     Move scalar Mul and Add nodes past channel split operation.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.ops_to_move = ["Mul", "Add"]
         self.fork_ops = ["Split"]
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         graph_modified = False
         node_ind = 0
@@ -1017,12 +1019,12 @@ class MoveScalarLinearPastSplit(Transformation):
 
 
 class MoveTransposePastSplit(Transformation):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.ops_to_move = ["Transpose"]
         self.fork_ops = ["Split"]
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         graph_modified = False
         node_ind = 0
@@ -1069,7 +1071,7 @@ class MoveTransposePastSplit(Transformation):
 class MoveMaxPoolPastMultiThreshold(Transformation):
     """Move MaxPool nodes past MultiThreshold nodes on linear segments of the graph."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -1133,7 +1135,7 @@ class MoveFlattenPastTopK(Transformation):
     """Move flatten node past a succeeding topk node, if the "axis" attribute in topk
     is set to -1 and the data layout before the flatten is NHWC with H=W=1"""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -1194,7 +1196,7 @@ class MoveFlattenPastTopK(Transformation):
 class MoveFlattenPastAffine(Transformation):
     """Moves a node that implements a (1, -1) reshape past a MatMul, Mul or Add node."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         graph_modified = False
         node_ind = 0
@@ -1281,7 +1283,7 @@ class MoveFlattenPastAffine(Transformation):
 class MoveTransposePastScalarMul(Transformation):
     """Moves a Transpose node past a scalar Mul node"""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -1343,12 +1345,12 @@ class MoveIdenticalOpPastJoinOp(Transformation):
     It assumes the shape to be preserved by the join op in the default move_node() method
     """
 
-    def __init__(self, identical_op_list, join_node_list):
+    def __init__(self, identical_op_list: list[str], join_node_list: list[str]) -> None:
         super().__init__()
         self.ops_to_move = identical_op_list
         self.join_node_op = join_node_list
 
-    def move_node(self, model, n, producers):
+    def move_node(self, model: ModelWrapper, n: NodeProto, producers: list[NodeProto]) -> bool:
         """
         Should be overwritten for some operations
 
@@ -1376,7 +1378,7 @@ class MoveIdenticalOpPastJoinOp(Transformation):
 
         return True
 
-    def are_producers_identical(self, model, producers):
+    def are_producers_identical(self, model: ModelWrapper, producers: list[NodeProto]) -> bool:
         """
         Checks only op_types
         Should be overwritten for additional checks
@@ -1387,7 +1389,7 @@ class MoveIdenticalOpPastJoinOp(Transformation):
                 return False
         return True
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         graph_modified = False
         for n in graph.node:
@@ -1423,10 +1425,10 @@ class MoveIdenticalOpPastJoinOp(Transformation):
 
 
 class MoveTransposePastJoinAdd(MoveIdenticalOpPastJoinOp):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(["Transpose"], ["Add"])
 
-    def are_producers_identical(self, model, producers):
+    def are_producers_identical(self, model: ModelWrapper, producers: list[NodeProto]) -> bool:
         if not super().are_producers_identical(model, producers):
             return False
         first_perm = get_by_name(producers[0].attribute, "perm").ints
@@ -1437,10 +1439,10 @@ class MoveTransposePastJoinAdd(MoveIdenticalOpPastJoinOp):
 
 
 class MoveMulPastJoinAdd(MoveIdenticalOpPastJoinOp):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(["Mul"], ["Add"])
 
-    def are_producers_identical(self, model, producers):
+    def are_producers_identical(self, model: ModelWrapper, producers: list[NodeProto]) -> bool:
         if not super().are_producers_identical(model, producers):
             return False
         first_mul = model.get_initializer(producers[0].input[1])
@@ -1453,10 +1455,10 @@ class MoveMulPastJoinAdd(MoveIdenticalOpPastJoinOp):
 
 
 class MoveAddPastJoinAdd(MoveIdenticalOpPastJoinOp):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(["Add"], ["Add"])
 
-    def are_producers_identical(self, model, producers):
+    def are_producers_identical(self, model: ModelWrapper, producers: list[NodeProto]) -> bool:
         if not super().are_producers_identical(model, producers):
             return False
         for producer in producers:
@@ -1464,7 +1466,7 @@ class MoveAddPastJoinAdd(MoveIdenticalOpPastJoinOp):
                 return False
         return True
 
-    def move_node(self, model, n, producers):
+    def move_node(self, model: ModelWrapper, n: NodeProto, producers: list[NodeProto]) -> bool:
         """
         We use the base move_node method to move the first producer
         past the join node (and delete the rest)
@@ -1483,10 +1485,10 @@ class MoveMulPastJoinMul(MoveIdenticalOpPastJoinOp):
     Unlike MoveMulPastJoinAdd, the two constants need not be equal since they
     are combined into their product."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(["Mul"], ["Mul"])
 
-    def are_producers_identical(self, model, producers):
+    def are_producers_identical(self, model: ModelWrapper, producers: list[NodeProto]) -> bool:
         if not super().are_producers_identical(model, producers):
             return False
         for producer in producers:
@@ -1494,7 +1496,7 @@ class MoveMulPastJoinMul(MoveIdenticalOpPastJoinOp):
                 return False
         return True
 
-    def move_node(self, model, n, producers):
+    def move_node(self, model: ModelWrapper, n: NodeProto, producers: list[NodeProto]) -> bool:
         """
         Fold the producer constants into their product on the surviving
         producer, then use the base move_node to move it past the join node
@@ -1509,10 +1511,10 @@ class MoveMulPastJoinMul(MoveIdenticalOpPastJoinOp):
 
 
 class MoveTransposePastJoinConcat(MoveIdenticalOpPastJoinOp):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(["Transpose"], ["Concat"])
 
-    def are_producers_identical(self, model, producers):
+    def are_producers_identical(self, model: ModelWrapper, producers: list[NodeProto]) -> bool:
         if not super().are_producers_identical(model, producers):
             return False
         first_perm = get_by_name(producers[0].attribute, "perm").ints
@@ -1521,7 +1523,7 @@ class MoveTransposePastJoinConcat(MoveIdenticalOpPastJoinOp):
                 return False
         return True
 
-    def move_node(self, model, n, producers):
+    def move_node(self, model: ModelWrapper, n: NodeProto, producers: list[NodeProto]) -> bool:
         trans_inputs = [prod.input[0] for prod in producers]
         concat_out = n.output[0]
         # Rewire concat inputs
@@ -1558,10 +1560,12 @@ class MoveAffinePastJoinConcat(MoveIdenticalOpPastJoinOp):
     Applies to scalar linear or channelwise affine ops with the same parameter value
     """
 
-    def __init__(self, linear_ops=["Mul", "Add"]):
+    def __init__(self, linear_ops: list[str] = ["Mul", "Add"]) -> None:
         super().__init__(linear_ops, ["Concat"])
 
-    def are_producers_identical_scalar_ops(self, model, producers):
+    def are_producers_identical_scalar_ops(
+        self, model: ModelWrapper, producers: list[NodeProto]
+    ) -> bool:
         first_param = model.get_initializer(producers[0].input[1])
         for producer in producers:
             producer_param = model.get_initializer(producer.input[1])
@@ -1570,7 +1574,9 @@ class MoveAffinePastJoinConcat(MoveIdenticalOpPastJoinOp):
 
         return True
 
-    def are_producers_channelwise_ops(self, channel_dim, model, producers):
+    def are_producers_channelwise_ops(
+        self, channel_dim: int, model: ModelWrapper, producers: list[NodeProto]
+    ) -> bool:
         for producer in producers:
             producer_input = producer.input[0]
             num_channels = model.get_tensor_shape(producer_input)[channel_dim]
@@ -1583,7 +1589,7 @@ class MoveAffinePastJoinConcat(MoveIdenticalOpPastJoinOp):
 
         return True
 
-    def move_node(self, model, n, producers):
+    def move_node(self, model: ModelWrapper, n: NodeProto, producers: list[NodeProto]) -> bool:
         # check if single input
         for producer in producers:
             producer_init = model.get_initializer(producer.input[1])
@@ -1634,10 +1640,10 @@ class MoveAffinePastJoinConcat(MoveIdenticalOpPastJoinOp):
 
 
 class MoveMulPastJoinConcat(MoveAffinePastJoinConcat):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(["Mul"])
 
 
 class MoveAddPastJoinConcat(MoveAffinePastJoinConcat):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(["Add"])

@@ -15,6 +15,7 @@ import numpy as np
 from onnx import TensorProto
 from onnx import helper as oh
 from qonnx.core.datatype import DataType
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
 from qonnx.transformation.general import GiveUniqueParameterTensors, SortGraph
@@ -26,10 +27,10 @@ class ExtractMultiThresholdScaleBias(Transformation):
     """Extract MultiThreshold out_scale and out_bias into separate nodes
     and reset attributes to 1.0 and 0.0 respectively."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         graph_modified = False
         for node in graph.node:

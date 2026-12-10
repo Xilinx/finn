@@ -7,7 +7,7 @@ The [Jenkinsfile](./Jenkinsfile) is a declarative pipeline of four stages, deleg
 1. **Validate**: computes the sharding plan once, prepares a timing snapshot from historical records, checks executor budget, and prunes the shared trees.
 2. **Build Docker Image**: builds the FINN image with `python3 -m finn_ci image build` (`docker buildx bake`, or BuildKit's `docker build` without Buildx, under a content-addressed tag) and publishes it to NFS (if `FINN_CI_NFS_ROOT` is set) so the test shards load it instead of rebuilding. Every container then starts through `docker/run`.
 3. **Run Tests**: fans out one parallel branch per shard. Each branch runs `python -m pytest -m <marker> --num-shards N --shard-id i` inside the container and stashes results/artifacts.
-4. **Check Stage Results** unstashes every shard's reports, aggregates one board zip per `(hwTestType, board)`, and refreshes the persistent timing master file.
+4. **Check Stage Results** unstashes every shard's reports, aggregates one board zip per `(hwTestType, board)` (a zip that fails to publish, e.g. on a duplicate deployment name, does not hold back the others), and refreshes the persistent timing master file.
 
 Terms used throughout:
 

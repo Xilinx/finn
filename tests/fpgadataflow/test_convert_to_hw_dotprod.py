@@ -33,6 +33,7 @@ from finn.builder.build_dataflow_steps import (
     step_streamline,
     step_tidy_up,
 )
+from finn.transformation.bipolar_to_xnor import ConvertBipolarToXnorPopcount
 from finn.transformation.fpgadataflow.compile_cppsim import CompileCppSim
 from finn.transformation.fpgadataflow.infer_dotprod import InferDotProd
 from finn.transformation.fpgadataflow.prepare_cppsim import PrepareCppSim
@@ -247,28 +248,77 @@ def test_infer_dotprod_rejects() -> None:
 @pytest.mark.parametrize(
     "layer,mem_mode,impl",
     [
-        (dict(op="Conv", wdt="INT4"), "internal_decoupled", "rtl"),
-        (dict(op="Conv", wdt="INT4", group=8), "internal_decoupled", "rtl"),
+        (dict(op="Conv", wdt="INT4"), "internal_decoupled", "fabric"),
+        (dict(op="Conv", wdt="INT4", group=8), "internal_decoupled", "fabric"),
         (dict(op="Conv", wdt="INT4"), "internal_embedded", "hls"),
         (dict(op="Conv", wdt="UINT4"), "internal_decoupled", "hls"),
-        (dict(op="Conv"), "internal_decoupled", "hls"),
-        (dict(op="Conv", idt="UINT2", wdt="INT4"), "internal_decoupled", "hls"),
+        (dict(op="Conv"), "internal_decoupled", "fabric"),
+        (dict(op="Conv", idt="UINT2", wdt="INT4"), "internal_decoupled", "fabric"),
+        (dict(op="Conv", idt="UINT2", wdt="INT4"), "internal_embedded", "hls"),
+        (dict(op="Conv", idt="INT5", wdt="INT4"), "internal_decoupled", "rtl"),
         (dict(op="Conv", pads=[1] * 4, idt="UINT8", wdt="INT8"), "external", "rtl"),
         (dict(op="MatMul", wdt="BIPOLAR"), "internal_decoupled", "hls"),
     ],
 )
 def test_specialize_dotprod(layer: dict, mem_mode: str, impl: str) -> None:
-    """SpecializeLayers takes DotProd_rtl where dotp_axi supports the operands,
-    both have at least 4 bits and the weights are streamed, else DotProd_hls,
-    with LUT multipliers for operands below 4 bits."""
+    """SpecializeLayers takes DotProd_rtl where dotp_axi supports the operands
+    and the weights are streamed: fabric dot products (dotpImpl fabric) for
+    w * a <= 16 bits, the DSP cores for wider operands from 4 bits; else
+    DotProd_hls, with LUT multipliers for operands below 4 bits."""
     model = _layer(**layer).transform(InferDotProd())
     getCustomOp(_dotprods(model)[0]).set_nodeattr("mem_mode", mem_mode)
     model = model.transform(SpecializeLayers(PART))
-    assert [n.op_type for n in _dotprods(model)] == ["DotProd_" + impl]
+    backend = "rtl" if impl == "fabric" else impl
+    assert [n.op_type for n in _dotprods(model)] == ["DotProd_" + backend]
     inst = getCustomOp(_dotprods(model)[0])
     narrow = min(inst.get_input_datatype(i).bitwidth() for i in (0, 1)) < 4
     if impl == "hls":
         assert inst.get_nodeattr("resType") == ("lut" if narrow else "auto")
+    else:
+        assert inst.get_nodeattr("dotpImpl") == ("fabric" if impl == "fabric" else "dsp")
+
+
+@pytest.mark.fpgadataflow
+def test_specialize_dotprod_xnor() -> None:
+    """An XNOR popcount (BIPOLAR x BIPOLAR) with streamed weights takes the
+    fabric dot products of DotProd_rtl, with embedded weights DotProd_hls."""
+    for mem_mode, impl in (("internal_decoupled", "rtl"), ("internal_embedded", "hls")):
+        model = _layer("MatMul", "BIPOLAR", "BIPOLAR").transform(ConvertBipolarToXnorPopcount())
+        model = model.transform(InferDotProd())
+        getCustomOp(_dotprods(model)[0]).set_nodeattr("mem_mode", mem_mode)
+        model = model.transform(SpecializeLayers(PART))
+        assert [n.op_type for n in _dotprods(model)] == ["DotProd_" + impl]
+        if impl == "rtl":
+            assert getCustomOp(_dotprods(model)[0]).get_nodeattr("dotpImpl") == "fabric"
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.parametrize(
+    "layer,max_bits,style,exp",
+    [
+        # the lever: the widest w * a on the fabric
+        (dict(op="Conv", wdt="INT4", idt="INT4"), 16, "", "fabric"),
+        (dict(op="Conv", wdt="INT4", idt="INT4"), 8, "", "dsp"),
+        (dict(op="Conv", wdt="INT2", idt="UINT2"), 0, "", "hls"),
+        (dict(op="Conv", wdt="INT8", idt="INT8"), 64, "", "fabric"),
+        # an explicit preferred_impl_style takes precedence over it
+        (dict(op="Conv", wdt="INT4", idt="INT4"), 16, "hls", "hls"),
+        (dict(op="Conv", wdt="INT4", idt="INT4"), 16, "rtl", "dsp"),
+    ],
+)
+def test_specialize_dotprod_fabric_lever(layer: dict, max_bits: int, style: str, exp: str) -> None:
+    """SpecializeLayers' fabric_max_bits (DataflowBuildConfig
+    fabric_dotp_max_bits) bounds the automatic fabric dot products; a
+    layer's preferred_impl_style overrides the automatic choice."""
+    model = _layer(**layer).transform(InferDotProd())
+    getCustomOp(_dotprods(model)[0]).set_nodeattr("preferred_impl_style", style)
+    model = model.transform(SpecializeLayers(PART, fabric_max_bits=max_bits))
+    inst = getCustomOp(_dotprods(model)[0])
+    if exp == "hls":
+        assert _dotprods(model)[0].op_type == "DotProd_hls"
+    else:
+        assert _dotprods(model)[0].op_type == "DotProd_rtl"
+        assert inst.get_nodeattr("dotpImpl") == exp
 
 
 @pytest.mark.fpgadataflow

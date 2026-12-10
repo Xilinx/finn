@@ -7,7 +7,10 @@ Unsqueeze."""
 import numpy as np
 import warnings
 from collections.abc import Sequence
-from qonnx.core.datatype import DataType
+from onnx import GraphProto
+from qonnx.core.datatype import BaseDataType, DataType
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
@@ -26,7 +29,7 @@ class StreamingReshape(HWCustomOp):
     dimension of both shapes.
     """
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {
             "DataType": ("s", True, ""),
             "in_shape": ("ints", True, []),
@@ -36,10 +39,10 @@ class StreamingReshape(HWCustomOp):
         my_attrs.update(super().get_nodeattr_types())
         return my_attrs
 
-    def get_normal_input_shape(self, ind=0):
+    def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         return tuple(self.get_nodeattr("in_shape"))
 
-    def get_normal_output_shape(self, ind=0):
+    def get_normal_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         return tuple(self.get_nodeattr("out_shape"))
 
     def _folded(self, shape: Sequence[int]) -> tuple[int, ...]:
@@ -47,19 +50,19 @@ class StreamingReshape(HWCustomOp):
         assert shape[-1] % pe == 0, "PE must divide the innermost dimension %s" % str(shape)
         return tuple(shape[:-1]) + (shape[-1] // pe, pe)
 
-    def get_folded_input_shape(self, ind=0):
+    def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         return self._folded(self.get_normal_input_shape())
 
-    def get_folded_output_shape(self, ind=0):
+    def get_folded_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         return self._folded(self.get_normal_output_shape())
 
-    def get_input_datatype(self, ind=0):
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         return DataType[self.get_nodeattr("DataType")]
 
-    def get_output_datatype(self, ind=0):
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         return DataType[self.get_nodeattr("DataType")]
 
-    def infer_node_datatype(self, model):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         node = self.onnx_node
         idt = model.get_tensor_datatype(node.input[0])
         if idt != self.get_input_datatype():
@@ -70,16 +73,16 @@ class StreamingReshape(HWCustomOp):
             self.set_nodeattr("DataType", idt.name)
         model.set_tensor_datatype(node.output[0], idt)
 
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         return self.get_input_datatype().bitwidth() * self.get_nodeattr("PE")
 
-    def get_outstream_width(self, ind=0):
+    def get_outstream_width(self, ind: int = 0) -> int:
         return self.get_output_datatype().bitwidth() * self.get_nodeattr("PE")
 
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         return int(np.prod(self.get_folded_output_shape()[:-1]))
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         node = self.onnx_node
         inp = context[node.input[0]]
         assert inp.shape == self.get_normal_input_shape(), "Input shape mismatch"

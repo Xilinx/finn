@@ -6,8 +6,12 @@
 #
 # @author       Shane T. Fleming <shane.fleming@amd.com>
 ############################################################################
+import numpy as np
 import os
+from onnx import GraphProto, NodeProto
 from qonnx.core.datatype import DataType
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
 from finn import resources
 from finn.custom_op.fpgadataflow.inner_shuffle import InnerShuffle
@@ -18,16 +22,16 @@ from finn.util.basic import tcl_list
 class InnerShuffle_rtl(InnerShuffle, RTLBackend):
     """InnerShuffle on the finn-rtllib input_gen with parallel taps."""
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {}
         my_attrs.update(InnerShuffle.get_nodeattr_types(self))
         my_attrs.update(RTLBackend.get_nodeattr_types(self))
         return my_attrs
 
-    def generate_hdl(self, model, fpgapart, clk):
+    def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
         """A Verilog top (for module references in block designs) around an
         SystemVerilog core instantiating finn-rtllib's input_gen."""
         rtlsrc = resources.join("rtllib", "inner_shuffle")
@@ -59,7 +63,7 @@ class InnerShuffle_rtl(InnerShuffle, RTLBackend):
         self.set_nodeattr("ipgen_path", code_gen_dir)
         self.set_nodeattr("ip_path", code_gen_dir)
 
-    def get_rtl_file_list(self, abspath=False):
+    def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
         if abspath:
             code_gen_dir = f"{self.get_nodeattr('code_gen_dir_ipgen')}/"
             rtllib_dir = resources.path("rtllib") + "/"
@@ -73,7 +77,7 @@ class InnerShuffle_rtl(InnerShuffle, RTLBackend):
             f"{code_gen_dir}{top_module}.v",
         ]
 
-    def code_generation_ipi(self):
+    def code_generation_ipi(self) -> list[str]:
         """Constructs and returns the TCL for node instantiation in Vivado IPI."""
         top_module = self.get_nodeattr("gen_top_module")
         cmd = []
@@ -82,7 +86,7 @@ class InnerShuffle_rtl(InnerShuffle, RTLBackend):
         cmd.append(f"create_bd_cell -type module -reference {top_module} {self.onnx_node.name}")
         return cmd
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         mode = self.get_nodeattr("exec_mode")
         if mode == "rtlsim":
             RTLBackend.execute_node(self, context, graph)

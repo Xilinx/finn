@@ -194,8 +194,8 @@ def test_end2end_cybsec_mlp_build(build_board):
         est_cycles_dict = json.load(f)
         assert est_cycles_dict["DotProd_hls_0"] == 80
         # the INT2 x UINT2 layers after the bipolar-input first one: operands
-        # below 4 bits take DotProd_hls with LUT multipliers
-        assert est_cycles_dict["DotProd_hls_1"] == 64
+        # of w * a <= 16 bits take fabric dot products (DotProd_rtl)
+        assert est_cycles_dict["DotProd_rtl_0"] == 64
     with open(est_res_report, "r") as f:
         est_res_dict = json.load(f)
         # The estimate report is generated after InsertDWC/InsertFIFO, so it
@@ -204,7 +204,11 @@ def test_end2end_cybsec_mlp_build(build_board):
         # of the compute layers only, and check that the total sums all nodes.
         nodes = {k: v for k, v in est_res_dict.items() if k != "total"}
         dotprod_luts = sum(v["LUT"] for k, v in nodes.items() if k.startswith("DotProd_"))
-        assert dotprod_luts == 5775
+        # the three RTL layers are fabric dot products: 772 compute LUTs with the
+        # fabric estimate refitted on the placed and routed sweep (52a4ded10),
+        # 897 with the earlier one; the HLS layer is unchanged
+        assert dotprod_luts == 4894
+        assert all(v["DSP"] == 0 for k, v in nodes.items() if k.startswith("DotProd_"))
         assert est_res_dict["total"]["LUT"] == sum(v["LUT"] for v in nodes.values())
         # the 600 x 64 INT2 weights of the first layer in 27 BRAM18 (13 RAMB36 and
         # one RAMB18 after synthesis)

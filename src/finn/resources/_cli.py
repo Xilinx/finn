@@ -8,6 +8,7 @@ import re
 import shutil
 import sys
 from pathlib import Path
+from typing import Optional, Sequence
 
 import finn.resources as api
 
@@ -17,7 +18,7 @@ from ._declare import ResourceError
 _ENTRY = re.compile(r"(?P<name>[a-z0-9][a-z0-9-]*)-[0-9a-f]{16}")
 
 
-def main(argv=None):
+def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="finn resources",
         description="FINN's resources: its own trees, finn-hlslib, board files and packages'.",
@@ -53,7 +54,7 @@ def main(argv=None):
         return 1
 
 
-def _list(args):
+def _list(args: argparse.Namespace) -> None:
     rows = [("NAME", "STATE", "KIND", "LOCATION")]
     for resource in api.declarations().values():
         current = api.status(resource.name)
@@ -62,18 +63,18 @@ def _list(args):
     _table(rows)
 
 
-def _table(rows):
+def _table(rows: Sequence[Sequence[str]]) -> None:
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]) - 1)]
     for row in rows:
         cells = [cell.ljust(width) for cell, width in zip(row, widths)] + [row[-1]]
         print("  ".join(cells).rstrip())
 
 
-def _path(args):
+def _path(args: argparse.Namespace) -> None:
     print(api.path(args.name))
 
 
-def _fetch(args):
+def _fetch(args: argparse.Namespace) -> None:
     declared = api.declarations()
     unknown = [name for name in args.names if name not in declared]
     if unknown:
@@ -95,7 +96,7 @@ def _fetch(args):
         print(entry)
 
 
-def _golden(args):
+def _golden(args: argparse.Namespace) -> Optional[int]:
     from finn.resources import prepare  # noqa: PLC0415
     from finn.util.launcher import ToolUnavailable  # noqa: PLC0415
 
@@ -104,9 +105,10 @@ def _golden(args):
     except (RuntimeError, ToolUnavailable) as error:
         print(f"finn resources: error: {error}", file=sys.stderr)
         return 1
+    return None
 
 
-def _clean(args):
+def _clean(args: argparse.Namespace) -> None:
     """Remove derived and cached state from FINN_HOME and the writable caches.
 
     Each entry is removed under its own lock, as it is published. A site
@@ -115,7 +117,7 @@ def _clean(args):
     from finn.resources import prepare  # noqa: PLC0415
     from finn.xsi import paths as xsi_paths  # noqa: PLC0415
 
-    keep = set()
+    keep: set[Path] = set()
     if args.unused:
         declared = [r for r in api.declarations().values() if not r.package]
         keep.update(root / r.entry for root, _ in _store.roots() for r in declared)
@@ -151,7 +153,7 @@ def _clean(args):
             print(f"removed {entry}")
 
 
-def _current_boards():
+def _current_boards() -> Path:
     """The assembled board files of the current pins, if their sources are at hand."""
     from finn.resources import prepare  # noqa: PLC0415
 

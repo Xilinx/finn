@@ -9,7 +9,10 @@
 
 import numpy as np
 import warnings
-from qonnx.core.datatype import DataType
+from onnx import GraphProto, NodeProto
+from qonnx.core.datatype import BaseDataType, DataType
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 from finn.util.input_gen import input_gen_buffer_depth
@@ -22,7 +25,7 @@ class _NestSim:
     buffer, including loop termination and counter reset behavior.
     """
 
-    def __init__(self, R, W, *rest):
+    def __init__(self, R: bool, W: int, *rest: int) -> None:
         self.R = R
         self.W = W
         self.is_terminal = len(rest) == 0
@@ -48,7 +51,7 @@ class _NestSim:
             self.cnt = self.N - 2
             self.max_rp_retract = max(-self.terminal_rp_inc, self.inner.max_rp_retract)
 
-    def tick(self):
+    def tick(self) -> tuple[int, int, bool]:
         if self.is_terminal:
             return self.W, (self.W if self.R else 0), True
         rp_inc, fp_inc, term = self.inner.tick()
@@ -69,10 +72,10 @@ class OuterShuffle(HWCustomOp):
     """Abstraction layer for HW OuterShuffle (rearrange and transpose) layers.
     Only permutations that do not effect the inner most dimensions are feasible"""
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {
             "data_type": ("s", True, ""),
             "transpose_in_shape": ("ints", True, []),
@@ -93,13 +96,13 @@ class OuterShuffle(HWCustomOp):
         my_attrs.update(super().get_nodeattr_types())
         return my_attrs
 
-    def get_normal_input_shape(self, ind=0):
+    def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         return tuple(self.get_nodeattr("in_shape"))
 
-    def get_normal_output_shape(self, ind=0):
+    def get_normal_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         return tuple(self.get_nodeattr("out_shape"))
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         node = self.onnx_node
         input_data = context[node.input[0]]
         input_reshaped = input_data.reshape(self.get_nodeattr("transpose_in_shape"))
@@ -107,11 +110,11 @@ class OuterShuffle(HWCustomOp):
         output_reshaped = transposed.reshape(self.get_nodeattr("out_shape"))
         context[node.output[0]] = output_reshaped
 
-    def get_input_datatype(self, ind=0):
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         data_type = DataType[self.get_nodeattr("data_type")]
         return data_type
 
-    def infer_node_datatype(self, model):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         node = self.onnx_node
         dt = model.get_tensor_datatype(node.input[0])
         if dt != self.get_input_datatype():
@@ -122,24 +125,24 @@ class OuterShuffle(HWCustomOp):
         self.set_nodeattr("data_type", dt.name)
         model.set_tensor_datatype(node.output[0], dt)
 
-    def verify_node(self):
+    def verify_node(self) -> list[str]:
         raise NotImplementedError("This function is not yet immplemented.")
 
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         ibits = self.get_input_datatype().bitwidth()
         simd = self.get_nodeattr("SIMD")
         return ibits * simd
 
-    def get_outstream_width(self, ind=0):
+    def get_outstream_width(self, ind: int = 0) -> int:
         obits = self.get_output_datatype().bitwidth()
         simd = self.get_nodeattr("SIMD")
         return obits * simd
 
-    def get_output_datatype(self, ind=0):
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         data_type = DataType[self.get_nodeattr("data_type")]
         return data_type
 
-    def get_folded_output_shape(self, ind=0):
+    def get_folded_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         normal_oshape = list(self.get_normal_output_shape())
         simd = self.get_nodeattr("SIMD")
         assert normal_oshape[-1] % simd == 0, "SIMD must divide into the innermost output dimension"
@@ -147,7 +150,7 @@ class OuterShuffle(HWCustomOp):
         folded_oshape = normal_oshape[:-1] + [fold, simd]
         return tuple(folded_oshape)
 
-    def get_folded_input_shape(self, ind=0):
+    def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         normal_ishape = list(self.get_normal_input_shape())
         simd = self.get_nodeattr("SIMD")
         assert normal_ishape[-1] % simd == 0, "SIMD must divide into the innermost input dimension"
@@ -155,7 +158,7 @@ class OuterShuffle(HWCustomOp):
         folded_ishape = normal_ishape[:-1] + [fold, simd]
         return tuple(folded_ishape)
 
-    def get_input_gen_nest(self):
+    def get_input_gen_nest(self) -> tuple[int, list[int], list[int]]:
         """The loop nest the HLS kernel instantiates input_gen<> with.
 
         Returns (num_words, extents, coeffs): words per frame after SIMD folding,
@@ -173,13 +176,13 @@ class OuterShuffle(HWCustomOp):
         coeffs = [1 if x == 1 else int(x / simd) for x in coeffs]
         return int(np.prod(extents)), extents, coeffs
 
-    def get_buffer_depth(self):
+    def get_buffer_depth(self) -> int:
         """Depth (BUF_SIZE, in words) of the input_gen reorder buffer, as the
         stall-free sizing of finn-hlslib input_gen() dimensions it."""
         num_words, extents, coeffs = self.get_input_gen_nest()
         return input_gen_buffer_depth(num_words, extents, coeffs)
 
-    def get_input_gen_ii(self):
+    def get_input_gen_ii(self) -> int:
         """Pipeline II the HLS kernel achieves for its reorder buffer.
 
         Always 1: buffers up to 262144 words read with latency 1, and deeper
@@ -191,7 +194,7 @@ class OuterShuffle(HWCustomOp):
         """
         return 1
 
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         """Estimate cycles by simulating the input_gen HLS pipeline.
 
         Derives the loop nest from transpose_in_shape, perm and SIMD

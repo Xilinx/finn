@@ -23,9 +23,12 @@ latency can be derived from it.
 
 import numpy as np
 from copy import deepcopy
+from onnx import NodeProto
 from qonnx.core.datatype import DataType
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.util.basic import gen_finn_dt_tensor
+from typing import TYPE_CHECKING, Any, Sequence, cast
 
 from finn.analysis.fpgadataflow.dataflow_performance import dataflow_performance
 from finn.transformation.fpgadataflow.annotate_cycles import AnnotateCycles
@@ -44,10 +47,14 @@ from finn.util.rtlsim import (
 
 #: Frames fed through the loop body to measure its initiation interval. The
 #: first interval may still include pipeline fill and is not used.
+if TYPE_CHECKING:
+    from finn.builder.build_dataflow_config import DataflowBuildConfig
+    from finn.custom_op.fpgadataflow.rtl.finn_loop import FINNLoop
+
 BODY_II_FRAMES = 4
 
 
-def body_initiation_interval(completion_cycles):
+def body_initiation_interval(completion_cycles: Sequence[int]) -> float:
     """Mean interval between the output frames of the loop body, excluding the
     interval to the second frame, which may still include pipeline fill.
 
@@ -62,13 +69,15 @@ def body_initiation_interval(completion_cycles):
     return (completion_cycles[-1] - completion_cycles[1]) / (len(completion_cycles) - 2)
 
 
-def loop_fps(clock_period_ns, iterations, ii_body):
+def loop_fps(clock_period_ns: float, iterations: int, ii_body: float) -> float:
     """FPS_loop = f_clk / (L * II_body)."""
     assert clock_period_ns > 0 and iterations > 0 and ii_body > 0
     return 1.0e9 / (clock_period_ns * iterations * ii_body)
 
 
-def compose_mlo_throughput(loop_fps_by_name, region_fps_by_name):
+def compose_mlo_throughput(
+    loop_fps_by_name: dict[str, float], region_fps_by_name: dict[str, float]
+) -> tuple[float, str]:
     """Overall throughput of an MLO design: the slowest of its loops and outer
     regions.
 
@@ -81,18 +90,20 @@ def compose_mlo_throughput(loop_fps_by_name, region_fps_by_name):
     """
     candidates = {**loop_fps_by_name, **region_fps_by_name}
     assert candidates, "Need at least one loop or region"
-    name = min(candidates, key=candidates.get)
+    name = min(candidates, key=lambda n: candidates[n])
     return candidates[name], name
 
 
-def measure_body_ii(finnloop_node, cfg, n_frames=BODY_II_FRAMES):
+def measure_body_ii(
+    finnloop_node: NodeProto, cfg: "DataflowBuildConfig", n_frames: int = BODY_II_FRAMES
+) -> tuple[float, list[int]]:
     """Simulate n_frames frames through one FINNLoop body, on the standalone
     "stream tap + body" IP, and return the body's initiation interval in cycles.
 
     The iteration indices are cycled through; the folding is the same for all.
     The weight AXI-MM interfaces are served by ideal memories.
     """
-    op = getCustomOp(finnloop_node)
+    op = cast("FINNLoop", getCustomOp(finnloop_node))
     op.set_nodeattr("rtlsim_trace", "")
     wrapper = op.ipgen_parallel_sim_code(cfg._resolve_fpga_part())
     sim_base, sim_rel = prepare_parallel_rtlsim(op, wrapper, behav=False)
@@ -133,7 +144,9 @@ def measure_body_ii(finnloop_node, cfg, n_frames=BODY_II_FRAMES):
     return body_initiation_interval(completions["out0_V"]), completions["out0_V"]
 
 
-def measure_region_performance(region, cfg, batch_size):
+def measure_region_performance(
+    region: ModelWrapper, cfg: "DataflowBuildConfig", batch_size: int
+) -> dict[str, Any]:
     """Stitch an outer region from the shipped design's IP (see
     stitch_boundary_submodel) and measure it like a non-MLO design (xsi_fifosim,
     annotate_rtlsim_performance)."""
@@ -145,7 +158,7 @@ def measure_region_performance(region, cfg, batch_size):
     return annotate_rtlsim_performance(stats, batch_size, cfg.synth_clk_period_ns)
 
 
-def region_fps(stats):
+def region_fps(stats: dict[str, Any]) -> float:
     """Sustained FPS of an outer region: the steady-state rate if the run had
     one, the overall rate (including pipeline fill, so lower) otherwise."""
     if stats["stable_throughput_valid"]:
@@ -153,7 +166,9 @@ def region_fps(stats):
     return stats["throughput[images/s]"]
 
 
-def measure_mlo_rtlsim_performance(model, cfg, batch_size):
+def measure_mlo_rtlsim_performance(
+    model: ModelWrapper, cfg: "DataflowBuildConfig", batch_size: int
+) -> dict[str, Any]:
     """Measure the RTL-simulation throughput of a stitched MLO dataflow model,
     composed from the loop bodies and the outer regions (see module docstring).
 

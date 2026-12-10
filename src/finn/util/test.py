@@ -40,7 +40,7 @@ if TYPE_CHECKING:  # Pillow comes with finn[brevitas]
 
 
 # map of (wbits,abits) -> model
-def example_map():
+def example_map() -> dict[tuple[str, int, int], Any]:
     """The Brevitas example networks, by (name, weight bits, activation bits).
     Needs brevitas (and with it torch), which FINN itself does not."""
     from brevitas_examples import bnn_pynq, imagenet_classification  # noqa: PLC0415

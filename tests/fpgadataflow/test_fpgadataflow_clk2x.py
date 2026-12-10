@@ -214,7 +214,7 @@ def test_stitcher_detects_clk2x_by_interface():
 
     stitcher = CreateStitchedIP(versal_part, clk_ns)
     with patch(
-        "finn.transformation.fpgadataflow.create_stitched_ip.getCustomOp",
+        "finn.transformation.fpgadataflow.create_stitched_ip.get_hw_custom_op",
         side_effect=get_custom_op,
     ):
         for node in nodes:
@@ -230,7 +230,7 @@ def test_stitcher_detects_clk2x_by_interface():
     stitcher = CreateStitchedIP(versal_part, clk_ns, clk2x_gen=True)
     stitcher.clk2x_gen_active = True
     with patch(
-        "finn.transformation.fpgadataflow.create_stitched_ip.getCustomOp",
+        "finn.transformation.fpgadataflow.create_stitched_ip.get_hw_custom_op",
         side_effect=get_custom_op,
     ):
         for node in nodes:

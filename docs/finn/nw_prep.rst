@@ -68,7 +68,7 @@ The backend selection follows this logic:
 
 - **LayerNorm**: Versal only, FLOAT32 only
 - **ElementwiseBinary**: Versal only, FLOAT32 only
-- **DotProd**: signed integer weights and integer activations that fit the DSP datapath of the part, weights streamed (not ``internal_embedded``); both operands of at least 4 bits for the automatic choice, from 2 bits with ``preferred_impl_style = "rtl"``; see :ref:`specialization_rules`
+- **DotProd**: signed integer weights and integer activations that fit the DSP datapath of the part, weights streamed (not ``internal_embedded``); automatically on the fabric (``dotpImpl = "fabric"``) for operands of w * a <= 16 bits, on the DSP slices for wider operands of at least 4 bits, from 2 bits with ``preferred_impl_style = "rtl"``; see :ref:`specialization_rules`
 
 Setting Backend Preference
 ---------------------------

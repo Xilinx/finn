@@ -3,10 +3,17 @@
 
 """Tree model of the nearest-neighbour upsampler."""
 
-import numpy as np
-from math import gcd
+from __future__ import annotations
 
-from finn.transformation.fpgadataflow.fifo_sizing.tav import flat_characteristic_leaf
+import numpy as np
+from collections.abc import Sequence
+from math import gcd
+from typing import Any
+
+from finn.transformation.fpgadataflow.fifo_sizing.tav import (
+    CharacteristicNode,
+    flat_characteristic_leaf,
+)
 from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import (
     TreeModel,
     register,
@@ -23,7 +30,7 @@ class Stepper:
     is what decides when its buffer slot may be refilled.
     """
 
-    def __init__(self, size_in, size_out):
+    def __init__(self, size_in: int, size_out: int) -> None:
         self.size_out = size_out
         self.pos = 0
         if size_in == size_out:
@@ -36,14 +43,14 @@ class Stepper:
             self.num, self.den = size_in // common, size_out // common
             self.err = (3 * self.num - 2 * self.den) >> 1
 
-    def replays(self):
+    def replays(self) -> bool:
         if self.kind == "copy":
             return False
         if self.kind == "hold":
             return self.pos != self.size_out - 1
         return self.err < 0
 
-    def step(self):
+    def step(self) -> bool:
         """Advance one output position; returns True when the dimension wraps."""
         if self.kind == "bresenham":
             self.err += self.num if self.err < 0 else self.num - self.den
@@ -54,7 +61,7 @@ class Stepper:
         return wrapped
 
 
-def release_mask(dims):
+def release_mask(dims: Sequence[tuple[int, int]]) -> np.ndarray:
     """Which output words release the input word they were built from.
 
     ``dims`` lists ``(input extent, output extent)`` from the slowest- to the
@@ -78,7 +85,7 @@ def release_mask(dims):
 
 @register("UpsampleNearestNeighbour")
 class UpsampleModel(TreeModel):
-    def input_need(self, op, ind=0):
+    def input_need(self, op: Any, ind: int = 0) -> np.ndarray | None:
         """Output pixel (y, x) needs the input up to its nearest neighbour."""
         hi, wi = op.get_nodeattr("HI"), op.get_nodeattr("WI")
         ho, wo = op.get_nodeattr("HO"), op.get_nodeattr("WO")
@@ -101,7 +108,7 @@ class UpsampleHlsModel(UpsampleModel):
     #: is absorbed by the window's phase.
     UPSAMPLE_READ_LAG = 4
 
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """Writes the output raster at one word per cycle and refills the buffer
         behind it.
 

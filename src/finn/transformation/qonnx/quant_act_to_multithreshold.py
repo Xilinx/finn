@@ -28,7 +28,10 @@
 
 
 import warnings
+from onnx import NodeProto
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.base import Transformation
+from typing import Callable
 
 from finn.transformation.qonnx.qonnx_activation_handlers import (
     QuantActBaseHandler,
@@ -36,7 +39,9 @@ from finn.transformation.qonnx.qonnx_activation_handlers import (
 )
 
 
-def default_filter_function_generator(max_multithreshold_bit_width=8):
+def default_filter_function_generator(
+    max_multithreshold_bit_width: int = 8,
+) -> Callable[[ModelWrapper, NodeProto], bool]:
     """
     This function generates the default filter function for the
     ConvertQuantActToMultiThreshold transformation. Per default the returned
@@ -46,7 +51,7 @@ def default_filter_function_generator(max_multithreshold_bit_width=8):
     filter functions.
     """
 
-    def filter_function(model, q_node):
+    def filter_function(model: ModelWrapper, q_node: NodeProto) -> bool:
         if q_node.op_type == "Quant":
             bit_width = model.get_initializer(q_node.input[3])
         elif q_node.op_type == "BipolarQuant":
@@ -87,12 +92,14 @@ class ConvertQuantActToMultiThreshold(Transformation):
 
     def __init__(
         self,
-        filter_function=default_filter_function_generator(max_multithreshold_bit_width=8),
-    ):
+        filter_function: Callable[
+            [ModelWrapper, NodeProto], bool
+        ] = default_filter_function_generator(max_multithreshold_bit_width=8),
+    ) -> None:
         super().__init__()
         self._filter_function = filter_function
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False

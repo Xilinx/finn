@@ -16,6 +16,7 @@
 import numpy as np
 from onnx import TensorProto
 from onnx import helper as oh
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.base import Transformation
 from qonnx.transformation.general import GiveUniqueParameterTensors, SortGraph
 from qonnx.transformation.remove import RemoveIdentityOps
@@ -25,10 +26,10 @@ class ExtractNormScaleBias(Transformation):
     """Extract LayerNormalization scale and bias into separate nodes
     and set initializers to 1 or 0 respectively."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         for node in graph.node:
             if node.op_type == "LayerNormalization":

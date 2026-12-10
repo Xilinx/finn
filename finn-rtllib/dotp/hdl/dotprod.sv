@@ -57,6 +57,16 @@ module dotprod #(
 	bit  COMPRESSOR = 0,	// compressor trees for the fabric additions, see dotp_add_multi
 	string  CACHE = "",	// COMPRESSOR: schedule cache index
 	bit  COMPRESSOR_BEHAVIORAL = 0,	// COMPRESSOR: a plain sum in place of the trees (simulation only)
+	// fabric dot products (compress_dotp) in place of the DSP cores, see dotp_axi
+	bit  FABRIC = 0,
+	int unsigned  FABRIC_FAMILY = 1,
+	int unsigned  FABRIC_DEPTH = 1,
+	int unsigned  FABRIC_COMB_DEPTH = 0,
+	int unsigned  FABRIC_ACC_KIND = 0,
+	bit  FABRIC_BOOTH = 0,
+	bit  FABRIC_BIPOLAR = 0,
+	int unsigned  FABRIC_PRELOAD = 0,
+	string  FABRIC_CACHE = "",
 	bit  FORCE_BEHAVIORAL = 0,
 
 	// input frame, crop and pad
@@ -341,6 +351,9 @@ module dotprod #(
 		.NARROW_WEIGHTS(NARROW_WEIGHTS), .SIGNED_ACTIVATIONS(SIGNED_ACTIVATIONS),
 		.TH(TH), .WSIMD(WSIMD), .PUMPED_COMPUTE(PUMPED_COMPUTE),
 		.COMPRESSOR(COMPRESSOR), .CACHE(CACHE), .COMPRESSOR_BEHAVIORAL(COMPRESSOR_BEHAVIORAL),
+		.FABRIC(FABRIC), .FABRIC_FAMILY(FABRIC_FAMILY), .FABRIC_DEPTH(FABRIC_DEPTH),
+		.FABRIC_COMB_DEPTH(FABRIC_COMB_DEPTH), .FABRIC_ACC_KIND(FABRIC_ACC_KIND),
+		.FABRIC_BOOTH(FABRIC_BOOTH), .FABRIC_BIPOLAR(FABRIC_BIPOLAR), .FABRIC_PRELOAD(FABRIC_PRELOAD), .FABRIC_CACHE(FABRIC_CACHE),
 		.FORCE_BEHAVIORAL(FORCE_BEHAVIORAL)
 	) dot_products (
 		.ap_clk, .ap_clk2x, .ap_rst_n,

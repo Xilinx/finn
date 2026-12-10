@@ -15,9 +15,10 @@
 
 import json
 import onnx
+from onnx import NodeProto
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp, is_custom_op
-from typing import Any
+from typing import Any, Iterator
 
 
 # update this code to handle export configs from subgraphs
@@ -101,12 +102,14 @@ def extract_model_config_to_json(
         )
 
 
-def _hier_name(subgraph_hier, name):
+def _hier_name(subgraph_hier: str | None, name: str) -> str:
     """Config key of a node, as built by extract_model_config."""
     return name if subgraph_hier is None else str(subgraph_hier) + "_" + name
 
 
-def _nodes_with_hier(model, subgraph_hier, apply_to_subgraphs):
+def _nodes_with_hier(
+    model: ModelWrapper, subgraph_hier: str | None, apply_to_subgraphs: bool
+) -> Iterator[tuple[NodeProto, str | None]]:
     """Yield (node, subgraph_hier) for all nodes, descending into graph
     attributes like extract_model_config when apply_to_subgraphs is set."""
     for n in model.graph.node:

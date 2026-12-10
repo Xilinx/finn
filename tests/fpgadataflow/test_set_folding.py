@@ -222,3 +222,13 @@ def test_set_folding_requant_elementwise_softmax(part):
         attr = "SIMD" if node.op_type.startswith("HWSoftmax") else "PE"
         fold = inst.get_nodeattr(attr)
         assert fold > 1 and ishape[-1] % fold == 0, f"{node.name}: {attr}={fold}"
+
+
+@pytest.mark.fpgadataflow
+def test_set_folding_unset_options_take_defaults():
+    """The build options mvau_wwidth_max and folding_two_pass_relaxation are
+    optional; unset (None), SetFolding takes their defaults instead of failing
+    on the first comparison."""
+    tr = SetFolding(1000, mvau_wwidth_max=None, two_pass_relaxation=None)
+    assert tr.mvau_wwidth_max == 36
+    assert tr.two_pass_relaxation is True

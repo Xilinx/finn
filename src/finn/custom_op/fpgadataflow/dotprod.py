@@ -577,6 +577,7 @@ class DotProd(HWCustomOp):
                 errs.append(str(e))
         return errs
 
+    # FINN ops report their checks as messages; qonnx's base declares None
     def verify_node(self) -> list[str]:
         errs = self.get_config_errors()
         if errs:

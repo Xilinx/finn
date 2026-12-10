@@ -27,6 +27,9 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+from __future__ import annotations
+
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
 from qonnx.transformation.infer_datatypes import InferDataTypes
@@ -46,11 +49,11 @@ class MinimizeAccumulatorWidth(Transformation):
         datatypes) instead of value-based minimization (using actual weight values).
     """
 
-    def __init__(self, datatype_only=False):
+    def __init__(self, datatype_only: bool = False) -> None:
         super().__init__()
         self.datatype_only = datatype_only
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         for node_id in range(len(model.graph.node)):
             # Since InferDataTypes potentially changes node attributes in each loop iterations,
             # the for-loop cannot loop over a list of a snapshot of the graph's node protos

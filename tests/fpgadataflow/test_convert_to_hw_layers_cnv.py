@@ -120,7 +120,8 @@ def _test_convert_to_hw_layers_cnv_w1a1(build_dir):
     model = model.transform(to_hw.InferThresholdingLayer())
     model = model.transform(absorb.AbsorbConsecutiveTransposes())
     model = model.transform(to_hw.InferPool())
-    model = model.transform(SpecializeLayers("xc7z020clg400-1"))
+    # the HLS layers in cppsim (fabric dot products: rtlsim, see the TFC test)
+    model = model.transform(SpecializeLayers("xc7z020clg400-1", fabric_max_bits=0))
     for node in model.get_nodes_by_op_type("DotProd_hls"):
         inst = getCustomOp(node)
         mh = inst.get_nodeattr("OFMChannels")

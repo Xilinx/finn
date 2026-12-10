@@ -8,7 +8,7 @@ from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
 
-from finn.util import compressor_sched
+from finn.util import compressor_dotp, compressor_sched
 from finn.util.basic import make_build_dir
 from finn.util.fpgadataflow import is_rtl_node
 
@@ -33,23 +33,41 @@ class WriteCompressorCache(Transformation):
     this transformation before the code generation.
     """
 
-    def __init__(self, fpgapart: str):
+    def __init__(self, fpgapart: str) -> None:
         super().__init__()
         self.fpgapart = fpgapart
 
     def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         users = []
         keys: set[tuple[str, int, int, bool]] = set()
+        dotp_users = []
+        dotp_keys: set[compressor_dotp.DotpKey] = set()
         for node in model.graph.node:
             if not is_rtl_node(node):
                 continue
             inst = getCustomOp(node)
+            if hasattr(inst, "get_dotp_fabric_key"):
+                key = inst.get_dotp_fabric_key(self.fpgapart)
+                if key is not None:
+                    dotp_users.append(inst)
+                    dotp_keys.add(key)
             if not hasattr(inst, "get_add_multi_configs"):
                 continue
             configs = inst.get_add_multi_configs(model, self.fpgapart)
             if configs:
                 users.append(inst)
                 keys.update(configs)
+        if dotp_users:
+            # the fabric dot products: an index of their own kind
+            dkeys = sorted(dotp_keys, key=repr)
+            digest = hashlib.sha256(repr(dkeys).encode()).hexdigest()[:12]
+            index = os.path.join(make_build_dir("compressor_cache_"), f"dotp_{digest}.idx")
+            compressor_dotp.write_dotp_cache(
+                index, [(k, compressor_dotp.schedule_for(k)) for k in dkeys]
+            )
+            for inst in dotp_users:
+                inst.set_nodeattr("compressor_dotp_cache", index)
+            model.set_metadata_prop("compressor_dotp_cache", index)
         if not users:
             return (model, False)
         keys_sorted = sorted(keys)

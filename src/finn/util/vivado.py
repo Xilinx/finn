@@ -30,10 +30,10 @@ import os
 import re
 import shutil
 from dataclasses import dataclass
-from typing import Iterable, Mapping, Optional, Tuple, Union
+from typing import Any, Iterable, Mapping, Optional, Tuple, Union
 
 
-def _parse_vivado_utilization_report(report_path):
+def _parse_vivado_utilization_report(report_path: str) -> dict[str, int]:
     """Parse a Vivado utilization report file to extract resource counts.
 
     The utilization report has a table format with | delimiters. We look for
@@ -108,7 +108,7 @@ def _parse_vivado_utilization_report(report_path):
     return ret
 
 
-def _parse_vivado_timing_report(report_path):
+def _parse_vivado_timing_report(report_path: str) -> dict[str, float]:
     """Parse a Vivado timing summary report to extract WNS.
 
     Args:
@@ -146,7 +146,7 @@ def _parse_vivado_timing_report(report_path):
     return ret
 
 
-def _parse_vivado_power_report(report_path):
+def _parse_vivado_power_report(report_path: str) -> dict[str, float]:
     """Parse a Vivado power report to extract total on-chip power.
 
     Args:
@@ -182,7 +182,7 @@ def _parse_vivado_power_report(report_path):
     return ret
 
 
-def _parse_ooc_metadata(metadata_path):
+def _parse_ooc_metadata(metadata_path: str) -> dict[str, float | str]:
     """Parse the OOC metadata file for clock period and Vivado version.
 
     Args:
@@ -194,7 +194,7 @@ def _parse_ooc_metadata(metadata_path):
     if not os.path.exists(metadata_path):
         return {}
 
-    ret = {}
+    ret: dict[str, float | str] = {}
     with open(metadata_path, "r") as f:
         for line in f:
             if "=" in line:
@@ -257,7 +257,7 @@ def synth_ooc_utilization(
     return _parse_vivado_utilization_report(os.path.join(build_dir, "utilization.rpt"))
 
 
-def parse_ooc_synth_results(report_dir):
+def parse_ooc_synth_results(report_dir: str) -> dict[str, Any] | None:
     """Parse OOC synthesis results from Vivado report files.
 
     This function parses the utilization, timing, and power reports generated
@@ -282,7 +282,7 @@ def parse_ooc_synth_results(report_dir):
         return None
 
     # Parse all reports
-    ret = {}
+    ret: dict[str, Any] = {}
     ret.update(_parse_vivado_utilization_report(util_path))
     ret.update(_parse_vivado_timing_report(timing_path))
     ret.update(_parse_vivado_power_report(power_path))

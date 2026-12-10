@@ -35,13 +35,16 @@ import multiprocessing as mp
 import numpy as np
 import os
 import re
+from numpy.typing import NDArray
+from onnx import NodeProto, ValueInfoProto
 from onnx import helper as oh
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.core.onnx_exec import execute_onnx
+from qonnx.custom_op.base import CustomOp
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.util.basic import get_num_default_workers
-from typing import Any, Callable, Dict, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, NoReturn, Tuple, cast
 
 from finn import xsi
 from finn.transformation.fpgadataflow.compile_cppsim import CompileCppSim
@@ -55,6 +58,10 @@ from finn.util.basic import (
 )
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 from finn.util.mlo import mlo_set_select_bits
+
+if TYPE_CHECKING:
+    from finn.builder.build_dataflow_config import DataflowBuildConfig
+    from finn.custom_op.fpgadataflow.rtl.finn_loop import FINNLoop
 
 log = logging.getLogger(__name__)
 
@@ -111,7 +118,9 @@ def parse_fifo_log(path: str) -> Dict[str, Any]:
 
         return fifo_name, fifo_values
 
-    def data(line: str, verbose: bool, lineno: int, path: str):
+    def data(
+        line: str, verbose: bool, lineno: int, path: str
+    ) -> Tuple[int | None, int | None, int | None]:
         """Parse a line of the data."""
         # Map Verbose -> Regex
         data_regex = (
@@ -192,10 +201,10 @@ def check_fifo_log_consistency(log: Dict[str, Any]) -> None:
     """
     path = log["path"]
 
-    def fail(msg, *args):
+    def fail(msg: str, *args: Any) -> NoReturn:
         raise ValueError("%s: %s" % (path, msg % args))
 
-    def fmt(data):
+    def fmt(data: int | None) -> str:
         # X/Z words are parsed as None
         return "x" if data is None else "%#x" % data
 
@@ -230,7 +239,9 @@ def check_fifo_log_consistency(log: Dict[str, Any]) -> None:
         fail("a transaction is logged after the last cycle")
 
 
-def annotate_rtlsim_performance(rtlsim_stats, batch_size, clock_period_ns):
+def annotate_rtlsim_performance(
+    rtlsim_stats: Dict[str, Any], batch_size: int, clock_period_ns: float
+) -> Dict[str, Any]:
     """Add latency and throughput metrics to raw XSI simulation statistics.
 
     Overall throughput includes pipeline fill and is available for any completed
@@ -301,7 +312,7 @@ def annotate_rtlsim_performance(rtlsim_stats, batch_size, clock_period_ns):
     return rtlsim_stats
 
 
-def dat_file_to_numpy_array(file_path):
+def dat_file_to_numpy_array(file_path: str) -> NDArray[np.uint8]:
     byte_values = []
 
     with open(file_path, "r") as file:
@@ -317,13 +328,13 @@ def dat_file_to_numpy_array(file_path):
     return byte_array
 
 
-def mlo_prehook_func_factory(node) -> Callable[[xsi.SimEngine], None]:
+def mlo_prehook_func_factory(node: NodeProto) -> Callable[[xsi.SimEngine], None]:
     """Factory that will construct a prehook function to
     setup the axi memory mapped interfaces for MLO validation.
     """
     images = gather_mlo_weight_images(node)
 
-    def mlo_rtlsim_prehook(sim):
+    def mlo_rtlsim_prehook(sim: xsi.SimEngine) -> None:
         sim.aximm_queue("m_axi_intermediate_frame")
         for extern_name, offset, value in images:
             sim.aximm_ro_image(extern_name, offset, value)
@@ -331,7 +342,7 @@ def mlo_prehook_func_factory(node) -> Callable[[xsi.SimEngine], None]:
     return mlo_rtlsim_prehook
 
 
-def gather_mlo_weight_images(node):
+def gather_mlo_weight_images(node: NodeProto) -> list[Tuple[str, int, NDArray[Any]]]:
     """Collect the (extern_name, offset, flat_uint8_image) tuples for the body
     DotProd weight AXI-MM interfaces of a FINNLoop node"""
     finnloop_op = getCustomOp(node)
@@ -349,7 +360,7 @@ def gather_mlo_weight_images(node):
     return images
 
 
-def run_parallel_mlo_rtlsim(model, cfg):
+def run_parallel_mlo_rtlsim(model: ModelWrapper, cfg: "DataflowBuildConfig") -> bool:
     """Parallel MLO stitched-IP rtlsim verification path.
 
     1. Generate a globally-consistent functional golden reference with cppsim
@@ -394,7 +405,7 @@ def run_parallel_mlo_rtlsim(model, cfg):
     boundary_submodels = extract_boundary_submodels(model)
     for tag, submodel in boundary_submodels:
         sub_trace_dir = None
-        if trace_enabled:
+        if trace_dir is not None:
             sub_trace_dir = os.path.join(trace_dir, tag)
         out_dict = rtlsim_boundary_submodel(submodel, cfg, tag, outer_ctx, trace_dir=sub_trace_dir)
         for out_name, out_tensor in out_dict.items():
@@ -413,7 +424,9 @@ def run_parallel_mlo_rtlsim(model, cfg):
     return all_ok
 
 
-def generate_golden_context(model, cfg):
+def generate_golden_context(
+    model: ModelWrapper, cfg: "DataflowBuildConfig"
+) -> Tuple[Dict[str, NDArray[Any]], Dict[str, Any]]:
     """Generate a functional golden reference for the whole MLO accelerator.
 
     A cppsim copy of the model is executed once on one input frame from
@@ -425,7 +438,7 @@ def generate_golden_context(model, cfg):
     golden_dir = os.path.join(cfg.output_dir, "verification_output", "golden")
     os.makedirs(golden_dir, exist_ok=True)
 
-    def _save_golden(name, value):
+    def _save_golden(name: str, value: NDArray[Any]) -> None:
         fname = re.sub(r"[^0-9A-Za-z_.-]+", "_", name)  # sanitize tensor names
         np.save(os.path.join(golden_dir, fname + ".npy"), np.asarray(value))
 
@@ -479,18 +492,20 @@ def generate_golden_context(model, cfg):
     return outer_ctx, iter_frames
 
 
-def _simulate_finnloop_iterations(finnloop_node, cfg, golden_frames, trace_base):
+def _simulate_finnloop_iterations(
+    finnloop_node: NodeProto, cfg: "DataflowBuildConfig", golden_frames: Any, trace_base: str | None
+) -> bool:
     """Build + compile the parallel "stream tap + body" IP for a single FINNLoop
     and rtl-simulate all of its iterations in parallel, comparing each produced
     output frame against ``golden_frames``. Returns True iff every iteration
     matched.
     """
-    op = getCustomOp(finnloop_node)
+    op = cast("FINNLoop", getCustomOp(finnloop_node))
     verify_out_dir = cfg.output_dir + "/verification_output"
     loop_tag = "_" + re.sub(r"[^0-9A-Za-z_.-]+", "_", finnloop_node.name)
     trace_enabled = cfg.verify_save_rtlsim_waveforms and trace_base not in (None, "")
     trace_dir = None
-    if trace_enabled:
+    if trace_enabled and trace_base:
         trace_dir = os.path.dirname(trace_base) or verify_out_dir
         os.makedirs(trace_dir, exist_ok=True)
 
@@ -505,7 +520,7 @@ def _simulate_finnloop_iterations(finnloop_node, cfg, golden_frames, trace_base)
 
     op.set_nodeattr("rtlsim_trace", trace_base if trace_enabled else "")
     sim_base, sim_rel = prepare_parallel_rtlsim(
-        op, parallel_ipgen_path, cfg.verify_rtlsim_behavioral
+        op, parallel_ipgen_path, bool(cfg.verify_rtlsim_behavioral)
     )
 
     in_dt = op.get_input_datatype(0)
@@ -528,7 +543,7 @@ def _simulate_finnloop_iterations(finnloop_node, cfg, golden_frames, trace_base)
         packed_in = npy_to_rtlsim_input(in_frame, in_dt, in_w)
         packed_idx = npy_to_rtlsim_input(np.asarray([[index]], dtype=np.float32), idx_dt, idx_w)
         iter_trace = None
-        if trace_enabled:
+        if trace_dir is not None:
             iter_trace = os.path.abspath(
                 os.path.join(trace_dir, "verify_parallel%s_iter%d.wdb" % (loop_tag, index))
             )
@@ -571,7 +586,7 @@ def _simulate_finnloop_iterations(finnloop_node, cfg, golden_frames, trace_base)
             "Parallel MLO sim (%s iteration %d) %s (output shape %s)."
             % (finnloop_node.name, index, status, out_folded_tensor.shape)
         )
-        if trace_enabled:
+        if trace_dir is not None:
             log.info(
                 "  waveform written to %s"
                 % os.path.abspath(
@@ -581,7 +596,7 @@ def _simulate_finnloop_iterations(finnloop_node, cfg, golden_frames, trace_base)
     return loop_ok
 
 
-def prepare_parallel_rtlsim(op, parallel_ipgen_path, behav=False):
+def prepare_parallel_rtlsim(op: CustomOp, parallel_ipgen_path: str, behav: bool = False) -> Any:
     """Compile a xsi emulation library for the parallel "stream tap + body"."""
     parallel_dir = op.get_nodeattr("code_gen_dir_ipgen") + "/parallel"
     all_verilog_srcs = verilog_sources(parallel_dir)
@@ -593,7 +608,7 @@ def prepare_parallel_rtlsim(op, parallel_ipgen_path, behav=False):
     return finnxsi.compile_sim_obj(top_module_name, all_verilog_srcs, single_src_dir, debug, behav)
 
 
-def _parallel_iter_worker(task):
+def _parallel_iter_worker(task: Dict[str, Any]) -> Tuple[int, Any]:
     """Worker (runs in its own process) that rtl-simulates a single loop
     iteration on the "stream tap + body" IP and returns the packed output
     frame. All arguments are plain, picklable data."""
@@ -619,7 +634,7 @@ def _parallel_iter_worker(task):
     return task["index"], io_dict["outputs"]["out0_V"]
 
 
-def extract_boundary_submodels(model):
+def extract_boundary_submodels(model: ModelWrapper) -> list[Tuple[str, ModelWrapper]]:
     """Split the accelerator graph into the maximal connected subgraphs of nodes
     that live outside every FINNLoop (the "boundary" regions).
 
@@ -635,16 +650,16 @@ def extract_boundary_submodels(model):
     # union-find over the boundary nodes
     parent = {id(n): id(n) for n in boundary_nodes}
 
-    def find(x):
+    def find(x: int) -> int:
         while parent[x] != x:
             parent[x] = parent[parent[x]]
             x = parent[x]
         return x
 
-    def union(a, b):
+    def union(a: int, b: int) -> None:
         parent[find(a)] = find(b)
 
-    touch = {}
+    touch: Dict[str, list[int]] = {}
     for n in boundary_nodes:
         for t in list(n.output) + [i for i in n.input if i != ""]:
             touch.setdefault(t, []).append(id(n))
@@ -652,7 +667,7 @@ def extract_boundary_submodels(model):
         for other in ids[1:]:
             union(ids[0], other)
 
-    groups = {}
+    groups: Dict[int, list[NodeProto]] = {}
     for n in boundary_nodes:
         groups.setdefault(find(id(n)), []).append(n)
 
@@ -662,7 +677,7 @@ def extract_boundary_submodels(model):
     ]
 
 
-def _build_submodel(model, nodes, tag):
+def _build_submodel(model: ModelWrapper, nodes: list[NodeProto], tag: str) -> ModelWrapper:
     """Assemble a standalone ModelWrapper from a subset of model nodes."""
     node_set = {id(n) for n in nodes}
     produced = {o for n in nodes for o in n.output}
@@ -684,7 +699,7 @@ def _build_submodel(model, nodes, tag):
     external_consumers = {i for n in model.graph.node if id(n) not in node_set for i in n.input}
     graph_out = [t for t in produced if t in global_out or t in external_consumers]
 
-    def _vi(name):
+    def _vi(name: str) -> ValueInfoProto:
         return oh.make_tensor_value_info(
             name,
             model.get_tensor_valueinfo(name).type.tensor_type.elem_type,
@@ -715,7 +730,7 @@ def _build_submodel(model, nodes, tag):
     return sub
 
 
-def stitch_boundary_submodel(submodel, cfg):
+def stitch_boundary_submodel(submodel: ModelWrapper, cfg: "DataflowBuildConfig") -> ModelWrapper:
     """Stitch a boundary subgraph (see extract_boundary_submodels) into an IP of
     its own, ready for rtlsim.
 
@@ -729,7 +744,13 @@ def stitch_boundary_submodel(submodel, cfg):
     return submodel.transform(CreateStitchedIP(cfg._resolve_fpga_part(), cfg.synth_clk_period_ns))
 
 
-def rtlsim_boundary_submodel(submodel, cfg, tag, golden_ctx, trace_dir=None):
+def rtlsim_boundary_submodel(
+    submodel: ModelWrapper,
+    cfg: "DataflowBuildConfig",
+    tag: str,
+    golden_ctx: Dict[str, NDArray[Any]],
+    trace_dir: str | None = None,
+) -> Dict[str, NDArray[Any]]:
     """Stitch a boundary subgraph into a single IP and rtl-simulate it end-to-end."""
     # imported lazily: both modules import (via the custom ops) finn.util.rtlsim
     from finn.core.rtlsim_exec import rtlsim_exec  # noqa: PLC0415

@@ -29,12 +29,14 @@
 import numpy as np
 import qonnx.core.onnx_exec as oxe
 from onnx import TensorProto, helper
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
 from qonnx.transformation.infer_shapes import InferShapes
 from qonnx.transformation.quant_constant_folding import FoldTransposeIntoQuantInit
 from qonnx.transformation.remove import remove_node_and_rewire
 from qonnx.util.basic import get_preferred_qonnx_opset
+from typing import Any
 
 
 class FoldQuantWeights(Transformation):
@@ -42,7 +44,7 @@ class FoldQuantWeights(Transformation):
     of the weight tensor.
     """
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -140,7 +142,7 @@ class FoldQuantWeights(Transformation):
                         # Round, to correct for floating point errors
                         new_initializer = np.round(new_initializer)
                         model.set_initializer(node_out, new_initializer)
-                        q_inst = getCustomOp(n)
+                        q_inst: Any = getCustomOp(n)
                         new_dtype = q_inst.get_integer_datatype(model)
                         model.set_tensor_datatype(node_out, new_dtype)
 
@@ -173,7 +175,7 @@ class FoldQuantWeights(Transformation):
 
                         if scale.shape == (1,):
                             scale = scale[0]
-                            mul_shape = tuple()
+                            mul_shape: tuple[int, ...] = tuple()
                         else:
                             mul_shape = scale.shape
                         mul_tensor = helper.make_tensor_value_info(

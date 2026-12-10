@@ -40,7 +40,7 @@ def verify_nodes(model: ModelWrapper) -> dict[str, Any]:
 
     * info_messages: is list of strings about the result of the verification."""
 
-    verification_dict = {}
+    verification_dict: dict[str, Any] = {}
     for node in model.graph.node:
         if registry.is_custom_op(node.domain):
             op_type = node.op_type

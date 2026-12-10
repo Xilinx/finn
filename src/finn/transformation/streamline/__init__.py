@@ -27,6 +27,7 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 # namespace package, extend path
 from pkgutil import extend_path
+from qonnx.core.modelwrapper import ModelWrapper
 
 __path__ = extend_path(__path__, __name__)
 
@@ -68,7 +69,7 @@ from finn.transformation.streamline.sign_to_thres import ConvertSignToThres
 class Streamline(Transformation):
     """Apply the streamlining transform, see arXiv:1709.04060."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         streamline_transformations = [
             ConvertSubToAdd(),
             ConvertDivToMul(),

@@ -156,6 +156,6 @@ def minimum(key: str) -> str:
     return name((year, 2) if half == 1 else (year + 1, 1))
 
 
-def notes_for(release: Release):
+def notes_for(release: Release) -> list[ReleaseNote]:
     """The entries that apply to ``release``."""
     return [note for note in NOTES.values() if note.applies_to(release)]

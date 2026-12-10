@@ -46,7 +46,7 @@ class RaiseScalarToRank1(Transformation):
     initializer data consistent.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
 
     def _tensor_names(self, model: ModelWrapper) -> Iterable[str]:
@@ -61,7 +61,7 @@ class RaiseScalarToRank1(Transformation):
                 seen.add(name)
                 yield name
 
-    def apply(self, model: ModelWrapper):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph_modified = False
         for tensor_name in self._tensor_names(model):
             tensor_shape = model.get_tensor_shape(tensor_name)

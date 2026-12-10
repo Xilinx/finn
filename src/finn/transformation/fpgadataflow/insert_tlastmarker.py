@@ -26,12 +26,16 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+from __future__ import annotations
+
 import numpy as np
 from onnx import TensorProto
 from onnx import helper as oh
-from qonnx.custom_op.registry import getCustomOp
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.base import Transformation
 from qonnx.util.basic import get_by_name
+
+from finn.util.fpgadataflow import get_hw_custom_op
 
 
 class InsertTLastMarker(Transformation):
@@ -41,11 +45,11 @@ class InsertTLastMarker(Transformation):
     More information available on the TLastMarker documentation.
     """
 
-    def __init__(self, both=False):
+    def __init__(self, both: bool = False) -> None:
         super().__init__()
         self.both = both
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         # TODO only makes sense for a pure fpgadataflow graph -- check!
         graph_out_name = model.get_first_global_out()
         final_node = model.find_producer(graph_out_name)
@@ -54,8 +58,13 @@ class InsertTLastMarker(Transformation):
             final_node.op_type == "IODMA_hls"
             and get_by_name(final_node.attribute, "direction").s.decode("UTF-8") == "out"
         ):
-            custom_op = getCustomOp(final_node)
-            num_iters = int(custom_op.get_number_output_values())
+            custom_op = get_hw_custom_op(final_node)
+            num_out_values = custom_op.get_number_output_values()
+            # multi-output nodes count per stream; the marker follows a single one
+            assert not isinstance(
+                num_out_values, dict
+            ), f"{final_node.name}: InsertTLastMarker needs a single-output final node"
+            num_iters = int(num_out_values)
             stream_width = int(custom_op.get_outstream_width())
             out_shape = model.get_tensor_shape(graph_out_name)
             out_dtype = model.get_tensor_datatype(graph_out_name)
@@ -100,7 +109,7 @@ class InsertTLastMarker(Transformation):
                 #    initializer (TODO: fix this with a clean-up transform)
                 if (
                     first_node.op_type.startswith("DotProd")
-                    and getCustomOp(first_node).get_nodeattr("mem_mode") != "external"
+                    and get_hw_custom_op(first_node).get_nodeattr("mem_mode") != "external"
                 ):
                     continue
                 # 2. node is either a TLastMarker or an input IODMA
@@ -108,7 +117,7 @@ class InsertTLastMarker(Transformation):
                     first_node.op_type == "IODMA_hls"
                     and get_by_name(first_node.attribute, "direction").s.decode("UTF-8") == "in"
                 ):
-                    custom_op = getCustomOp(first_node)
+                    custom_op = get_hw_custom_op(first_node)
                     num_iters = np.prod(custom_op.get_folded_input_shape()[1:-1])
                     inp_idx = list(first_node.input).index(graph_in_name)
                     if inp_idx > 0:

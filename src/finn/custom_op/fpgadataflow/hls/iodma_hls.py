@@ -29,7 +29,10 @@
 
 import numpy as np
 import warnings
-from qonnx.core.datatype import DataType
+from onnx import GraphProto, NodeProto
+from qonnx.core.datatype import BaseDataType, DataType
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
 from finn.custom_op.fpgadataflow import templates
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
@@ -78,10 +81,10 @@ from finn.util.data_packing import hls_datatype_str
 class IODMA_hls(HWCustomOp, HLSBackend):
     """Class that corresponds to finn-hlslib DMA function(s)."""
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {
             "NumChannels": ("i", True, 0),
             # FINN input datatype
@@ -104,16 +107,16 @@ class IODMA_hls(HWCustomOp, HLSBackend):
         my_attrs.update(HLSBackend.get_nodeattr_types(self))
         return my_attrs
 
-    def get_normal_input_shape(self, ind=0):
+    def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         vecs = list(self.get_nodeattr("numInputVectors"))
         num_ch = self.get_nodeattr("NumChannels")
         ishape = tuple(vecs + [num_ch])
         return ishape
 
-    def get_normal_output_shape(self, ind=0):
+    def get_normal_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         return self.get_normal_input_shape()
 
-    def get_folded_input_shape(self, ind=0):
+    def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         if self.get_nodeattr("direction") == "in":
             raise ValueError("Folded input shape not defined for input IODMA")
         else:
@@ -128,7 +131,7 @@ class IODMA_hls(HWCustomOp, HLSBackend):
             shape.append(elems_per_word)
             return tuple(shape)
 
-    def get_folded_output_shape(self, ind=0):
+    def get_folded_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         if self.get_nodeattr("direction") == "out":
             raise ValueError("Folded output shape not defined for output IODMA")
         else:
@@ -143,7 +146,7 @@ class IODMA_hls(HWCustomOp, HLSBackend):
             shape.append(elems_per_word)
             return tuple(shape)
 
-    def infer_node_datatype(self, model):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         node = self.onnx_node
         idt = model.get_tensor_datatype(node.input[0])
         if idt != self.get_input_datatype():
@@ -156,15 +159,15 @@ class IODMA_hls(HWCustomOp, HLSBackend):
         self.set_nodeattr("dataType", idt.name)
         model.set_tensor_datatype(node.output[0], idt)
 
-    def get_input_datatype(self, ind=0):
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         """Returns FINN DataType of input."""
         return DataType[self.get_nodeattr("dataType")]
 
-    def get_output_datatype(self, ind=0):
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         """Returns FINN DataType of output. (Same as input datatype)"""
         return self.get_input_datatype()
 
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         if self.get_nodeattr("direction") == "in":
             return self.get_nodeattr("intfWidth")
         elif self.get_nodeattr("direction") == "out":
@@ -172,7 +175,7 @@ class IODMA_hls(HWCustomOp, HLSBackend):
         else:
             raise ValueError("Invalid IODMA direction, please set to in or out")
 
-    def get_outstream_width(self, ind=0):
+    def get_outstream_width(self, ind: int = 0) -> int:
         if self.get_nodeattr("direction") == "out":
             return self.get_nodeattr("intfWidth")
         elif self.get_nodeattr("direction") == "in":
@@ -180,7 +183,7 @@ class IODMA_hls(HWCustomOp, HLSBackend):
         else:
             raise ValueError("Invalid IODMA direction, please set to in or out")
 
-    def get_number_output_values(self):
+    def get_number_output_values(self) -> dict[str, int]:
         oshape = self.get_normal_output_shape()
         itype_bits = self.get_input_datatype().bitwidth()
         stream_width = self.get_nodeattr("streamWidth")
@@ -190,10 +193,10 @@ class IODMA_hls(HWCustomOp, HLSBackend):
         ovalues = nbits // stream_width
         return ovalues
 
-    def global_includes(self):
+    def global_includes(self) -> None:
         self.code_gen_dict["$GLOBALS$"] = ['#include "dma.hpp"', '#include "tensor.hpp"']
 
-    def defines(self, var):
+    def defines(self, var: str) -> None:
         itype_bits = self.get_input_datatype().bitwidth()
         elem_hls_type = hls_datatype_str(self.get_input_datatype())
         total_bits = itype_bits * np.prod(self.get_normal_input_shape())
@@ -207,11 +210,11 @@ class IODMA_hls(HWCustomOp, HLSBackend):
             "using DmaWord = tensor<%s, %d>;" % (elem_hls_type, n_intf),
         ]
 
-    def get_ap_int_max_w(self):
+    def get_ap_int_max_w(self) -> int:
         "Return the maximum width of any ap_int used in this module."
         return self.get_nodeattr("intfWidth")
 
-    def docompute(self):
+    def docompute(self) -> None:
         direction = self.get_nodeattr("direction")
         mode = self.get_nodeattr("burstMode")
         if direction == "in":
@@ -227,7 +230,7 @@ class IODMA_hls(HWCustomOp, HLSBackend):
         # by InsertIODMA._insert_iodma_dwc, so streamWidth == intfWidth here.
         self.code_gen_dict["$DOCOMPUTE$"] = [func + "<DmaWord, NumBytes1>(in0_V, out0_V, numReps);"]
 
-    def blackboxfunction(self):
+    def blackboxfunction(self) -> None:
         direction = self.get_nodeattr("direction")
         if direction == "in":
             self.code_gen_dict["$BLACKBOXFUNCTION$"] = [
@@ -242,7 +245,7 @@ class IODMA_hls(HWCustomOp, HLSBackend):
         else:
             raise ValueError("Invalid IODMA direction, please set to in or out")
 
-    def pragmas(self):
+    def pragmas(self) -> None:
         self.code_gen_dict["$PRAGMAS$"] = [
             "#pragma HLS INTERFACE s_axilite port=numReps bundle=control"
         ]
@@ -293,7 +296,7 @@ class IODMA_hls(HWCustomOp, HLSBackend):
             raise ValueError("Invalid IODMA direction, please set to in or out")
         self.code_gen_dict["$PRAGMAS$"].append("#pragma HLS DATAFLOW disable_start_propagation")
 
-    def get_cppsim_template(self):
+    def get_cppsim_template(self) -> str:
         """IODMA uses bounded Mem2Stream/Stream2Mem loops, so it uses the blocking
         docompute_template instead of docompute_template_timeout."""
         return templates.docompute_template
@@ -301,10 +304,10 @@ class IODMA_hls(HWCustomOp, HLSBackend):
     # the DMA is not executed node by node
     node_simulation = False
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         pass
 
-    def get_verilog_top_module_intf_names(self):
+    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
         intf_names = super().get_verilog_top_module_intf_names()
         if self.get_nodeattr("direction") == "out":
             intf_names["m_axis"] = []

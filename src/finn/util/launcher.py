@@ -27,7 +27,8 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from types import FrameType
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
 
 from finn.util import vivado
 from finn.util.build_log import FILE_ONLY, in_run
@@ -68,7 +69,14 @@ class ToolRun(subprocess.CompletedProcess):
     file that received the standard output (the standard error file is beside it), or
     None if the output was kept in memory only."""
 
-    def __init__(self, args, returncode, stdout, stderr, transcript=None):
+    def __init__(
+        self,
+        args: Any,
+        returncode: int,
+        stdout: Any,
+        stderr: Any,
+        transcript: Optional[Path] = None,
+    ) -> None:
         super().__init__(args, returncode, stdout, stderr)
         self.transcript = transcript
 
@@ -235,7 +243,7 @@ def xilinx_tool(name: str) -> str:
     return path
 
 
-def _popen(command, **kwargs):
+def _popen(command: Sequence[str], **kwargs: Any) -> subprocess.Popen:
     try:
         return subprocess.Popen(command, **kwargs)
     except OSError as exc:
@@ -246,7 +254,7 @@ def _popen(command, **kwargs):
     return subprocess.Popen(["bash", *command], **kwargs)
 
 
-def _kill_group(proc):
+def _kill_group(proc: subprocess.Popen) -> None:
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:
@@ -259,7 +267,7 @@ _TERMINATING_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 
 
 @contextlib.contextmanager
-def _killed_on_termination(started):
+def _killed_on_termination(started: List[subprocess.Popen]) -> Iterator[None]:
     """While the body runs, SIGTERM and SIGHUP first kill the process group of the
     process in ``started`` (a list that holds it once it runs), then have the effect
     of the handler that was installed before. A signal that is ignored (SIGHUP under
@@ -268,12 +276,12 @@ def _killed_on_termination(started):
     if threading.current_thread() is not threading.main_thread():
         yield
         return
-    previous = {}
+    previous: dict[signal.Signals, Any] = {}
 
-    def terminating(signum, frame):
+    def terminating(signum: int, frame: FrameType | None) -> None:
         for proc in started:
             _kill_group(proc)
-        handler = previous[signum]
+        handler = previous[signal.Signals(signum)]
         if callable(handler):
             handler(signum, frame)
         else:
@@ -291,7 +299,7 @@ def _killed_on_termination(started):
 
 
 @contextlib.contextmanager
-def _signals_held():
+def _signals_held() -> Iterator[None]:
     """Hold SIGINT, SIGTERM and SIGHUP while the body runs, and deliver them after it.
     Thus a process that the body starts and records is recorded before a signal can
     stop the body, and the cleanup finds it. Main thread only, as
@@ -299,8 +307,8 @@ def _signals_held():
     if threading.current_thread() is not threading.main_thread():
         yield
         return
-    held = []
-    previous = {}
+    held: List[int] = []
+    previous: dict[signal.Signals, Any] = {}
     for signum in (signal.SIGINT, *_TERMINATING_SIGNALS):
         if signal.getsignal(signum) not in (signal.SIG_IGN, None):
             previous[signum] = signal.signal(signum, lambda signum, frame: held.append(signum))
@@ -309,8 +317,8 @@ def _signals_held():
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
-        for signum in dict.fromkeys(held):
-            signal.raise_signal(signum)
+        for sig in dict.fromkeys(held):
+            signal.raise_signal(sig)
 
 
 def run_process(
@@ -355,8 +363,8 @@ def run_process(
     started = time.monotonic()
     running: List[subprocess.Popen] = []
 
-    def printed():
-        return files[0].read_bytes(), files[1].read_bytes()
+    def printed(paths: Tuple[Path, Path]) -> Tuple[bytes, bytes]:
+        return paths[0].read_bytes(), paths[1].read_bytes()
 
     with _killed_on_termination(running):
         try:
@@ -389,7 +397,7 @@ def run_process(
                             )
                         )
                 running[0].wait(timeout=timeout)
-                out, err = printed()
+                out, err = printed(files)
         except BaseException as exc:
             if not running:
                 raise
@@ -401,7 +409,7 @@ def run_process(
                 out, err = proc.communicate()
             else:
                 proc.wait()
-                out, err = printed()
+                out, err = printed(files)
             if isinstance(exc, (subprocess.TimeoutExpired, KeyboardInterrupt)):
                 # TimeoutExpired has these attributes, KeyboardInterrupt gets them
                 setattr(exc, "output", out)
@@ -426,7 +434,7 @@ def run_process(
     return result
 
 
-def _text(stream):
+def _text(stream: str | bytes | None) -> str:
     if isinstance(stream, bytes):
         return stream.decode(errors="replace")
     return stream or ""
@@ -452,12 +460,12 @@ def emit_output(result: subprocess.CompletedProcess, logger: logging.Logger) -> 
 class ToolUnavailable(LookupError):
     """A tool that FINN cannot run, because it is not installed or not set up."""
 
-    def __init__(self, tool: str, reason: str):
+    def __init__(self, tool: str, reason: str) -> None:
         super().__init__(f"{tool}: {reason}")
         self.tool = tool
         self.reason = reason
 
-    def __reduce__(self):
+    def __reduce__(self) -> tuple[Any, tuple[Any, ...]]:
         return (type(self), (self.tool, self.reason))
 
 
@@ -482,7 +490,7 @@ class ToolFailed(RuntimeError):
         errors: Sequence[str] = (),
         code: str = vivado.TOOL_ERROR,
         command: Sequence[str] = (),
-    ):
+    ) -> None:
         self.tool = tool
         self.command = tuple(command)
         self.status = status
@@ -498,7 +506,7 @@ class ToolFailed(RuntimeError):
             message += f"; transcript {self.transcript}"
         super().__init__("\n  ".join((message, *self.errors)))
 
-    def __reduce__(self):
+    def __reduce__(self) -> tuple[Any, tuple[Any, ...]]:
         # Keep all fields across a multiprocessing pool (NodeLocalTransformation).
         return (
             type(self),

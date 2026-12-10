@@ -26,16 +26,30 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+from __future__ import annotations
+
 import numpy as np
+import numpy.typing as npt
 import os
 from abc import abstractmethod
+from collections.abc import Callable, Sequence
+from onnx import NodeProto
+from qonnx.core.datatype import BaseDataType
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.base import CustomOp
 from qonnx.util.basic import roundup_to_integer_multiple
+from typing import TYPE_CHECKING, Any, Protocol
 
 from finn import resources, xsi
-from finn.transformation.fpgadataflow.fifo_sizing.tav import save_tav_npy
+from finn.transformation.fpgadataflow.fifo_sizing.tav import (
+    CharacteristicNode,
+    save_tav_npy,
+)
 from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import get_tree_model
 from finn.util.basic import get_watchdog_timeout_cycles, is_versal
+
+if TYPE_CHECKING:
+    from finn.transformation.fpgadataflow.loop_rolling import LoopBodyInputType
 
 # loads finn_xsi on first use; raises with xsi.unavailable_reason() if it cannot
 finnxsi = xsi
@@ -56,11 +70,11 @@ class HWCustomOp(CustomOp):
     # ops that are transparent to node-by-node execution, e.g. FIFOs.
     node_simulation: bool = True
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
-        self.code_gen_dict = {}
+        self.code_gen_dict: dict[str, list[str]] = {}
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         return {
             "backend": ("s", True, "fpgadataflow"),
             "preferred_impl_style": ("s", False, "", {"", "hls", "rtl"}),
@@ -119,12 +133,12 @@ class HWCustomOp(CustomOp):
             "address_offset": ("i", False, 0),
         }
 
-    def make_shape_compatible_op(self, model):
+    def make_shape_compatible_op(self, model: ModelWrapper) -> NodeProto:
         oshape = self.get_normal_output_shape()
         # implement tensor with correct shape
         return super().make_const_shape_op(oshape)
 
-    def get_verilog_top_module_name(self):
+    def get_verilog_top_module_name(self) -> str:
         "Return the Verilog top module name for this node."
 
         node = self.onnx_node
@@ -148,7 +162,7 @@ class HWCustomOp(CustomOp):
         rather than going unnoticed. A module gets at most one file."""
         return []
 
-    def get_verilog_top_module_intf_names(self):
+    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
         """Return a dict of names of input and output interfaces.
         The keys reflect the protocols each interface implements:
         'clk', 'rst', 'm_axis', 's_axis', 'aximm', 'axilite'.
@@ -158,7 +172,7 @@ class HWCustomOp(CustomOp):
         axilite always assumed to be 32 bits and is not tuple (name only).
         Each block must have at most one aximm and one axilite."""
         node = self.onnx_node
-        intf_names = {}
+        intf_names: dict[str, list] = {}
         intf_names["clk"] = ["ap_clk"]
         intf_names["rst"] = ["ap_rst_n"]
         intf_names["s_axis"] = []
@@ -176,7 +190,7 @@ class HWCustomOp(CustomOp):
         intf_names["ap_none"] = []
         return intf_names
 
-    def get_rtlsim(self):
+    def get_rtlsim(self) -> Any:
         """Return a xsi wrapper for the emulation library
         for this node."""
 
@@ -193,14 +207,14 @@ class HWCustomOp(CustomOp):
 
         return sim
 
-    def close_rtlsim(self, sim):
+    def close_rtlsim(self, sim: Any) -> None:
         "Close and free up resources for rtlsim."
         finnxsi.close_rtlsim(sim)
 
-    def node_res_estimation(self, fpgapart):
+    def node_res_estimation(self, fpgapart: str) -> dict[str, float]:
         """Returns summarized resource estimation of BRAMs and LUTs
         of the node as a dictionary."""
-        ret = dict()
+        ret: dict[str, float] = dict()
         ret["BRAM_18K"] = self.bram_estimation(fpgapart)
         ret["BRAM_efficiency"] = self.bram_efficiency_estimation(fpgapart)
         ret["LUT"] = self.lut_estimation(fpgapart)
@@ -209,62 +223,64 @@ class HWCustomOp(CustomOp):
         ret["DSP"] = self.dsp_estimation(fpgapart)
         return ret
 
-    def bram_efficiency_estimation(self, fpgapart):
+    def bram_efficiency_estimation(self, fpgapart: str) -> float:
         """Function for BRAM efficiency estimation: actual parameter storage
         needed divided by the allocated BRAM storage (from estimation)"""
         return 1
 
-    def uram_efficiency_estimation(self, fpgapart):
+    def uram_efficiency_estimation(self, fpgapart: str) -> float:
         """Function for URAM efficiency estimation: actual parameter storage
         needed divided by the allocated URAM storage (from estimation)."""
         return 1
 
-    def bram_estimation(self, fpgapart):
+    def bram_estimation(self, fpgapart: str) -> int:
         """Function for BRAM resource estimation, is member function of
         HWCustomOp class but has to be filled by every node"""
         return 0
 
-    def uram_estimation(self, fpgapart):
+    def uram_estimation(self, fpgapart: str) -> int:
         """Function for UltraRAM resource estimation, is member function of
         HWCustomOp class but has to be filled by every node"""
         return 0
 
-    def lut_estimation(self, fpgapart):
+    def lut_estimation(self, fpgapart: str) -> int:
         """Function for LUT resource estimation, is member function of
         HWCustomOp class but has to be filled by every node"""
         return 0
 
-    def dsp_estimation(self, fpgapart):
+    def dsp_estimation(self, fpgapart: str) -> int:
         """Function for DSP resource estimation, is member function of
         HWCustomOp class but has to be filled by every node"""
         return 0
 
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         """Function for estimation of expected cycles for set folding,
         is member function of HWCustomOp class but has to be filled
         by every node"""
         return 0
 
-    def get_exp_latency(self):
+    def get_exp_latency(self) -> int:
         """Expected cycles of a single inference, from its first input to its
         last output, for latency estimates (dataflow_performance's critical
         path). Layers whose pipeline fill matters beyond their cycles per
         inference override it; by default it equals get_exp_cycles()."""
         return self.get_exp_cycles()
 
-    def get_op_and_param_counts(self):
+    def get_op_and_param_counts(self) -> dict[str, int]:
         """Return a dictionary with number of ops needed per inference for
         this layer as well as parameter count (weights, thresholds, etc.).
         Entries should be in the format:
         {op_<optype> : <count>, param_<paramtype>: <count>}."""
         return {}
 
-    def reset_rtlsim(self, sim):
+    def reset_rtlsim(self, sim: Any) -> None:
         """Sets reset input in finnxsi to zero, toggles the clock and set it
         back to one"""
         finnxsi.reset_rtlsim(sim)
 
-    def rtlsim_multi_io(self, sim, io_dict, sname="_V", batch_size=1):
+    def rtlsim_multi_io(
+        self, sim: Any, io_dict: dict[str, dict[str, Any]], sname: str = "_V", batch_size: int = 1
+    ) -> None:
         "Run rtlsim for this node, supports multiple i/o streams."
         num_out_values = self.get_number_output_values()
         # multi-output nodes report a per-stream dict; single-output an int
@@ -286,13 +302,13 @@ class HWCustomOp(CustomOp):
 
         self.set_nodeattr("cycles_rtlsim", total_cycle_count)
 
-    def verify_node(self):
+    def verify_node(self) -> list[str] | None:
         """Can be implemented to verify that all attributes the node needs
         are there and that particular attributes are set correctly. Can also
         check if the number of inputs is equal to the expected number."""
         pass
 
-    def generate_params(self, model, path, fpgapart=None):
+    def generate_params(self, model: ModelWrapper, path: str, fpgapart: str | None = None) -> None:
         """Function to generate parameters (i.e. weights and thresholds),
         is member function of HWCustomOp class but has to be filled
         by every node that needs to generate parameters.
@@ -303,18 +319,18 @@ class HWCustomOp(CustomOp):
         ``(model, path)`` signature."""
         pass
 
-    def get_number_output_values(self):
+    def get_number_output_values(self) -> int | dict[str, int]:
         """Function to get the number of expected output values,
         is member function of HWCustomOp class but has to be filled
         by every node."""
         return np.prod(self.get_folded_output_shape()[:-1])
 
     @abstractmethod
-    def get_input_datatype(self, ind=0):
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         """Returns FINN DataType of input stream ind."""
 
     @abstractmethod
-    def get_output_datatype(self, ind=0):
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         """Returns FINN DataType of output stream ind."""
 
     # Shapes are tuples; ONNX ints attributes and qonnx tensor shapes are lists,
@@ -337,14 +353,14 @@ class HWCustomOp(CustomOp):
         """Returns folded output shape (according to neuron folding), if implemented."""
 
     @abstractmethod
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         """Returns input stream width, if implemented."""
 
     @abstractmethod
-    def get_outstream_width(self, ind=0):
+    def get_outstream_width(self, ind: int = 0) -> int:
         """Returns output stream width, if implemented."""
 
-    def get_instream_width_padded(self, ind=0):
+    def get_instream_width_padded(self, ind: int = 0) -> int:
         """Returns input stream width padded to a multiple of 8. This is required
         by the AXI Stream spec."""
         in_width = self.get_instream_width(ind=ind)
@@ -353,13 +369,13 @@ class HWCustomOp(CustomOp):
         else:
             return 0
 
-    def get_outstream_width_padded(self, ind=0):
+    def get_outstream_width_padded(self, ind: int = 0) -> int:
         """Returns output stream width padded to a multiple of 8. This is required
         by the AXI Stream spec."""
         out_width = self.get_outstream_width(ind=ind)
         return roundup_to_integer_multiple(out_width, 8)
 
-    def derive_token_access_vectors(self, strategy):
+    def derive_token_access_vectors(self, strategy: str) -> None:
         """Derive the token access vectors of this node and store them in
         ``io_chrc_in``/``io_chrc_out``.
 
@@ -372,7 +388,7 @@ class HWCustomOp(CustomOp):
         else:
             self.derive_token_access_vectors_using_rtlsim()
 
-    def get_tav_io_dict(self):
+    def get_tav_io_dict(self) -> dict[str, dict[str, list]]:
         """The rtlsim stimulus for one period of characterization, in the
         ``io_dict`` format of ``rtlsim_multi_io``. By default ``in0`` gets one
         folded input frame and ``out0`` is drained. Nodes that need other
@@ -383,7 +399,7 @@ class HWCustomOp(CustomOp):
             "outputs": {"out0": []},
         }
 
-    def derive_token_access_vectors_using_tree_model(self, chr_node):
+    def derive_token_access_vectors_using_tree_model(self, chr_node: CharacteristicNode) -> None:
         """Store the token access vectors of the schedule tree ``chr_node``
         (see ``get_tree_model``)."""
         # The schedule is run-length encoded, so both periods come from one
@@ -426,15 +442,15 @@ class HWCustomOp(CustomOp):
 
     def generate_hdl_memstream(
         self,
-        fpgapart,
-        clk,
-        pumped_memory=0,
-        name=None,
-        depth=None,
-        width=None,
-        init_file=None,
-        ram_style=None,
-    ):
+        fpgapart: str,
+        clk: float,
+        pumped_memory: int = 0,
+        name: str | None = None,
+        depth: int | None = None,
+        width: int | None = None,
+        init_file: str | None = None,
+        ram_style: str | None = None,
+    ) -> None:
         """Helper function to generate verilog code for memstream component.
         Currently utilized by Elementwise and RTL Requant layers (DotProd
         writes its weight servers with finn.util.weight_layout). The target
@@ -455,7 +471,8 @@ class HWCustomOp(CustomOp):
                 sets = mlo_max_iter
             code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
             if depth is None:
-                depth = self.calc_wmem()
+                # calc_wmem() of the ops that support the memstream (Elementwise, Requant)
+                depth = self.calc_wmem()  # type: ignore[attr-defined]
             if width is None:
                 width = self.get_instream_width_padded(1)
             if ram_style is None:
@@ -489,7 +506,9 @@ class HWCustomOp(CustomOp):
         else:
             pass
 
-    def derive_token_access_vectors_using_rtlsim(self, pre_hook=None, periods_to_simulate=5):
+    def derive_token_access_vectors_using_rtlsim(
+        self, pre_hook: Callable[[Any], None] | None = None, periods_to_simulate: int = 5
+    ) -> None:
         """Derive the token access vectors for this node using rtlsim, driven
         with ``get_tav_io_dict`` repeated for ``periods_to_simulate`` periods.
 
@@ -509,7 +528,8 @@ class HWCustomOp(CustomOp):
 
         # ensure rtlsim is ready
         if self.get_nodeattr("rtlsim_so") == "":
-            self.prepare_rtlsim()
+            # prepare_rtlsim() of the backend (HLSBackend, RTLBackend)
+            self.prepare_rtlsim()  # type: ignore[attr-defined]
 
         assert self.get_nodeattr("rtlsim_so") != "", "rtlsim not ready for " + self.onnx_node.name
 
@@ -520,8 +540,12 @@ class HWCustomOp(CustomOp):
 
         # extra dicts to keep track of cycle-by-cycle transaction behavior
         # note that we restrict key names to filter out weight streams etc
-        txns_in = {key: [] for (key, value) in io_dict["inputs"].items() if "in0" in key}
-        txns_out = {key: [] for (key, value) in io_dict["outputs"].items() if "out0" in key}
+        txns_in: dict[str, Any] = {
+            key: [] for (key, value) in io_dict["inputs"].items() if "in0" in key
+        }
+        txns_out: dict[str, Any] = {
+            key: [] for (key, value) in io_dict["outputs"].items() if "out0" in key
+        }
         # signal name, note no underscore at the end (new finnxsi behavior)
         sname = "_V"
         self.reset_rtlsim(sim)
@@ -561,7 +585,9 @@ class HWCustomOp(CustomOp):
         span = period * periods_to_store
         wrap = period * periods_to_simulate
 
-        def accumulate_char_fxn(chrc, start, span, wrap):
+        def accumulate_char_fxn(
+            chrc: Sequence[int], start: int, span: int, wrap: int
+        ) -> np.ndarray:
             """Cumulative token count over ``span`` cycles from cycle ``start``.
 
             Indices wrap at ``wrap`` -- the whole simulated window -- so that one
@@ -596,7 +622,7 @@ class HWCustomOp(CustomOp):
         tav_path_out = save_tav_npy(self, "io_chrc_out", all_txns_out)
         self.set_nodeattr("io_chrc_out", tav_path_out)
 
-    def adapt_for_loop_body(self, input_types):
+    def adapt_for_loop_body(self, input_types: Sequence[LoopBodyInputType]) -> None:
         """
         Called by LoopRolling transformation to allow operators to adapt their
         attributes when being placed inside a loop body.
@@ -615,3 +641,67 @@ class HWCustomOp(CustomOp):
             an attribute like `rhs_style` from "const" to "input".
         """
         pass  # Default: no adaptation needed
+
+
+class BackendHost(Protocol):
+    """The members of HWCustomOp that the backend mixins HLSBackend and RTLBackend
+    use. A mixin is only ever combined with an HWCustomOp (Foo_hls(Foo, HLSBackend));
+    deriving the mixin from this protocol for mypy only checks its use of the op.
+    The signatures must match those of HWCustomOp (and CustomOp)."""
+
+    onnx_node: NodeProto
+    code_gen_dict: dict[str, list[str]]
+
+    def get_nodeattr(self, name: str) -> Any:
+        ...
+
+    def set_nodeattr(
+        self,
+        name: str,
+        value: int | float | str | bool | npt.NDArray | list[str | int | float] | None,
+    ) -> None:
+        ...
+
+    def get_verilog_top_module_name(self) -> str:
+        ...
+
+    def generate_params(self, model: ModelWrapper, path: str, fpgapart: str | None = None) -> None:
+        ...
+
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
+        ...
+
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
+        ...
+
+    def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
+        ...
+
+    def get_normal_output_shape(self, ind: int = 0) -> tuple[int, ...]:
+        ...
+
+    def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
+        ...
+
+    def get_folded_output_shape(self, ind: int = 0) -> tuple[int, ...]:
+        ...
+
+    def get_instream_width(self, ind: int = 0) -> int:
+        ...
+
+    def get_outstream_width(self, ind: int = 0) -> int:
+        ...
+
+    def get_rtlsim(self) -> Any:
+        ...
+
+    def reset_rtlsim(self, sim: Any) -> None:
+        ...
+
+    def rtlsim_multi_io(
+        self, sim: Any, io_dict: dict[str, dict[str, Any]], sname: str = "_V", batch_size: int = 1
+    ) -> None:
+        ...
+
+    def close_rtlsim(self, sim: Any) -> None:
+        ...

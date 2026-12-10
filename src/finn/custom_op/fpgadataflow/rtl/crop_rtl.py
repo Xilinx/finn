@@ -1,7 +1,11 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
+import numpy as np
 import os
+from onnx import GraphProto
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
 from finn import resources
 from finn.custom_op.fpgadataflow.crop import Crop
@@ -9,17 +13,17 @@ from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
 from finn.util.basic import tcl_list
 
 
-def _rtlsrc_dir():
+def _rtlsrc_dir() -> str:
     return resources.join("rtllib", "crop", "hdl")
 
 
 class Crop_rtl(Crop, RTLBackend):
     """RTL implementation of Crop using the finn-rtllib crop core."""
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         return Crop.get_nodeattr_types(self) | RTLBackend.get_nodeattr_types(self)
 
-    def _get_template_param_dict(self):
+    def _get_template_param_dict(self) -> dict[str, int | str]:
         """Return the crop-core template parameters for this node. Subclasses
         that reuse the crop core (e.g. SelectToken_rtl) override this to map
         their own geometry onto the crop parameters."""
@@ -40,7 +44,7 @@ class Crop_rtl(Crop, RTLBackend):
             "CROP_W": self.get_nodeattr("CropWest"),
         }
 
-    def generate_hdl(self, model, fpgapart, clk):
+    def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
         rtlsrc = _rtlsrc_dir()
         with open(os.path.join(rtlsrc, "crop_template.v"), "r") as f:
             template = f.read()
@@ -58,7 +62,7 @@ class Crop_rtl(Crop, RTLBackend):
         self.set_nodeattr("ipgen_path", code_gen_dir)
         self.set_nodeattr("ip_path", code_gen_dir)
 
-    def get_rtl_file_list(self, abspath=False):
+    def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
         if abspath:
             return [
                 os.path.join(_rtlsrc_dir(), "crop.sv"),
@@ -69,7 +73,7 @@ class Crop_rtl(Crop, RTLBackend):
             ]
         return ["crop.sv", self.get_nodeattr("gen_top_module") + ".v"]
 
-    def code_generation_ipi(self):
+    def code_generation_ipi(self) -> list[str]:
         cmd = []
         for f in self.get_rtl_file_list(abspath=True):
             cmd.append("add_files -norecurse %s" % tcl_list(f))
@@ -79,7 +83,7 @@ class Crop_rtl(Crop, RTLBackend):
         )
         return cmd
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         mode = self.get_nodeattr("exec_mode")
         if mode == "cppsim":
             Crop.execute_node(self, context, graph)

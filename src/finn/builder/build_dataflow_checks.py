@@ -9,7 +9,7 @@ import os
 from dataclasses import dataclass, field, fields
 from datetime import datetime
 from enum import Enum
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 from finn.builder.build_dataflow_config import (
     AutoFIFOSizingMethod,
@@ -58,7 +58,7 @@ class Report:
         return any(c.severity == Severity.ERROR and not c.passed for c in self.checks)
 
 
-def _release_check(name, key, v, what):
+def _release_check(name: str, key: str, v: Optional[releases.Release], what: str) -> Check:
     """An error unless Vivado v is a release that the release note ``key`` (a missing
     feature) no longer holds for. Without Vivado there is nothing to check: the steps
     that need no tools run, and the first one that does names the settings to source."""
@@ -74,14 +74,20 @@ def _release_check(name, key, v, what):
     )
 
 
-def _check(name, severity, condition, msg_fail, suggestion=None):
+def _check(
+    name: str,
+    severity: Severity,
+    condition: bool,
+    msg_fail: str,
+    suggestion: Optional[str] = None,
+) -> Check:
     """Helper to create a Check result."""
     if condition:
         return Check(name, severity, True, "OK")
     return Check(name, severity, False, msg_fail, suggestion)
 
 
-def _cfg_default(field_name):
+def _cfg_default(field_name: str) -> Any:
     """The declared default of a DataflowBuildConfig field, so checks that compare
     against "unset" track the dataclass rather than a hard-coded copy of it."""
     for f in fields(DataflowBuildConfig):

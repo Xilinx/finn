@@ -233,6 +233,26 @@ package schedule_core is
 		is_signed : boolean
 	) return boolean;
 
+	-- Dot-product schedules of compress_dotp, read from their cache only
+	-- (finn.util.compressor_dotp, index "CSDOTP 1"). The key are the integer
+	-- fields after the family: simd ww aw sw sa accu comb acc_kind products
+	-- (0 radix 2, 1 Booth, 2 XNOR) enable preload.
+	type dotp_meta_t is record
+		found       : boolean;
+		len         : natural;
+		pool        : natural;
+		pipe        : natural;
+		rst_sig     : natural;
+		en_neg_sig  : natural;
+		input_width : natural;
+		comp_width  : natural;
+	end record;
+	type dotp_schedule_t is record
+		meta  : dotp_meta_t;
+		words : integer_vector;
+	end record;
+	impure function schedule_dotp(cache : string; family : natural; key : integer_vector) return dotp_schedule_t;
+	impure function dotp_cached(cache : string; family : natural; key : integer_vector) return dotp_meta_t;
 end package;
 
 
@@ -1496,6 +1516,104 @@ package body schedule_core is
 	) return boolean is
 	begin
 		return cache'length > 0 and cache_find(cache, family, n, w, is_signed).found;
+	end function;
+
+	-- Dot-product schedules ----------------------------------------------------
+	constant DOTP_MAGIC : string := "CSDOTP";
+
+	type dotp_entry_t is record
+		meta     : dotp_meta_t;
+		lines    : natural;
+		name     : string(1 to NAME_MAX);
+		name_len : natural;
+	end record;
+
+	impure function dotp_find(cache : string; family : natural; key : integer_vector) return dotp_entry_t is
+		constant NAME : string := family_name(family);
+		file f : text open read_mode is cache;
+		variable l : line;
+		variable c : character;
+		variable good, magic, match : boolean;
+		variable len : natural;
+		variable k, v, v_rev : integer;
+		variable e : dotp_entry_t;
+	begin
+		e.meta.found := false;
+		readline(f, l);
+		magic := true;
+		for i in DOTP_MAGIC'range loop
+			read(l, c, good);
+			magic := magic and good and c = DOTP_MAGIC(i);
+		end loop;
+		assert magic report "compress_dotp: " & cache & " is not a dot-product schedule cache" severity failure;
+		read(l, v_rev);
+		assert v_rev = 1 report "compress_dotp: " & cache & ": format revision " & integer'image(v_rev) severity failure;
+		readline(f, l);
+		read(l, k);
+		for i in 1 to k loop
+			readline(f, l);
+			-- family token up to its space (CR-1290712), then the integers
+			match := true;
+			len   := 0;
+			for j in 1 to CACHE_TOKEN loop
+				read(l, c, good);
+				exit when not good or c = ' ';
+				len := j;
+				if j > NAME'length or c /= NAME(j) then
+					match := false;
+				end if;
+			end loop;
+			match := match and len = NAME'length;
+			if match then
+				for j in key'range loop
+					read(l, v);
+					match := match and v = key(j);
+				end loop;
+			end if;
+			if match then
+				e.meta.found := true;
+				read(l, e.meta.len);  read(l, e.meta.pool);  read(l, e.meta.pipe);
+				read(l, e.meta.rst_sig);  read(l, e.meta.en_neg_sig);
+				read(l, e.meta.input_width);  read(l, e.meta.comp_width);
+				read(l, e.lines);  read(l, e.name_len);
+				-- the space after the length, already consumed by synthesis (CR-1290744)
+				for j in 1 to 8 loop
+					read(l, c);
+					exit when c /= ' ';
+				end loop;
+				e.name(1) := c;
+				for j in 2 to NAME_MAX loop
+					exit when j > e.name_len;
+					read(l, c);
+					e.name(j) := c;
+				end loop;
+				exit;
+			end if;
+		end loop;
+		file_close(f);
+		return e;
+	end function;
+
+	impure function dotp_cached(cache : string; family : natural; key : integer_vector) return dotp_meta_t is
+		variable e : dotp_entry_t;
+	begin
+		if cache'length = 0 then
+			e.meta.found := false;
+			return e.meta;
+		end if;
+		e := dotp_find(cache, family, key);
+		return e.meta;
+	end function;
+
+	impure function schedule_dotp(cache : string; family : natural; key : integer_vector) return dotp_schedule_t is
+		variable e : dotp_entry_t;
+	begin
+		assert cache'length > 0
+			report "compress_dotp: dot-product schedules come from a cache, CACHE is empty" severity failure;
+		e := dotp_find(cache, family, key);
+		assert e.meta.found
+			report "compress_dotp: no schedule of " & family_name(family) & " in " & cache severity failure;
+		return (meta => e.meta, words => cache_words(dir_of(cache) & e.name(1 to e.name_len), e.meta.len, e.lines));
 	end function;
 
 end package body;

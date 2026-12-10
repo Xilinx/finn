@@ -27,10 +27,16 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-import qonnx.custom_op.registry as registry
-from qonnx.transformation.base import NodeLocalTransformation
+from __future__ import annotations
 
-from finn.util.fpgadataflow import is_hls_node
+from onnx import NodeProto
+from qonnx.transformation.base import NodeLocalTransformation
+from typing import TYPE_CHECKING, cast
+
+from finn.util.fpgadataflow import get_hw_custom_op, is_hls_node
+
+if TYPE_CHECKING:
+    from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
 
 
 class CompileCppSim(NodeLocalTransformation):
@@ -48,15 +54,15 @@ class CompileCppSim(NodeLocalTransformation):
       NodeLocalTransformation for more details.
     """
 
-    def __init__(self, num_workers=None):
+    def __init__(self, num_workers: int | None = None) -> None:
         super().__init__(num_workers=num_workers)
 
-    def applyNodeLocal(self, node):
+    def applyNodeLocal(self, node: NodeProto) -> tuple[NodeProto, bool]:
         op_type = node.op_type
         if is_hls_node(node):
             try:
                 # lookup op_type in registry of CustomOps
-                inst = registry.getCustomOp(node)
+                inst = get_hw_custom_op(node)
                 # ensure that code is generated
                 assert (
                     inst.get_nodeattr("code_gen_dir_cppsim") != ""
@@ -64,7 +70,7 @@ class CompileCppSim(NodeLocalTransformation):
                 attribute "code_gen_dir_cppsim" is not set. Please run
                 Transformation PrepareCppSim first."""
                 # call the compilation function for this node
-                inst.compile_singlenode_code()
+                cast("HLSBackend", inst).compile_singlenode_code()
                 # ensure that executable path is now set
                 assert (
                     inst.get_nodeattr("executable_path") != ""

@@ -25,17 +25,17 @@ import tarfile
 import tempfile
 import urllib.request
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional, Union, cast
 
 from finn.util.paths import home
 
-from ._declare import PREFIX, ResourceError
+from ._declare import PREFIX, Resource, ResourceError
 
 MARKER = ".finn-resource"
 DEFAULT_SYSTEM_CACHE = "/opt/finn/resources"
 
 
-def tree_digest(path):
+def tree_digest(path: Union[str, "os.PathLike[str]"]) -> str:
     """Content digest of a directory tree: sorted relative paths and file hashes.
 
     Symbolic links contribute their target, not the content they point to. The
@@ -44,7 +44,7 @@ def tree_digest(path):
     root = Path(path)
     if not root.is_dir():
         raise ResourceError("tree-not-directory", f"{root} is not a directory")
-    items = []
+    items: list[tuple[list[str], str, Path]] = []
     for directory, dirs, files in os.walk(root):
         # os.walk lists symbolic links to directories in dirs without entering them.
         for name in files + [d for d in dirs if os.path.islink(os.path.join(directory, d))]:
@@ -62,7 +62,7 @@ def tree_digest(path):
     return "sha256:" + digest.hexdigest()
 
 
-def _file_sha256(path):
+def _file_sha256(path: Path) -> "hashlib._Hash":
     digest = hashlib.sha256()
     with open(path, "rb") as file:
         for block in iter(lambda: file.read(1 << 20), b""):
@@ -70,7 +70,7 @@ def _file_sha256(path):
     return digest
 
 
-def roots():
+def roots() -> list[tuple[Path, bool]]:
     """Cache roots as (path, writable), in search order."""
     own = os.environ.get(PREFIX + "DIR")
     result = [(Path(own).expanduser().absolute() if own else home() / "resources", True)]
@@ -80,16 +80,16 @@ def roots():
     return result
 
 
-def fetch_root():
+def fetch_root() -> Path:
     """The root new fetches go into: the first writable one."""
     return next(path for path, writable in roots() if writable)
 
 
-def offline():
+def offline() -> bool:
     return os.environ.get(PREFIX + "OFFLINE", "") not in ("", "0")
 
 
-def complete(entry, digest):
+def complete(entry: Union[str, "os.PathLike[str]"], digest: Optional[str]) -> bool:
     marker = Path(entry) / MARKER
     try:
         return marker.read_text().strip() == digest
@@ -97,7 +97,7 @@ def complete(entry, digest):
         return False
 
 
-def lookup(resource):
+def lookup(resource: Resource) -> Optional[Path]:
     """The first complete cached copy of a resource, or None."""
     for root, _ in roots():
         entry = root / resource.entry
@@ -107,7 +107,7 @@ def lookup(resource):
 
 
 @contextlib.contextmanager
-def locked(root, entry):
+def locked(root: Union[str, "os.PathLike[str]"], entry: str) -> Iterator[Path]:
     """Hold an entry's lock in a cache root, creating the root if needed."""
     root = Path(root)
     try:
@@ -124,7 +124,7 @@ def locked(root, entry):
         yield root / entry
 
 
-def fetch(resource, root):
+def fetch(resource: Resource, root: Path) -> Path:
     """Fetch, verify and publish a resource into a cache root; return the entry."""
     with locked(root, resource.entry) as entry:
         if complete(entry, resource.digest):
@@ -154,7 +154,7 @@ def fetch(resource, root):
                             f"Copying resource {resource.name} into {root} changed its digest "
                             f"to {actual}",
                         )
-                publish(staged, entry, resource.digest)
+                publish(staged, entry, cast(str, resource.digest))
     return entry
 
 
@@ -181,19 +181,19 @@ def _size(count):
     return f"{count / 2**20:.0f} MiB"
 
 
-def _verified_tree(resource, work):
+def _verified_tree(resource: Resource, work: Path) -> Path:
     """Try each place a resource can come from until one yields its digest."""
     # A copy in another cache (e.g. when filling a directory to carry offline)
     # saves the download; it is verified like a fetched tree.
     copy = lookup(resource)
-    failures = []
+    failures: list[str] = []
     if offline() and not copy:
         raise ResourceError(
             "resource-offline",
             f"Resource {resource.name} is not cached, and {PREFIX}OFFLINE is set",
         )
 
-    def places():
+    def places() -> Iterator[Union[Path, str, None]]:
         if copy:
             yield copy
         # Named only past the copy: a verified copy needs no repository.
@@ -205,9 +205,9 @@ def _verified_tree(resource, work):
         try:
             if where == copy:
                 tree = work / f"copy{number}"
-                copy_into(work, f"resource {resource.name}", copy, tree, symlinks=True)
+                copy_into(work, f"resource {resource.name}", cast(Path, copy), tree, symlinks=True)
             else:
-                tree = assemble(resource, work / f"source{number}", where)
+                tree = assemble(resource, work / f"source{number}", cast(str, where))
         except ResourceError as error:
             if error.code == "disk-full":
                 raise
@@ -226,7 +226,7 @@ def _verified_tree(resource, work):
     )
 
 
-def publish(tree, entry, digest):
+def publish(tree: Path, entry: Path, digest: str) -> None:
     """Move a verified tree into place as a complete entry; hold the entry's lock."""
     (tree / MARKER).write_text(digest + "\n")
     if entry.exists():
@@ -238,11 +238,14 @@ def publish(tree, entry, digest):
     tree.rename(entry)
 
 
-def assemble(resource, work, url=None) -> Path:
+def assemble(resource: Resource, work: Path, url: Optional[str] = None) -> Path:
     """Fetch a resource's commit (by default from its repository) into work and lay out
     its tree, unverified."""
     url = url or resource.git
-    source = git_source(url, resource.commit, resource.subdir, work / "source")
+    # git resources: the declaration sets git and commit
+    source = git_source(
+        cast(str, url), cast(str, resource.commit), resource.subdir, work / "source"
+    )
     if resource.subdir:
         source = source / resource.subdir
         if not source.is_dir():
@@ -262,7 +265,7 @@ def assemble(resource, work, url=None) -> Path:
     return tree
 
 
-def git_source(url, commit, subdir, dest):
+def git_source(url: str, commit: str, subdir: Optional[str], dest: Path) -> Path:
     """One commit of a git repository: a sparse checkout, or without git, GitHub's
     archive of the commit."""
     if shutil.which("git"):
@@ -276,17 +279,17 @@ def git_source(url, commit, subdir, dest):
     return archive(tarball, dest)
 
 
-def github_archive(url, commit) -> Optional[str]:
+def github_archive(url: str, commit: str) -> Optional[str]:
     """The URL of GitHub's tarball of a commit, or None for other hosts."""
     match = re.fullmatch(r"https://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?/?", url)
     return match and f"https://github.com/{match[1]}/{match[2]}/archive/{commit}.tar.gz"
 
 
-def git_checkout(url, commit, subdir, dest):
+def git_checkout(url: str, commit: str, subdir: Optional[str], dest: Path) -> Path:
     """Check out one commit, fetching only the blobs under subdir; return the checkout."""
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
 
-    def git(*args):
+    def git(*args: str) -> None:
         result = subprocess.run(
             ["git", "-C", str(dest), *args], env=env, capture_output=True, text=True
         )
@@ -306,7 +309,7 @@ def git_checkout(url, commit, subdir, dest):
     return dest
 
 
-def archive(url, dest) -> Path:
+def archive(url: str, dest: Path) -> Path:
     """Download and safely extract a tar archive; return its root directory.
 
     An archive holding a single top-level directory has that directory as its
