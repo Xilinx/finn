@@ -20,7 +20,7 @@ from qonnx.core.datatype import DataType
 from finn import resources
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.data_packing import hls_datatype_str
-from finn.util.launcher import hls_root
+from finn.util.launcher import hls_root, run_tool
 from finn.util.weight_layout import WeightLayout
 
 PASSES = 3
@@ -190,8 +190,7 @@ def _run(cfg: tuple) -> str:
     hlslib = resources.path("hlslib")
     cmd = ["g++", "--std=c++17", "-O1", "-I", qnn_cpp, "-I", hlslib, "-I", hls_inc]
     cmd += ["main.cpp", os.path.join(qnn_cpp, "cnpy.cpp"), "-lz", "-o", "main"]
-    out = subprocess.run(cmd, cwd=build_dir, capture_output=True, text=True)
-    assert out.returncode == 0, out.stderr[-3000:]
+    run_tool(cmd, cwd=build_dir, replay=os.path.join(build_dir, "compile.sh"))
     out = subprocess.run(["./main"], cwd=build_dir, capture_output=True, text=True)
     robust_rmtree(build_dir)
     return out.stdout + out.stderr

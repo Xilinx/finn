@@ -29,7 +29,7 @@
 import pytest
 
 import numpy as np
-import shlex
+import os
 import subprocess
 from qonnx.core.datatype import DataType
 from qonnx.util.basic import gen_finn_dt_tensor
@@ -43,7 +43,7 @@ from finn.util.data_packing import (
     numpy_to_hls_code,
     packed_bytearray_to_finnpy,
 )
-from finn.util.launcher import hls_root
+from finn.util.launcher import hls_root, run_tool
 
 
 @pytest.mark.util
@@ -83,18 +83,14 @@ def test_npy2tensorstream(test_shape, dtype):
     test_app_string += ["}"]
     with open(test_dir + "/test.cpp", "w") as f:
         f.write("\n".join(test_app_string))
-    cmd_compile = """
-g++ -o test_npy2tensorstream test.cpp {cpp}/cnpy.cpp \
--I{}/include -I{cpp} \
--I{hlslib} \
---std=c++17""".format(
-        shlex.quote(hls_root()),
-        cpp=shlex.quote(resources.join("qnn-data", "cpp")),
-        hlslib=shlex.quote(resources.path("hlslib")),
+    cpp = resources.join("qnn-data", "cpp")
+    run_tool(
+        ["g++", "-o", "test_npy2tensorstream", "test.cpp", os.path.join(cpp, "cnpy.cpp")]
+        + ["-I", os.path.join(hls_root(), "include"), "-I", cpp]
+        + ["-I", resources.path("hlslib"), "--std=c++17"],
+        cwd=test_dir,
+        replay=os.path.join(test_dir, "compile.sh"),
     )
-    with open(test_dir + "/compile.sh", "w") as f:
-        f.write(cmd_compile)
-    subprocess.check_call(["sh", "compile.sh"], cwd=test_dir)
     np.save(npy_in, ndarray)
     subprocess.check_call(["./test_npy2tensorstream"], cwd=test_dir)
     produced = np.load(npy_out)
