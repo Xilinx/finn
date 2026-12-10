@@ -175,7 +175,9 @@ BuildKit's cache between builds; `slash` and `slashkit` name packages you supply
 Deleting `FINN_HOME` costs only rebuilds and downloads; deleting the build
 directory loses only build output. `finn resources clean` removes cached
 resources, XSim binding builds and golden references; `--unused` keeps those the current
-pins, installation and Vivado use. A site `FINN_GOLDEN_DIR` is never cleaned.
+pins, installation and Vivado use. It also removes what an interrupted fetch or build
+left beside an entry, such as a stage directory NFS would not let go. A site
+`FINN_GOLDEN_DIR` is never cleaned.
 FINN writes nothing into a checkout but the native `.venv` and the editable
 install's metadata.
 

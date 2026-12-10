@@ -130,7 +130,18 @@ def _clean(args):
     for root, pattern in roots:
         if not root.is_dir():
             continue
+        # What a fetch or build leaves beside an entry when NFS will not let it go: its
+        # stage (.<entry>.<random>) and an entry it replaced (.<entry>.stale.<random>).
+        leftover = re.compile(rf"\.(?P<entry>{pattern.pattern})\.(?:stale\.)?[a-z0-9_]{{8}}")
         for entry in sorted(root.iterdir()):
+            hidden = leftover.fullmatch(entry.name)
+            if hidden and entry.is_dir() and not entry.is_symlink():
+                with _store.locked(root, hidden["entry"]):
+                    if not entry.is_dir():
+                        continue
+                    shutil.rmtree(entry, ignore_errors=True)
+                print(f"kept {entry}: still in use" if entry.exists() else f"removed {entry}")
+                continue
             if not pattern.fullmatch(entry.name) or not entry.is_dir() or entry in keep:
                 continue
             with _store.locked(root, entry.name):
