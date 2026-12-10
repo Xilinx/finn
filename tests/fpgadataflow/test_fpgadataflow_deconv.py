@@ -28,7 +28,6 @@
 
 import pytest
 
-import numpy as np
 from onnx import TensorProto, helper
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
@@ -38,16 +37,9 @@ from qonnx.transformation.infer_shapes import InferShapes
 from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
 
 import finn.core.onnx_exec as oxe
-from finn.analysis.fpgadataflow.exp_cycles_per_layer import exp_cycles_per_layer
 from finn.transformation.fpgadataflow.compile_cppsim import CompileCppSim
-from finn.transformation.fpgadataflow.convert_to_hw_layers import (
-    InferConvInpGen,
-    InferQuantizedMatrixVectorActivation,
-)
+from finn.transformation.fpgadataflow.convert_to_hw_layers import InferDotProd
 from finn.transformation.fpgadataflow.hlssynth_ip import HLSSynthIP
-from finn.transformation.fpgadataflow.infer_pixel_padding_deconv import (
-    InferPixelPaddingDeconv,
-)
 from finn.transformation.fpgadataflow.minimize_accumulator_width import (
     MinimizeAccumulatorWidth,
 )
@@ -57,6 +49,7 @@ from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.util.basic import pynq_part_map
+from finn_test_helpers import assert_hls_ii
 
 test_pynq_board = "AUP-ZU3_8GB"
 test_fpga_part = pynq_part_map[test_pynq_board]
@@ -138,12 +131,14 @@ def set_up_reference_model(idt, wdt, k, idim, ifm_ch, ofm_ch, stride, padding):
 @pytest.mark.parametrize("k", [2])
 # padding
 @pytest.mark.parametrize("padding", [0, 1])
-# exec mode
-@pytest.mark.parametrize("exec_mode", ["cppsim", "rtlsim"])
+# backend of the DotProd layer and simulation
+@pytest.mark.parametrize(
+    "impl,exec_mode", [("hls", "cppsim"), ("hls", "rtlsim"), ("rtl", "rtlsim")]
+)
 @pytest.mark.fpgadataflow
 @pytest.mark.slow
 @pytest.mark.vivado
-def test_fpgadataflow_deconv(idim, stride, ifm_ch, ofm_ch, simd, pe, k, padding, exec_mode):
+def test_fpgadataflow_deconv(idim, stride, ifm_ch, ofm_ch, simd, pe, k, padding, impl, exec_mode):
     idt = wdt = DataType["INT4"]
     wdt = idt
     idim_h, idim_w = idim
@@ -159,9 +154,10 @@ def test_fpgadataflow_deconv(idim, stride, ifm_ch, ofm_ch, simd, pe, k, padding,
 
     y_expected = oxe.execute_onnx(ref_model, input_dict)["outp"]
 
-    model = ref_model.transform(InferPixelPaddingDeconv())
-    model = model.transform(InferConvInpGen())
-    model = model.transform(InferQuantizedMatrixVectorActivation())
+    model = ref_model.transform(InferDotProd())
+    dp_nodes = model.get_nodes_by_op_type("DotProd")
+    assert len(dp_nodes) == 1 and getCustomOp(dp_nodes[0]).get_nodeattr("Kind") == "deconv"
+    getCustomOp(dp_nodes[0]).set_nodeattr("preferred_impl_style", impl)
     model = model.transform(InferShapes())
     model = model.transform(GiveUniqueNodeNames())
 
@@ -171,14 +167,10 @@ def test_fpgadataflow_deconv(idim, stride, ifm_ch, ofm_ch, simd, pe, k, padding,
     model = model.transform(SpecializeLayers(test_fpga_part))
     model = model.transform(MinimizeAccumulatorWidth())
 
-    for n in model.graph.node:
-        if n.op_type.startswith("ConvolutionInputGenerator"):
-            convinputgen_node = getCustomOp(n)
-            convinputgen_node.set_nodeattr("SIMD", simd)
-        elif n.op_type.startswith("MVAU"):
-            mvau_node = getCustomOp(n)
-            mvau_node.set_nodeattr("PE", pe)
-            mvau_node.set_nodeattr("SIMD", simd)
+    dp_inst = getCustomOp(model.get_nodes_by_op_type("DotProd_" + impl)[0])
+    dp_inst.set_nodeattr("PE", pe)
+    dp_inst.set_nodeattr("SIMD", simd)
+    assert dp_inst.get_config_errors() == []
 
     expected_oshape = (1, ofm_ch, odim_h, odim_w)
 
@@ -201,10 +193,16 @@ def test_fpgadataflow_deconv(idim, stride, ifm_ch, ofm_ch, simd, pe, k, padding,
     assert (y_produced == y_expected).all()
 
     if exec_mode == "rtlsim":
-        node = model.get_nodes_by_op_type("FMPadding_Pixel_hls")[0]
+        node = model.get_nodes_by_op_type("DotProd_" + impl)[0]
         inst = getCustomOp(node)
         cycles_rtlsim = inst.get_nodeattr("cycles_rtlsim")
-        exp_cycles_dict = model.analysis(exp_cycles_per_layer)
-        exp_cycles = exp_cycles_dict[node.name]
-        assert np.isclose(exp_cycles, cycles_rtlsim, atol=10)
-        assert exp_cycles != 0
+        exp_latency = inst.get_exp_latency()
+        assert exp_latency != 0
+        # one inference against the latency model, as in test_fpgadataflow_dotprod
+        assert abs(cycles_rtlsim - exp_latency) <= 0.02 * exp_latency + 8, (
+            cycles_rtlsim,
+            exp_latency,
+        )
+        if impl == "hls":
+            # dotp() and the output scatter input_gen<-1> at II = 1
+            assert_hls_ii(inst)

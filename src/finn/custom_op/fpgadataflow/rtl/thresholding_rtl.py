@@ -28,11 +28,16 @@
 
 import numpy as np
 import os
-from qonnx.core.datatype import DataType
+from onnx import GraphProto, NodeProto
+from qonnx.core.datatype import DataType, FixedPointType
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.util.basic import roundup_to_integer_multiple
+from typing import Any
 
+from finn import resources
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
 from finn.custom_op.fpgadataflow.thresholding import Thresholding
+from finn.util.basic import tcl_list
 from finn.util.data_packing import (
     npy_to_rtlsim_input,
     pack_innermost_dim_as_hex_string,
@@ -43,10 +48,10 @@ from finn.util.data_packing import (
 class Thresholding_rtl(Thresholding, RTLBackend):
     """Class that corresponds to finn-rtllib 'thresholding' function."""
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {
             # enable uniform thres optimization
             # doesn't actually do anything yet, only
@@ -60,7 +65,7 @@ class Thresholding_rtl(Thresholding, RTLBackend):
         my_attrs.update(RTLBackend.get_nodeattr_types(self))
         return my_attrs
 
-    def get_pe_mem_geometries(self):
+    def get_pe_mem_geometries(self) -> list[tuple[int, int]]:
         """Return (bitwidth, depth) per stage memory of a PE, see Thresholding;
         with uniform_thres, a stage needs only as many bits as stages remain."""
         if not self.get_nodeattr("uniform_thres"):
@@ -69,7 +74,7 @@ class Thresholding_rtl(Thresholding, RTLBackend):
         cf = self.get_mem_rows()
         return [(stages - x, cf * (2**x)) for x in range(1, stages)]
 
-    def get_all_meminit_filenames(self, abspath=False):
+    def get_all_meminit_filenames(self, abspath: bool = False) -> list[str]:
         "Return a list of all .dat memory initializer files used for this node"
         dat_files = []
         t_path = self.get_nodeattr("code_gen_dir_ipgen") if abspath else "."
@@ -84,7 +89,7 @@ class Thresholding_rtl(Thresholding, RTLBackend):
                 dat_files.append(thresh_file)
         return dat_files
 
-    def prepare_codegen_rtl_values(self, model):
+    def prepare_codegen_rtl_values(self, model: ModelWrapper) -> dict[str, list[str]]:
         """All dictionary values produced in this function are to replace
         their key value(s) in the RTL template files"""
         code_gen_dict = {}
@@ -113,7 +118,7 @@ class Thresholding_rtl(Thresholding, RTLBackend):
             raise ValueError("Fixed-point inputs and floating-point thresholds are not supported.")
         if wdt.is_fixed_point() and not idt.is_fixed_point():
             raise ValueError("Floating-point inputs and fixed-point thresholds are not supported.")
-        if wdt.is_fixed_point() and idt.is_fixed_point():
+        if isinstance(wdt, FixedPointType) and isinstance(idt, FixedPointType):
             if wdt.scale_factor() < idt.scale_factor():
                 raise ValueError(
                     "Fixed-point thresholds have more fractional bits than input. "
@@ -177,7 +182,7 @@ class Thresholding_rtl(Thresholding, RTLBackend):
         code_gen_dict["$DEEP_PIPELINE$"] = [str(deep_pipeline)]
         return code_gen_dict
 
-    def get_comparison_policy(self):
+    def get_comparison_policy(self) -> str:
         """Return the class name of the comparison policy of thresholding_pkg
         (finn-rtllib) for the input datatype: the order key of the IEEE format
         for floating-point inputs, two's complement or unsigned comparison for
@@ -201,15 +206,15 @@ class Thresholding_rtl(Thresholding, RTLBackend):
         result leaves combinationally and its pointer register is optimized away."""
         if self.get_nodeattr("numSteps") < 2 and not self.get_nodeattr("deep_pipeline"):
             return []
-        xdc = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/thresholding/hdl/thresholding.xdc")
+        xdc = resources.join("rtllib", "thresholding/hdl/thresholding.xdc")
         return [(xdc, "thresholding")]
 
-    def get_rtl_file_list(self, abspath=False):
+    def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
         """Thresholding binary search RTL file list"""
         if abspath:
             code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen") + "/"
-            rtllib_dir = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/thresholding/hdl/")
-            axi_dir = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/axi/hdl/")
+            rtllib_dir = resources.join("rtllib", "thresholding/hdl/")
+            axi_dir = resources.join("rtllib", "axi/hdl/")
         else:
             code_gen_dir = ""
             rtllib_dir = ""
@@ -224,7 +229,7 @@ class Thresholding_rtl(Thresholding, RTLBackend):
         ]
         return verilog_files
 
-    def generate_hdl(self, model, fpgapart, clk):
+    def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
         """Prepare HDL files from templates for synthesis"""
         # Generate a dictionary of values to put in RTL template
         code_gen_dict = self.prepare_codegen_rtl_values(model)
@@ -235,7 +240,7 @@ class Thresholding_rtl(Thresholding, RTLBackend):
         # Set the 'gen_top_module' attribute for use later
         # by xsi and IPI generation
         self.set_nodeattr("gen_top_module", code_gen_dict["$TOP_MODULE$"][0])
-        rtlsrc = os.environ["FINN_ROOT"] + "/finn-rtllib/thresholding/hdl"
+        rtlsrc = resources.join("rtllib", "thresholding/hdl")
         template_path = rtlsrc + "/thresholding_template_wrapper.v"
         with open(template_path, "r") as f:
             template_wrapper = f.read()
@@ -256,7 +261,7 @@ class Thresholding_rtl(Thresholding, RTLBackend):
         self.set_nodeattr("ip_path", code_gen_dir)
         return
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         mode = self.get_nodeattr("exec_mode")
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
         if mode == "cppsim":
@@ -294,7 +299,7 @@ class Thresholding_rtl(Thresholding, RTLBackend):
             rtlsim_inp = npy_to_rtlsim_input(
                 "{}/input_0.npy".format(code_gen_dir), export_idt, nbits
             )
-            io_dict = {
+            io_dict: dict[str, dict[str, Any]] = {
                 "inputs": {"in0": rtlsim_inp},
                 "outputs": {"out0": []},
             }
@@ -327,12 +332,12 @@ class Thresholding_rtl(Thresholding, RTLBackend):
                 )
             )
 
-    def code_generation_ipi(self):
+    def code_generation_ipi(self) -> list[str]:
         """Constructs and returns the TCL commands for node instantiation as an RTL
         block."""
         cmd = []
         for rtl_file in self.get_rtl_file_list(abspath=True):
-            cmd.append("add_files -norecurse %s" % rtl_file)
+            cmd.append("add_files -norecurse %s" % tcl_list(rtl_file))
 
         # Create an RTL block, not an IP core (-type ip)
         cmd.append(
@@ -342,7 +347,7 @@ class Thresholding_rtl(Thresholding, RTLBackend):
 
         return cmd
 
-    def generate_params(self, model, path):
+    def generate_params(self, model: ModelWrapper, path: str, fpgapart: str | None = None) -> None:
         thresholds = model.get_initializer(self.onnx_node.input[1])
 
         # RTL thresholding uses binary search, which requires sorted thresholds
@@ -360,7 +365,9 @@ class Thresholding_rtl(Thresholding, RTLBackend):
             self.make_weight_file(thresholds, "decoupled_runtime", file_name)
         self.make_weight_file(thresholds, "internal_embedded", file_name)
 
-    def make_weight_file(self, weights, weight_file_mode, weight_file_name):
+    def make_weight_file(
+        self, weights: np.ndarray, weight_file_mode: str, weight_file_name: str
+    ) -> None:
         """Produce a file containing given weights (thresholds) in appropriate
         format for this layer. This file can be used for either synthesis or
         run-time reconfig of weights.

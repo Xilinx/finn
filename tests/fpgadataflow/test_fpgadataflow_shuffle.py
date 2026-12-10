@@ -51,7 +51,7 @@ from finn.transformation.general import ApplyConfig
 from finn.util.basic import get_watchdog_timeout_cycles, make_build_dir, robust_rmtree
 from finn.util.config import extract_model_config_consolidate_shuffles
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
-from finn.util.test import tree_model_test_up_to_rotation
+from finn_test_helpers import assert_hls_ii, tree_model_test_up_to_rotation
 
 test_fpga_part: str = "xcvc1902-vsva2197-2MP-e-S"
 test_synth_clk_period_ns: int = 10
@@ -98,7 +98,7 @@ def construct_onnx_model(
 
     with tempfile.NamedTemporaryFile(delete=False, suffix=".onnx") as temp_file:
         model_input = torch.rand(input_shape)
-        export_qonnx(model, model_input, temp_file.name, opset_version=17)
+        export_qonnx(model, model_input, temp_file.name, opset_version=17, dynamo=False)
         qonnx_cleanup(temp_file.name, out_file=temp_file.name)
 
         new_model = ModelWrapper(temp_file.name)
@@ -587,6 +587,8 @@ def test_rtlsim_shuffle_layer(shuffle_param, datatype, simd, monkeypatch):
         exp_cycles = exp_cycles_dict[node.name]
         assert np.isclose(exp_cycles, cycles_rtlsim, atol=10)
         assert exp_cycles != 0
+        if node.op_type == "OuterShuffle_hls":
+            assert_hls_ii(inst)
 
 
 @pytest.mark.parametrize("ram_style", ["ultra", "block"])
@@ -661,6 +663,8 @@ def test_rtlsim_outer_shuffle_ram_style(ram_style, monkeypatch):
     for node in model.graph.node:
         cycles_rtlsim = getCustomOp(node).get_nodeattr("cycles_rtlsim")
         assert np.isclose(exp_cycles_dict[node.name], cycles_rtlsim, atol=10)
+        if node.op_type == "OuterShuffle_hls":
+            assert_hls_ii(getCustomOp(node))
 
 
 @pytest.mark.fpgadataflow
@@ -730,6 +734,8 @@ def test_rtlsim_outer_shuffle_deep_buffer(monkeypatch):
         assert np.isclose(
             exp_cycles_dict[node.name], cycles_rtlsim, atol=10
         ), f"{node.name}: expected {exp_cycles_dict[node.name]}, rtlsim {cycles_rtlsim}"
+        if node.op_type == "OuterShuffle_hls":
+            assert_hls_ii(getCustomOp(node))
 
 
 @pytest.mark.parametrize(
@@ -974,8 +980,9 @@ def test_outer_shuffle_exp_cycles_without_vivado(monkeypatch):
 @pytest.mark.fpgadataflow
 @pytest.mark.vivado
 @pytest.mark.slow
-def test_inner_shuffle_rtlsim_stalled_final_write_is_quiescent(monkeypatch):
-    """An incomplete page must not be announced while its final write is stalled."""
+def test_inner_shuffle_rtlsim_withheld_final_word(monkeypatch):
+    """With the final input word withheld, exactly the output words that do not
+    need it leave; the rest follow once it arrives."""
     monkeypatch.setenv("LIVENESS_THRESHOLD", "10000000")
     if not finnxsi.is_available():
         pytest.skip("finn_xsi (XSI rtlsim) not available")
@@ -1012,31 +1019,30 @@ def test_inner_shuffle_rtlsim_stalled_final_write_is_quiescent(monkeypatch):
         inst.get_instream_width(0),
     )
 
+    out_folded = inst.get_folded_output_shape(0)
+    expected = npy_to_rtlsim_input(
+        frame.reshape(in_shape).transpose(0, 2, 1).reshape(out_folded),
+        inst.get_output_datatype(0),
+        inst.get_outstream_width(0),
+    )
+    spec = inst.get_input_gen_spec()
+    need = spec.reads(1).max(axis=1) // spec.i
+    ready = int(np.argmax(need == len(packed_frame) - 1))
+    assert 0 < ready < len(expected)
+
     sim = inst.get_rtlsim()
     try:
         inst.reset_rtlsim(sim)
         sim.stream_input("in0_V", (f"{value:x}" for value in packed_frame[:-1]))
-        assert not sim.run()
+        out_buf = sim.collect_output("out0_V", len(expected))
+        assert sim.run(64), "output completed without the final input word"
+        got = [int(v, base=16) for v in out_buf]
+        assert got == list(expected[:ready])
 
-        output_valid = sim.get_bus_port("out0_V", "tvalid")
-
-        class IdleProbe:
-            def __init__(self, cycles):
-                self.remaining = cycles
-                self.saw_valid = False
-
-            def __bool__(self):
-                return True
-
-            def __call__(self, _sim):
-                self.saw_valid |= output_valid.read().as_bool()
-                self.remaining -= 1
-                return None if self.remaining == 0 else {}
-
-        probe = IdleProbe(32)
-        sim.enlist(probe)
-        assert not sim.run()
-        assert not probe.saw_valid
+        sim.stream_input("in0_V", iter([f"{packed_frame[-1]:x}"]))
+        assert not sim.run(64), "output incomplete after the final input word"
+        got = [int(v, base=16) for v in out_buf]
+        assert got == list(expected)
     finally:
         inst.close_rtlsim(sim)
 
@@ -1194,10 +1200,10 @@ def test_shuffle_tree_model(tav_param, simd, monkeypatch):
     max_allowed_volume_frac = 0.01
     volume_const = 4
     max_allowed_length_frac = 0.10
-    if node_details[1].startswith("OuterShuffle"):
-        # Its stall-free reorder buffer (finn-hlslib input_gen sizing) keeps the
-        # steady-state period at exactly one frame, while rtlsim's period, a fifth
-        # of 5 frames' cycles, also carries a fifth of the wind-up: the transpose
+    if node_details[1].startswith(("OuterShuffle", "InnerShuffle_rtl")):
+        # Their stall-free buffers (input_gen sizing) keep the steady-state
+        # period at exactly one frame, while rtlsim's period, a fifth of 5
+        # frames' cycles, also carries a fifth of the wind-up: the transpose
         # latency, which stays below one frame. So rtlsim runs long by up to a
         # fifth of the model's period, i.e. 1/6 of its own length.
         max_allowed_length_frac = 0.17

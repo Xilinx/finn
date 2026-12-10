@@ -16,11 +16,13 @@ import pytest
 import os
 import re
 
+from finn import resources
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.input_gen import input_gen_buffer_depth
 from finn.util.launcher import run_tool
+from finn_test_helpers import prj_word
 
-TB_DIR = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/input_gen")
+TB_DIR = resources.join("rtllib", "input_gen")
 
 
 def pool(h, w, cf, kh, kw, sh, sw):
@@ -42,13 +44,13 @@ def nest(fm_size, dims, coefs):
     return generics, fm_size, dims, coefs
 
 
-def mvu_replay(nf, sf, th):
-    "Activation replay of the tiled MVU (mvu_vvu_axi.sv, TH > 1)."
+def dotprod_replay(nf, sf, th):
+    "Activation replay of a tiled DotProd_rtl read nest (TH > 1)."
     return nest(sf * th, [nf, sf, th], [0, 1, sf])
 
 
-def mvu_reorder(th, nf):
-    "Output reordering of the tiled MVU (mvu_vvu_axi.sv, TH > 1)."
+def dotprod_reorder(th, nf):
+    "Output reordering of a tiled DotProd_rtl (TH > 1)."
     return nest(nf * th, [th, nf], [1, th])
 
 
@@ -59,10 +61,10 @@ def mvu_reorder(th, nf):
         pytest.param(pool(9, 9, 2, 1, 2, 2, 3), id="pool-9x9-k1x2-s2x3"),
         pytest.param(pool(8, 8, 3, 3, 3, 1, 1), id="pool-8x8-k3x3-s1x1"),
         pytest.param(pool(7, 7, 1, 2, 2, 2, 2), id="pool-7x7-k2x2-s2x2"),
-        pytest.param(mvu_replay(3, 4, 4), id="mvu-replay-nf3-sf4-th4"),
-        pytest.param(mvu_replay(5, 3, 3), id="mvu-replay-nf5-sf3-th3"),
-        pytest.param(mvu_reorder(4, 3), id="mvu-reorder-th4-nf3"),
-        pytest.param(mvu_reorder(3, 5), id="mvu-reorder-th3-nf5"),
+        pytest.param(dotprod_replay(3, 4, 4), id="dotprod-replay-nf3-sf4-th4"),
+        pytest.param(dotprod_replay(5, 3, 3), id="dotprod-replay-nf5-sf3-th3"),
+        pytest.param(dotprod_reorder(4, 3), id="dotprod-reorder-th4-nf3"),
+        pytest.param(dotprod_reorder(3, 5), id="dotprod-reorder-th3-nf5"),
         # Where: operand (2, 1, 4) broadcast to (2, 3, 4), as hwwhere sizes it
         pytest.param(nest(8, [2, 3, 4], [4, 0, 1]), id="where-broadcast"),
         # transposition (3, 2, 4) -> (4, 3, 2), as the outer shuffle nests
@@ -88,14 +90,14 @@ def test_fpgadataflow_input_gen_rtl(geometry, read_ahead, full_rate, finn_test_s
 
     sim_dir = make_build_dir("input_gen_tb_")
     with open(os.path.join(sim_dir, "tb.prj"), "w") as f:
-        f.write("sv work %s/hdl/input_gen.sv\n" % TB_DIR)
-        f.write("sv work %s/tb/input_gen_tb.sv\n" % TB_DIR)
+        f.write("sv work %s\n" % prj_word(os.path.join(TB_DIR, "hdl", "input_gen.sv")))
+        f.write("sv work %s\n" % prj_word(os.path.join(TB_DIR, "tb", "input_gen_tb.sv")))
     cmd = ["xelab", "-relax", "-prj", "tb.prj", "work.input_gen_tb", "-s", "tb", "-R"]
     for name, value in generics.items():
         cmd += ["-generic_top", f"{name}={value}"]
     # The transcript goes outside sim_dir: a tool dispatcher may run xelab in a
     # copy of its working directory and copy that back afterwards, which would
-    # replace the transcript written meanwhile by its stale copy (finn-lsf).
+    # replace the transcript written meanwhile by its stale copy (a batch-farm wrapper).
     log_dir = make_build_dir("input_gen_tb_log_")
     run_tool(
         cmd,
@@ -104,7 +106,7 @@ def test_fpgadataflow_input_gen_rtl(geometry, read_ahead, full_rate, finn_test_s
         transcript=os.path.join(log_dir, "sim"),
     )
     # Read the simulator's own log rather than the transcript: a tool dispatcher may
-    # hand back the tool's standard output incompletely (finn-lsf copies the LSF job
+    # hand back the tool's standard output incompletely (a batch-farm wrapper copies the job
     # output before it is complete on NFS), but it copies the working directory back.
     with open(os.path.join(sim_dir, "xsim.log")) as f:
         log = f.read()

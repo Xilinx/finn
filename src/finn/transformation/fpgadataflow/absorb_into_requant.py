@@ -1,9 +1,18 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
+from __future__ import annotations
+
 import numpy as np
+from onnx import NodeProto
+from qonnx.core.modelwrapper import ModelWrapper
+from qonnx.custom_op.base import CustomOp
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
+from typing import TYPE_CHECKING, cast
+
+if TYPE_CHECKING:
+    from finn.custom_op.fpgadataflow.requant import Requant
 
 
 class AbsorbElementwiseOpsIntoRequant(Transformation):
@@ -29,7 +38,7 @@ class AbsorbElementwiseOpsIntoRequant(Transformation):
     scale/bias (e.g. a per-element positional encoding stays an ElementwiseAdd).
     """
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         graph_modified = False
 
@@ -37,7 +46,7 @@ class AbsorbElementwiseOpsIntoRequant(Transformation):
             if node.op_type != "Requant":
                 continue
 
-            node_inst = getCustomOp(node)
+            node_inst = cast("Requant", getCustomOp(node))
             num_channels = node_inst.get_nodeattr("NumChannels")
 
             # Get current scale and bias
@@ -73,6 +82,8 @@ class AbsorbElementwiseOpsIntoRequant(Transformation):
                 add_const, add_input = self._get_const_and_input(model, predecessor, add_inst)
                 if add_const is None or not self._can_be_absorbed(add_const, num_channels):
                     continue
+                # a constant operand comes with the streamed one
+                assert add_input is not None
 
                 absorbed_bias = add_const.flatten()
                 new_input = add_input
@@ -144,13 +155,15 @@ class AbsorbElementwiseOpsIntoRequant(Transformation):
         return (model, graph_modified)
 
     @staticmethod
-    def _can_be_absorbed(const, num_channels):
+    def _can_be_absorbed(const: np.ndarray, num_channels: int) -> bool:
         """True if a constant can be absorbed into the Requant's scale/bias, i.e. it is
         a scalar or a per-channel (last axis) parameter."""
         const = np.asarray(const)
         return const.size == 1 or (const.size == num_channels and const.shape[-1] == num_channels)
 
-    def _get_const_and_input(self, model, node, node_inst):
+    def _get_const_and_input(
+        self, model: ModelWrapper, node: NodeProto, node_inst: CustomOp
+    ) -> tuple[np.ndarray | None, str | None]:
         """Get constant operand and streaming input from ElementwiseBinary node.
 
         Returns:

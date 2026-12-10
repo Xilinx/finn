@@ -28,22 +28,29 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 import os
-import qonnx.custom_op.registry as registry
 import warnings
+from onnx import NodeProto
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.base import Transformation
+from typing import TYPE_CHECKING, cast
 
+from finn.transformation.fpgadataflow.compressor_cache import WriteCompressorCache
 from finn.util.basic import make_build_dir
-from finn.util.fpgadataflow import is_hls_node, is_rtl_node
+from finn.util.fpgadataflow import get_hw_custom_op, is_hls_node, is_rtl_node
+
+if TYPE_CHECKING:
+    from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
+    from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
 
 
-def _codegen_single_node(node, model, fpgapart, clk):
+def _codegen_single_node(node: NodeProto, model: ModelWrapper, fpgapart: str, clk: float) -> None:
     """Calls C++ code generation for one node. Resulting code can be used
     to generate a Vivado IP block for the node."""
 
     op_type = node.op_type
     try:
         # lookup op_type in registry of CustomOps
-        inst = registry.getCustomOp(node)
+        inst = get_hw_custom_op(node)
         # get the path of the code generation directory
         code_gen_dir = inst.get_nodeattr("code_gen_dir_ipgen")
         # ensure that there is a directory
@@ -51,7 +58,7 @@ def _codegen_single_node(node, model, fpgapart, clk):
             code_gen_dir = make_build_dir(prefix="code_gen_ipgen_" + str(node.name) + "_")
             inst.set_nodeattr("code_gen_dir_ipgen", code_gen_dir)
             # ensure that there is generated code inside the dir
-            inst.code_generation_ipgen(model, fpgapart, clk)
+            cast("HLSBackend | RTLBackend", inst).code_generation_ipgen(model, fpgapart, clk)
         else:
             warnings.warn("Using pre-existing code for %s" % node.name)
     except KeyError:
@@ -83,12 +90,14 @@ class PrepareIP(Transformation):
 
     """
 
-    def __init__(self, fpgapart, clk):
+    def __init__(self, fpgapart: str, clk: float) -> None:
         super().__init__()
         self.fpgapart = fpgapart
         self.clk = clk
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
+        # the generated HDL names the cache of the compressor trees, if any
+        model = model.transform(WriteCompressorCache(self.fpgapart))
         for node in model.graph.node:
             if is_hls_node(node) or is_rtl_node(node):
                 _codegen_single_node(node, model, self.fpgapart, self.clk)

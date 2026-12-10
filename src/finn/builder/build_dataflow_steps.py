@@ -53,6 +53,7 @@ from copy import deepcopy
 from functools import partial
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
+from qonnx.transformation.base import Transformation
 from qonnx.transformation.bipolar_to_xnor import ConvertBipolarMatMulToXnorPopcount
 from qonnx.transformation.composed import ComposedTransformation
 from qonnx.transformation.fold_constants import FoldConstants
@@ -65,9 +66,9 @@ from qonnx.transformation.general import (
 from qonnx.transformation.infer_data_layouts import InferDataLayouts
 from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
-from qonnx.transformation.lower_convs_to_matmul import LowerConvsToMatMul
 from qonnx.util.cleanup import cleanup_model
 from shutil import copy
+from typing import Sequence
 
 import finn.transformation.fpgadataflow.convert_to_hw_layers as to_hw
 import finn.transformation.streamline.absorb as absorb
@@ -95,7 +96,8 @@ from finn.builder.build_dataflow_config import (
     ShellFlowType,
     VerificationStepType,
 )
-from finn.core.onnx_exec import execute_onnx
+from finn.core.onnx_exec import execute_onnx, execute_parent
+from finn.transformation.bipolar_to_xnor import ConvertBipolarToXnorPopcount
 from finn.transformation.fpgadataflow.absorb_into_requant import (
     AbsorbElementwiseOpsIntoRequant,
 )
@@ -150,7 +152,6 @@ from finn.transformation.fpgadataflow.resolve_mem_high_performance import (
 )
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.set_fifo_depths import (
-    CapConvolutionFIFODepths,
     InsertAndSetFIFODepths,
     RemoveShallowFIFOs,
     reset_implementation,
@@ -189,13 +190,12 @@ from finn.util.config import (
 from finn.util.fpgadataflow import find_clk2x_nodes, is_mlo, warn_hls_rtl_dsp_conflict
 from finn.util.mlo_performance import measure_mlo_rtlsim_performance
 from finn.util.rtlsim import annotate_rtlsim_performance, run_parallel_mlo_rtlsim
-from finn.util.test import execute_parent
 from finn.util.vivado import parse_ooc_synth_results
 
 log = logging.getLogger(__name__)
 
 
-def _maybe_enable_verify_behavioral(cfg):
+def _maybe_enable_verify_behavioral(cfg: DataflowBuildConfig) -> None:
     if cfg.debug_fifo and not cfg.verify_rtlsim_behavioral:
         log.warning(
             "[debug_fifo] forcing verify_rtlsim_behavioral=True so that "
@@ -204,11 +204,26 @@ def _maybe_enable_verify_behavioral(cfg):
         cfg.verify_rtlsim_behavioral = True
 
 
-def _fifo_debug_live_dir(cfg):
+def _fifo_debug_live_dir(cfg: DataflowBuildConfig) -> str:
     return cfg.output_dir + "/debug/fifo_logs/_live"
 
 
-def _attach_fifo_debug_logs(model, cfg, prefix=""):
+def _fifo_log_settings(cfg: DataflowBuildConfig) -> tuple[bool, int]:
+    """``fifo_log_verbose`` and ``fifo_log_flush_cycles``, which have defaults."""
+    assert cfg.fifo_log_verbose is not None, "fifo_log_verbose must be set"
+    assert cfg.fifo_log_flush_cycles is not None, "fifo_log_flush_cycles must be set"
+    return cfg.fifo_log_verbose, cfg.fifo_log_flush_cycles
+
+
+def _fifosim_n_inferences(cfg: DataflowBuildConfig) -> int:
+    """``fifosim_n_inferences``, which has a default."""
+    assert cfg.fifosim_n_inferences is not None, "fifosim_n_inferences must be set"
+    return cfg.fifosim_n_inferences
+
+
+def _attach_fifo_debug_logs(
+    model: ModelWrapper, cfg: DataflowBuildConfig, prefix: str = ""
+) -> ModelWrapper:
     """Give every StreamingFIFO_rtl node in `model` a fifo_gauge log path."""
     if not cfg.debug_fifo:
         return model
@@ -219,14 +234,16 @@ def _attach_fifo_debug_logs(model, cfg, prefix=""):
         log_path = os.path.join(live_dir, prefix + node.name + ".log")
         if node_inst.get_nodeattr("debug_log_path") == log_path:
             continue
-        set_fifo_debug_log(node_inst, log_path, cfg.fifo_log_verbose, cfg.fifo_log_flush_cycles)
+        set_fifo_debug_log(node_inst, log_path, *_fifo_log_settings(cfg))
         # any already-generated IP for this node has to be regenerated with the
         # new path
         reset_implementation(node_inst)
     return model
 
 
-def snapshot_fifo_logs(cfg, phase_name, loop_context=None):
+def snapshot_fifo_logs(
+    cfg: DataflowBuildConfig, phase_name: str, loop_context: str | None = None
+) -> None:
     """
     Move the live fifo logs, located in
     `<output>/debug/fifo_logs/_live`,
@@ -284,12 +301,14 @@ def verify_step(
     step_name: str,
     need_parent: bool,
     batched: bool = False,
-):
+) -> None:
     log.info("Running verification for " + step_name)
     verify_out_dir = cfg.output_dir + "/verification_output"
     intermediate_models_dir = cfg.output_dir + "/intermediate_models"
     os.makedirs(verify_out_dir, exist_ok=True)
-    (in_npy_all, exp_out_npy_all) = cfg._resolve_verification_io_pair()
+    io_pair = cfg._resolve_verification_io_pair()
+    assert io_pair is not None, "verification needs verify_steps"
+    (in_npy_all, exp_out_npy_all) = io_pair
     bsize_in = in_npy_all.shape[0]
     bsize_out = exp_out_npy_all.shape[0]
     assert bsize_in == bsize_out, "Batch sizes don't match for verification IO pair"
@@ -423,7 +442,9 @@ def verify_step(
     log.info("Verification for %s : %s" % (step_name, res_to_str[all_res]))
 
 
-def prepare_for_stitched_ip_rtlsim(verify_model, cfg):
+def prepare_for_stitched_ip_rtlsim(
+    verify_model: ModelWrapper, cfg: DataflowBuildConfig
+) -> ModelWrapper:
     # set top-level prop for stitched-ip rtlsim and launch
     verify_model.set_metadata_prop("exec_mode", "rtlsim")
     # TODO make configurable
@@ -431,7 +452,7 @@ def prepare_for_stitched_ip_rtlsim(verify_model, cfg):
     return verify_model
 
 
-def step_qonnx_to_finn(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_qonnx_to_finn(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """
     This step will only execute if QONNX quantization nodes are found, i.e. nodes
     with one of the op_types in QONNX_QUANT_OP_TYPES ("IntQuant", "Quant",
@@ -448,11 +469,12 @@ def step_qonnx_to_finn(model: ModelWrapper, cfg: DataflowBuildConfig):
 
     # QONNX cleanup
     model = cleanup_model(model)
-    # QONNX to FINN-ONNX
+    # QONNX to FINN-ONNX; an unset bit width means the documented default of 16
+    max_mt_bits = cfg.max_multithreshold_bit_width
     model = model.transform(
         ConvertQONNXtoFINN(
             filter_function=default_filter_function_generator(
-                max_multithreshold_bit_width=cfg.max_multithreshold_bit_width
+                max_multithreshold_bit_width=16 if max_mt_bits is None else max_mt_bits
             )
         )
     )
@@ -463,7 +485,7 @@ def step_qonnx_to_finn(model: ModelWrapper, cfg: DataflowBuildConfig):
     return model
 
 
-def step_tidy_up(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_tidy_up(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Run the tidy-up step on given model. This includes shape and datatype
     inference, constant folding, and giving nodes and tensors better names.
     """
@@ -481,7 +503,7 @@ def step_tidy_up(model: ModelWrapper, cfg: DataflowBuildConfig):
     return model
 
 
-def step_streamline(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_streamline(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Run streamlining on given model. Streamlining involves moving floating point
     scale/shift parameters around, collapsing adjacent ones into a single parameter,
     then absorbing the scale/shift into the following `MultiThreshold` node.
@@ -491,13 +513,17 @@ def step_streamline(model: ModelWrapper, cfg: DataflowBuildConfig):
 
     model = model.transform(absorb.AbsorbScalarBiasIntoMultiThreshold())
     model = model.transform(Streamline())
-    need_lowering = len(model.get_nodes_by_op_type("Conv")) > 0
-    if need_lowering:
-        model = model.transform(LowerConvsToMatMul())
-        model = model.transform(MakeMaxPoolNHWC())
-        model = model.transform(absorb.AbsorbTransposeIntoMultiThreshold())
-        model = model.transform(MakeMaxPoolNHWC())
-        model = model.transform(absorb.AbsorbConsecutiveTransposes())
+    # DotProd layers at the convolution level: bipolar convolutions and
+    # MatMuls as XNOR popcounts, their corrections streamlined into the
+    # thresholds, then every recognized layer as a DotProd between Transposes,
+    # which the passes below cancel. Convolutions are not lowered to MatMul.
+    model = model.transform(ConvertBipolarToXnorPopcount())
+    model = model.transform(Streamline())
+    model = model.transform(to_hw.InferDotProd())
+    model = model.transform(MakeMaxPoolNHWC())
+    model = model.transform(absorb.AbsorbTransposeIntoMultiThreshold())
+    model = model.transform(MakeMaxPoolNHWC())
+    model = model.transform(absorb.AbsorbConsecutiveTransposes())
     model = model.transform(ConvertBipolarMatMulToXnorPopcount())
     model = model.transform(Streamline())
     # absorb final add-mul nodes into TopK
@@ -511,7 +537,7 @@ def step_streamline(model: ModelWrapper, cfg: DataflowBuildConfig):
     return model
 
 
-def step_convert_to_hw(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_convert_to_hw(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Convert eligible nodes to `HWCustomOp` subclasses that represent HW
     layers. Which nodes and particular configurations can be converted to HW
     is limited, see the source code of the `convert_to_hw` module for more.
@@ -523,13 +549,25 @@ def step_convert_to_hw(model: ModelWrapper, cfg: DataflowBuildConfig):
     raised naming the unconverted nodes."""
 
     # Helper function to conditionally apply transformation
-    def apply_if_relevant(model, op_types, transform, desc=""):
+    def apply_if_relevant(
+        model: ModelWrapper, op_types: Sequence[str], transform: Transformation, desc: str = ""
+    ) -> ModelWrapper:
         # Check if any of the relevant op types exist in the model
         if any(len(model.get_nodes_by_op_type(op_type)) > 0 for op_type in op_types):
             if desc:
                 log.info(f"Converting {desc}...")
             model = model.transform(transform)
         return model
+
+    # Dot-product layers step_streamline left (e.g. from a custom streamlining
+    # step, also after LowerConvsToMatMul), before the transposes it inserts
+    # around NCHW convolutions are cancelled below
+    model = apply_if_relevant(
+        model,
+        ["MatMul", "XnorPopcountMatMul", "Conv", "ConvTranspose", "Im2Col"],
+        to_hw.InferDotProd(),
+        "dot-product layers",
+    )
 
     # Cancel channels-last (NCHW<->NHWC) layout transposes to a fixpoint before HW
     # op-conversion, so they absorb into MultiThresholds (fixing their data_layout)
@@ -550,55 +588,13 @@ def step_convert_to_hw(model: ModelWrapper, cfg: DataflowBuildConfig):
         )
         model = model.transform(InferDataLayouts())
 
-    # Thresholding layers (standalone mode)
-    if cfg.standalone_thresholds:
-        # First: Convert high-bitwidth MultiThreshold and all Quant nodes to Requant
-        # Requant is more efficient for high bitwidths (simple multiply-add-round-clip
-        # vs comparison-based lookup with many thresholds)
-        # Note: bitwidth_threshold only applies to MultiThreshold, Quant is always converted
-        model = apply_if_relevant(
-            model,
-            ["MultiThreshold", "Quant"],
-            to_hw.InferRequantLayer(bitwidth_threshold=cfg.requant_bitwidth_threshold),
-            "high-bitwidth quantization as requant",
-        )
-        # Then: Convert remaining MultiThreshold to Thresholding
-        model = apply_if_relevant(
-            model,
-            ["MultiThreshold"],
-            to_hw.InferThresholdingLayer(),
-            "threshold layers (standalone)",
-        )
-    else:
-        log.info(
-            """standalone_thresholds are set to False.
-            Please be aware that this means the MVAUs might be implemented in HLS
-            because the RTL variant doesn't support the merge of
-            MatMul + MultiThreshold into one layer. If you would like to have the RTL variant,
-            please set standalone_thresholds to True."""
-        )
-
-    # Matrix-vector operations
-    model = apply_if_relevant(
-        model,
-        ["XnorPopcountMatMul"],
-        to_hw.InferBinaryMatrixVectorActivation(),
-        "binary matmul layers",
-    )
-    model = apply_if_relevant(
-        model, ["MatMul"], to_hw.InferQuantizedMatrixVectorActivation(), "quantized matmul layers"
-    )
-    model = apply_if_relevant(
-        model, ["MatMul"], to_hw.InferVectorVectorActivation(), "vector-vector activation"
-    )
-
-    # Input quantization (if any) - high-bitwidth MultiThreshold and Quant as Requant,
-    # low-bitwidth MultiThreshold as Thresholding
+    # Activations, always layers of their own: high-bitwidth MultiThreshold
+    # and Quant as Requant, low-bitwidth MultiThreshold as Thresholding
     model = apply_if_relevant(
         model,
         ["MultiThreshold", "Quant"],
         to_hw.InferRequantLayer(bitwidth_threshold=cfg.requant_bitwidth_threshold),
-        "high-bitwidth input quantization as requant",
+        "high-bitwidth quantization as requant",
     )
     model = apply_if_relevant(
         model, ["MultiThreshold"], to_hw.InferThresholdingLayer(), "threshold layers"
@@ -647,9 +643,8 @@ def step_convert_to_hw(model: ModelWrapper, cfg: DataflowBuildConfig):
         to_hw.InferPool(),
         "pooling layers",
     )
-    model = apply_if_relevant(model, ["Im2Col"], to_hw.InferConvInpGen(), "conv input generator")
     # Remove a flatten-into-FC pattern (standalone flatten between two dataflow
-    # nodes, or a [0,3,1,2] transpose+flatten absorbed into the following MVAU).
+    # nodes, or a [0,3,1,2] transpose+flatten absorbed into the following DotProd).
     # The transform is fully self-gating and a no-op unless the exact pattern is
     # present. Runs before InferShuffle so
     # genuinely-absorbable transposes are eliminated rather than turned into
@@ -750,7 +745,7 @@ def step_convert_to_hw(model: ModelWrapper, cfg: DataflowBuildConfig):
     return model
 
 
-def step_create_dataflow_partition(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_create_dataflow_partition(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Separate consecutive groups of HWCustomOp nodes into StreamingDataflowPartition
     nodes, which point to a separate ONNX file. Dataflow accelerator synthesis
     can only be performed on those HWCustomOp sub-graphs."""
@@ -783,7 +778,7 @@ def step_create_dataflow_partition(model: ModelWrapper, cfg: DataflowBuildConfig
     return model
 
 
-def step_specialize_layers(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_specialize_layers(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Convert HW nodes to either an HLS or RTL variant of the node. HW nodes
     get converted either based on pre-determined rules (details can be found
     in `specialize_layers` source code) or the user provides a configuration file
@@ -795,14 +790,15 @@ def step_specialize_layers(model: ModelWrapper, cfg: DataflowBuildConfig):
         model = model.transform(
             ApplyConfig(cfg.specialize_layers_config_file, apply_to_subgraphs=True)
         )
-    model = model.transform(SpecializeLayers(cfg._resolve_fpga_part()))
+    fabric_max_bits = 16 if cfg.fabric_dotp_max_bits is None else cfg.fabric_dotp_max_bits
+    model = model.transform(SpecializeLayers(cfg._resolve_fpga_part(), fabric_max_bits))
     model = model.transform(GiveUniqueNodeNames())
     model = model.transform(InferShapes())
     model = model.transform(InferDataTypes())
     return model
 
 
-def step_transpose_decomposition(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_transpose_decomposition(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Decomposes a Shuffle into a chain of InnerShuffle and OuterShuffles that
     can be specialised into hardware operators.
     This should be executed after the folding has been configured.
@@ -833,7 +829,7 @@ def step_transpose_decomposition(model: ModelWrapper, cfg: DataflowBuildConfig):
     return model
 
 
-def step_target_fps_parallelization(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_target_fps_parallelization(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """If target_fps was specified, use the SetFolding transformation to determine
     parallelization attributes. The auto-generated config will be saved under
     auto_folding_config.json under the outputs, which can serve as a basis for
@@ -860,7 +856,8 @@ def step_target_fps_parallelization(model: ModelWrapper, cfg: DataflowBuildConfi
         hw_attrs = [
             "PE",
             "SIMD",
-            "parallel_window",
+            "TH",
+            "Lanes",
             "ram_style",
             "resType",
             "mem_mode",
@@ -881,7 +878,7 @@ def step_target_fps_parallelization(model: ModelWrapper, cfg: DataflowBuildConfi
     return model
 
 
-def check_shell_clk2x_support(model: ModelWrapper, cfg: DataflowBuildConfig):
+def check_shell_clk2x_support(model: ModelWrapper, cfg: DataflowBuildConfig) -> None:
     """Fail early if a bitfile is requested from a shell flow that cannot provide
     the phase-aligned ap_clk2x of double-pumped nodes. Runs before any hardware
     generation.
@@ -940,7 +937,7 @@ def check_shell_clk2x_support(model: ModelWrapper, cfg: DataflowBuildConfig):
         )
 
 
-def step_apply_folding_config(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_apply_folding_config(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Apply the folding configuration file onto the model to set folding (parallelization)
     and other attributes, if config file is specified."""
 
@@ -961,7 +958,7 @@ def step_apply_folding_config(model: ModelWrapper, cfg: DataflowBuildConfig):
     return model
 
 
-def step_generate_estimate_reports(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_generate_estimate_reports(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     "Generate per-layer resource and cycle estimates using analytical models."
 
     if DataflowOutputType.ESTIMATE_REPORTS in cfg.generate_outputs:
@@ -1040,7 +1037,9 @@ def step_generate_estimate_reports(model: ModelWrapper, cfg: DataflowBuildConfig
     return model
 
 
-def step_minimize_bit_width_datatype_only(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_minimize_bit_width_datatype_only(
+    model: ModelWrapper, cfg: DataflowBuildConfig
+) -> ModelWrapper:
     """First pass: datatype-based bit width minimization before specialization.
 
     Always runs (ignores cfg.minimize_bit_width) because specialization needs
@@ -1053,7 +1052,7 @@ def step_minimize_bit_width_datatype_only(model: ModelWrapper, cfg: DataflowBuil
     return model
 
 
-def step_minimize_bit_width(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_minimize_bit_width(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Second pass: bit width minimization after folding decisions.
 
     Uses value-based minimization where safe, datatype-based otherwise (e.g.,
@@ -1101,7 +1100,7 @@ def step_minimize_bit_width(model: ModelWrapper, cfg: DataflowBuildConfig):
     return model
 
 
-def step_hw_codegen(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_hw_codegen(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Generate Vitis HLS code to prepare HLSBackend nodes for IP generation.
     And fills RTL templates for RTLBackend nodes."""
     check_shell_clk2x_support(model, cfg)
@@ -1119,7 +1118,7 @@ def step_hw_codegen(model: ModelWrapper, cfg: DataflowBuildConfig):
     return model
 
 
-def step_hw_ipgen(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_hw_ipgen(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Run Vitis HLS synthesis on generated code for HLSBackend nodes,
     in order to generate IP blocks. For RTL nodes this step does not do anything."""
     model = model.transform(HLSSynthIP(cfg._resolve_fpga_part()))
@@ -1176,7 +1175,7 @@ def step_hw_ipgen(model: ModelWrapper, cfg: DataflowBuildConfig):
     return model
 
 
-def step_set_fifo_depths(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_set_fifo_depths(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """
     Depending on the auto_fifo_depths setting, do one of the following:
     * if auto_fifo_depths=True:  Run the appropriate auto-sizing transformation
@@ -1276,8 +1275,6 @@ def step_set_fifo_depths(model: ModelWrapper, cfg: DataflowBuildConfig):
             model = model.transform(SpecializeLayers(cfg._resolve_fpga_part()))
             model = model.transform(GiveUniqueNodeNames())
             model = model.transform(GiveReadableTensorNames())
-            if cfg.default_swg_exception:
-                model = model.transform(CapConvolutionFIFODepths())
 
         elif strategy == "largefifo_rtlsim":
             # InsertAndSetFIFODepths cannot simulate a FINNLoop in its stitched
@@ -1298,12 +1295,11 @@ def step_set_fifo_depths(model: ModelWrapper, cfg: DataflowBuildConfig):
                 InsertAndSetFIFODepths(
                     cfg._resolve_fpga_part(),
                     cfg._resolve_hls_clk_period(),
-                    swg_exception=cfg.default_swg_exception,
                     fifosim_input_throttle=cfg.fifosim_input_throttle,
-                    cfg_n_inferences=cfg.fifosim_n_inferences,
+                    cfg_n_inferences=_fifosim_n_inferences(cfg),
                     debug_log_dir=(_fifo_debug_live_dir(cfg) if cfg.debug_fifo else None),
-                    fifo_log_verbose=cfg.fifo_log_verbose,
-                    fifo_log_flush_cycles=cfg.fifo_log_flush_cycles,
+                    fifo_log_verbose=_fifo_log_settings(cfg)[0],
+                    fifo_log_flush_cycles=_fifo_log_settings(cfg)[1],
                 )
             )
             snapshot_fifo_logs(cfg, "fifo_sizing")
@@ -1333,7 +1329,8 @@ def step_set_fifo_depths(model: ModelWrapper, cfg: DataflowBuildConfig):
     hw_attrs = [
         "PE",
         "SIMD",
-        "parallel_window",
+        "TH",
+        "Lanes",
         "ram_style",
         "depth",
         "resType",
@@ -1368,7 +1365,7 @@ def step_set_fifo_depths(model: ModelWrapper, cfg: DataflowBuildConfig):
     return model
 
 
-def step_create_stitched_ip(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_create_stitched_ip(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Create stitched IP for a graph after all HLS IP blocks have been generated.
     Depends on the DataflowOutputType.STITCHED_IP output product."""
 
@@ -1391,11 +1388,19 @@ def step_create_stitched_ip(model: ModelWrapper, cfg: DataflowBuildConfig):
             vivado_stitch_proj = model.get_metadata_prop("vivado_stitch_proj")
             ooc_res_dict = parse_ooc_synth_results(vivado_stitch_proj)
             if ooc_res_dict is not None:
+                # Call AnnotateCycles before dataflow_performance !
+                model = model.transform(AnnotateCycles())
                 # Calculate estimated throughput from fmax and cycle analysis
                 estimate_network_performance = model.analysis(dataflow_performance)
+                max_cycles = estimate_network_performance["max_cycles"]
                 n_clock_cycles_per_sec = float(ooc_res_dict["fmax_mhz"]) * (10**6)
-                est_fps = n_clock_cycles_per_sec / estimate_network_performance["max_cycles"]
-                ooc_res_dict["estimated_throughput_fps"] = est_fps
+                if max_cycles > 0:
+                    ooc_res_dict["estimated_throughput_fps"] = n_clock_cycles_per_sec / max_cycles
+                else:
+                    log.warning(
+                        "No cycle estimates available, skipping throughput estimation in "
+                        "OOC synthesis report."
+                    )
 
                 model.set_metadata_prop("res_total_ooc_synth", str(ooc_res_dict))
                 # Write results to report directory
@@ -1463,7 +1468,7 @@ def step_create_stitched_ip(model: ModelWrapper, cfg: DataflowBuildConfig):
     return model
 
 
-def step_export_portable_rtl(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_export_portable_rtl(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Export a self-contained, portable RTL project.
 
     If STITCHED_IP was not requested, this step will run CreateStitchedIP
@@ -1506,7 +1511,7 @@ def step_export_portable_rtl(model: ModelWrapper, cfg: DataflowBuildConfig):
     return model
 
 
-def step_measure_rtlsim_performance(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_measure_rtlsim_performance(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Measure performance + latency of stitched-IP model in rtlsim (xsi).
     Depends on the DataflowOutputType.STITCHED_IP output product.
 
@@ -1564,7 +1569,7 @@ def step_measure_rtlsim_performance(model: ModelWrapper, cfg: DataflowBuildConfi
     return model
 
 
-def step_make_driver(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_make_driver(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Create a driver that can be used to interface the generated accelerator.
     Use DataflowBuildConfig to select PYNQ Python or C++ driver."""
 
@@ -1597,7 +1602,7 @@ def step_make_driver(model: ModelWrapper, cfg: DataflowBuildConfig):
     return model
 
 
-def step_synthesize_bitfile(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_synthesize_bitfile(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Synthesize a bitfile for the using the specified shell flow, using either
     Vivado or Vitis, to target the specified board."""
 
@@ -1609,6 +1614,7 @@ def step_synthesize_bitfile(model: ModelWrapper, cfg: DataflowBuildConfig):
         partition_model_dir = cfg.output_dir + "/intermediate_models/kernel_partitions"
         shell_flow_type = cfg._resolve_shell_flow_type()
         if shell_flow_type in (ShellFlowType.VIVADO_ZYNQ, ShellFlowType.VIVADO_VERSAL):
+            assert cfg.board is not None, "board must be set for a PYNQ shell"
             model = model.transform(
                 PYNQBuild(
                     cfg.board,
@@ -1691,7 +1697,7 @@ def step_synthesize_bitfile(model: ModelWrapper, cfg: DataflowBuildConfig):
     return model
 
 
-def step_deployment_package(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_deployment_package(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Create a deployment package including the driver and bitfile."""
 
     if DataflowOutputType.DEPLOYMENT_PACKAGE in cfg.generate_outputs:
@@ -1714,7 +1720,7 @@ def step_deployment_package(model: ModelWrapper, cfg: DataflowBuildConfig):
     return model
 
 
-def step_loop_rolling(model, cfg):
+def step_loop_rolling(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Roll a repeating sequence of layers into a loop. PyTorch metadata node hierarchy
     is used to indicate the loop structure."""
 
@@ -1736,6 +1742,7 @@ def step_loop_rolling(model, cfg):
             template_path = os.path.join(cfg.output_dir, "loop-body-template.onnx")
             loop_extraction = LoopExtraction(cfg.loop_body_hierarchy, template_path)
             model = model.transform(loop_extraction)
+            assert loop_extraction.loop_body_template is not None, "no loop body extracted"
             model = model.transform(LoopRolling(loop_extraction.loop_body_template))
     else:
         log.info("MLO not selected, skipping step_loop_rolling.")
@@ -1743,7 +1750,7 @@ def step_loop_rolling(model, cfg):
     return model
 
 
-def step_loop_body_set_fifo_depths(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_loop_body_set_fifo_depths(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Set FIFO depths for loop body model.
 
     This step is designed to be called on a loop body model (extracted from FINNLoop).
@@ -1779,13 +1786,12 @@ def step_loop_body_set_fifo_depths(model: ModelWrapper, cfg: DataflowBuildConfig
         InsertAndSetFIFODepths(
             cfg._resolve_fpga_part(),
             cfg._resolve_hls_clk_period(),
-            swg_exception=cfg.default_swg_exception,
             fifosim_input_throttle=cfg.fifosim_input_throttle,
-            cfg_n_inferences=cfg.fifosim_n_inferences,
+            cfg_n_inferences=_fifosim_n_inferences(cfg),
             debug_log_dir=(_fifo_debug_live_dir(cfg) if cfg.debug_fifo else None),
             debug_log_prefix=(loop_context + "_") if loop_context else "",
-            fifo_log_verbose=cfg.fifo_log_verbose,
-            fifo_log_flush_cycles=cfg.fifo_log_flush_cycles,
+            fifo_log_verbose=_fifo_log_settings(cfg)[0],
+            fifo_log_flush_cycles=_fifo_log_settings(cfg)[1],
         )
     )
     # snapshot per-FIFO debug logs for this loop body before the live dir is reused
@@ -1806,7 +1812,7 @@ def step_loop_body_set_fifo_depths(model: ModelWrapper, cfg: DataflowBuildConfig
     return model
 
 
-def step_loop_body_ipgen_and_stitch(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_loop_body_ipgen_and_stitch(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Run HLS synthesis and create stitched IP for loop body model.
 
     This step is designed to be called on a loop body model (extracted from FINNLoop).
@@ -1834,7 +1840,7 @@ def step_loop_body_ipgen_and_stitch(model: ModelWrapper, cfg: DataflowBuildConfi
     return model
 
 
-def step_assign_ddr_weight_offsets(model: ModelWrapper, cfg: DataflowBuildConfig):
+def step_assign_ddr_weight_offsets(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """MLO only: assign DDR address offsets for streamed weights.
 
     Must run before step_hw_codegen, because PrepareIP bakes the assigned

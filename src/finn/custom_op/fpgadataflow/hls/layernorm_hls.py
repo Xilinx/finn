@@ -7,6 +7,8 @@
 ############################################################################
 
 import numpy as np
+from onnx import GraphProto, NodeProto
+from typing import Any
 
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
 from finn.custom_op.fpgadataflow.layernorm import LayerNorm
@@ -21,21 +23,21 @@ class LayerNorm_hls(LayerNorm, HLSBackend):
     apply and is ignored.
     """
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {}
         my_attrs.update(LayerNorm.get_nodeattr_types(self))
         my_attrs.update(HLSBackend.get_nodeattr_types(self))
         return my_attrs
 
-    def global_includes(self):
+    def global_includes(self) -> None:
         self.code_gen_dict["$GLOBALS$"] = [
             '#include "layernorm.hpp"',
         ]
 
-    def defines(self, var):
+    def defines(self, var: str) -> None:
         simd = self.get_nodeattr("SIMD")
         idtype = self.get_input_datatype()
         n = self.get_nodeattr("ifm_dim")[-1]
@@ -48,10 +50,10 @@ class LayerNorm_hls(LayerNorm, HLSBackend):
            """
         ]
 
-    def docompute(self):
+    def docompute(self) -> None:
         self.code_gen_dict["$DOCOMPUTE$"] = ["layernorm<N>(in0_V, out0_V);"]
 
-    def blackboxfunction(self):
+    def blackboxfunction(self) -> None:
         self.code_gen_dict["$BLACKBOXFUNCTION$"] = [
             f"""
             void {self.onnx_node.name}(
@@ -61,7 +63,7 @@ class LayerNorm_hls(LayerNorm, HLSBackend):
             """
         ]
 
-    def pragmas(self):
+    def pragmas(self) -> None:
         self.code_gen_dict["$PRAGMAS$"] = [
             """
             #pragma HLS interface AXIS port=in0_V
@@ -74,10 +76,10 @@ class LayerNorm_hls(LayerNorm, HLSBackend):
             """
         ]
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         HLSBackend.execute_node(self, context, graph)
 
-    def timeout_value(self):
+    def timeout_value(self) -> None:
         """Set timeout value for HLS functions defined for one clock cycle"""
         timeout_value = max(np.prod(self.get_normal_input_shape()), 100)
         self.code_gen_dict["$TIMEOUT_VALUE$"] = [str(timeout_value)]

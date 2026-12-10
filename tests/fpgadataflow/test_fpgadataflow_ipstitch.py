@@ -58,25 +58,23 @@ from finn.util.basic import (
     vitis_default_platform,
     vitis_part_map,
 )
-from finn.util.test import load_test_checkpoint_or_skip
+from finn.util.paths import scratch
 from finn.util.vivado import parse_ooc_synth_results
+from finn_test_helpers import load_test_checkpoint_or_skip
 
 test_pynq_board = "AUP-ZU3_8GB"
 test_fpga_part = pynq_part_map[test_pynq_board]
 
-ip_stitch_model_dir = os.environ["FINN_BUILD_DIR"]
+ip_stitch_model_dir = str(scratch())
 
 
 def create_one_fc_model(mem_mode="internal_embedded"):
-    # create a model with a MatrixVectorActivation instance with no activation
+    # create a model with one FC DotProd layer
     # the wider range of the full accumulator makes debugging a bit easier
     wdt = DataType["INT2"]
     idt = DataType["INT32"]
     odt = DataType["INT32"]
     m = 4
-    no_act = 1
-
-    actval = 0
     simd = 4
     pe = 4
 
@@ -84,21 +82,21 @@ def create_one_fc_model(mem_mode="internal_embedded"):
     outp = helper.make_tensor_value_info("outp", TensorProto.FLOAT, [1, m])
 
     fc0 = helper.make_node(
-        "MVAU_hls",
+        "DotProd_hls",
         ["inp", "w0"],
         ["outp"],
         domain="finn.custom_op.fpgadataflow.hls",
         backend="fpgadataflow",
-        MW=m,
-        MH=m,
+        Kind="fc",
+        IFMChannels=m,
+        OFMChannels=m,
         SIMD=simd,
         PE=pe,
         inputDataType=idt.name,
         weightDataType=wdt.name,
         outputDataType=odt.name,
-        ActVal=actval,
-        noActivation=no_act,
         mem_mode=mem_mode,
+        resType="lut",
     )
 
     graph = helper.make_graph(nodes=[fc0], name="fclayer_graph", inputs=[inp], outputs=[outp])
@@ -119,14 +117,11 @@ def create_one_fc_model(mem_mode="internal_embedded"):
 
 
 def create_two_fc_model(mem_mode="internal_decoupled"):
-    # create a model with two MatrixVectorActivation instances
+    # create a model with two FC DotProd layers
     wdt = DataType["INT2"]
     idt = DataType["INT32"]
     odt = DataType["INT32"]
     m = 4
-    actval = 0
-    no_act = 1
-
     pe = 2
     simd = 2
 
@@ -135,38 +130,36 @@ def create_two_fc_model(mem_mode="internal_decoupled"):
     outp = helper.make_tensor_value_info("outp", TensorProto.FLOAT, [1, m])
 
     fc0 = helper.make_node(
-        "MVAU_hls",
+        "DotProd_hls",
         ["inp", "w0"],
         ["mid"],
         domain="finn.custom_op.fpgadataflow.hls",
         backend="fpgadataflow",
-        MW=m,
-        MH=m,
+        Kind="fc",
+        IFMChannels=m,
+        OFMChannels=m,
         SIMD=simd,
         PE=pe,
         inputDataType=idt.name,
         weightDataType=wdt.name,
         outputDataType=odt.name,
-        ActVal=actval,
-        noActivation=no_act,
         mem_mode=mem_mode,
     )
 
     fc1 = helper.make_node(
-        "MVAU_hls",
+        "DotProd_hls",
         ["mid", "w1"],
         ["outp"],
         domain="finn.custom_op.fpgadataflow.hls",
         backend="fpgadataflow",
-        MW=m,
-        MH=m,
+        Kind="fc",
+        IFMChannels=m,
+        OFMChannels=m,
         SIMD=simd,
         PE=pe,
         inputDataType=idt.name,
         weightDataType=wdt.name,
         outputDataType=odt.name,
-        ActVal=actval,
-        noActivation=no_act,
         mem_mode=mem_mode,
     )
 
@@ -222,7 +215,7 @@ def test_fpgadataflow_ipstitch_gen_model(mem_mode):
     model = model.transform(GiveUniqueNodeNames())
     model = model.transform(PrepareIP(test_fpga_part, 5))
     model = model.transform(HLSSynthIP())
-    assert model.graph.node[0].op_type == "MVAU_hls"
+    assert model.graph.node[0].op_type == "DotProd_hls"
     assert model.graph.node[-1].op_type == "TLastMarker_rtl"
     model.save(ip_stitch_model_dir + "/test_fpgadataflow_ipstitch_gen_model_%s.onnx" % mem_mode)
 
@@ -304,7 +297,7 @@ def test_fpgadataflow_ipstitch_iodma_floorplan():
         pid = node_inst.get_nodeattr("partition_id")
         if node.op_type == "IODMA_hls":
             iodma_partitions.add(pid)
-        elif node.op_type in ("MVAU_hls", "MVAU_rtl"):
+        elif node.op_type in ("DotProd_hls", "DotProd_rtl"):
             compute_partitions.add(pid)
     # Each IODMA (input + output) gets its own partition
     assert len(iodma_partitions) == 2, f"Expected 2 IODMA partitions, got {iodma_partitions}"
@@ -317,7 +310,7 @@ def test_fpgadataflow_ipstitch_iodma_floorplan():
 
 
 def create_iodma_dwc_model():
-    # single MVAU with external weights whose input, weight and output stream
+    # single DotProd with external weights whose input, weight and output stream
     # widths all differ from the DMA interface width (max_intfwidth=32):
     # input 2 x INT8 = 16 bit, weights 2 x 2 x INT2 = 8 bit, output 2 x INT32 = 64 bit
     wdt = DataType["INT2"]
@@ -331,20 +324,19 @@ def create_iodma_dwc_model():
     outp = helper.make_tensor_value_info("outp", TensorProto.FLOAT, [1, m])
 
     fc0 = helper.make_node(
-        "MVAU_hls",
+        "DotProd_hls",
         ["inp", "w0"],
         ["outp"],
         domain="finn.custom_op.fpgadataflow.hls",
         backend="fpgadataflow",
-        MW=m,
-        MH=m,
+        Kind="fc",
+        IFMChannels=m,
+        OFMChannels=m,
         SIMD=simd,
         PE=pe,
         inputDataType=idt.name,
         weightDataType=wdt.name,
         outputDataType=odt.name,
-        ActVal=0,
-        noActivation=1,
         mem_mode="external",
     )
 
@@ -374,17 +366,17 @@ def test_fpgadataflow_ipstitch_iodma_dwc_floorplan():
     assert len(dwc_nodes) == 3, "Expected one DWC per IODMA"
     attached = {get_attached_iodma(model, n).name for n in dwc_nodes}
     assert attached == {n.name for n in dma_nodes}, "Each IODMA needs its own attached DWC"
-    # the MVAU is fed by DWCs on both inputs and feeds a DWC on its output
-    mvau = model.get_nodes_by_op_type("MVAU_hls")[0]
-    for in_tensor in mvau.input:
+    # the DotProd is fed by DWCs on both inputs and feeds a DWC on its output
+    dotp = model.get_nodes_by_op_type("DotProd_hls")[0]
+    for in_tensor in dotp.input:
         assert model.find_producer(in_tensor) in dwc_nodes
-    assert model.find_consumer(mvau.output[0]) in dwc_nodes
+    assert model.find_consumer(dotp.output[0]) in dwc_nodes
 
-    # each DWC shares the partition (and SLR) of its IODMA, the MVAU is separate
+    # each DWC shares the partition (and SLR) of its IODMA, the DotProd is separate
     model = model.transform(Floorplan())
     # transform() returns a copy, so look the nodes up again
     dwc_nodes = [n for n in model.graph.node if n.op_type.startswith("StreamingDataWidthConverter")]
-    mvau = model.get_nodes_by_op_type("MVAU_hls")[0]
+    dotp = model.get_nodes_by_op_type("DotProd_hls")[0]
     dma_partitions = set()
     for dwc in dwc_nodes:
         dwc_inst = getCustomOp(dwc)
@@ -393,9 +385,9 @@ def test_fpgadataflow_ipstitch_iodma_dwc_floorplan():
         assert dwc_inst.get_nodeattr("slr") == dma_inst.get_nodeattr("slr")
         dma_partitions.add(dma_inst.get_nodeattr("partition_id"))
     assert len(dma_partitions) == 3, "Each IODMA needs its own partition"
-    assert getCustomOp(mvau).get_nodeattr("partition_id") not in dma_partitions
+    assert getCustomOp(dotp).get_nodeattr("partition_id") not in dma_partitions
 
-    # the compute partition holds only the MVAU, i.e. starts and ends with a compute node;
+    # the compute partition holds only the DotProd, i.e. starts and ends with a compute node;
     # DMA partitions keep the IODMA first (input, weights) or last (output) as the
     # driver generation expects
     parent = model.transform(CreateDataflowPartition())
@@ -409,7 +401,7 @@ def test_fpgadataflow_ipstitch_iodma_dwc_floorplan():
         [
             ["IODMA_hls", "StreamingDataWidthConverter"],
             ["IODMA_hls", "StreamingDataWidthConverter"],
-            ["MVAU_hls"],
+            ["DotProd_hls"],
             ["StreamingDataWidthConverter", "IODMA_hls"],
         ]
     )
@@ -426,8 +418,8 @@ def test_fpgadataflow_ipstitch_iodma_dwc_floorplan():
 @pytest.mark.vivado
 @pytest.mark.vitis
 def test_fpgadataflow_ipstitch_vitis_end2end(board, period_ns, extw):
-    if "VITIS_PATH" not in os.environ:
-        pytest.skip("VITIS_PATH not set")
+    if "XILINX_VITIS" not in os.environ:
+        pytest.skip("XILINX_VITIS not set")
     test_dir = make_build_dir("test_fpgadataflow_ipstitch_vitis_")
     platform = vitis_default_platform[board]
     fpga_part = vitis_part_map[board]

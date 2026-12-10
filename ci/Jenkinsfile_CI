@@ -4,43 +4,52 @@ node('finn-build || built-in') {
         /* Let's make sure we have the repository cloned to our workspace */
         checkout scm
     }
+    // The release comes from the job's environment: XILINX_VIVADO names its Vivado
+    // installation, as the release's settings64.sh sets it.
+    if (!env.XILINX_VIVADO?.trim()) {
+        error('XILINX_VIVADO is not set: set it in the job to the Vivado installation to use, as its settings64.sh does (<root>/<release>/Vivado, or <root>/Vivado/<release> before 2025.1)')
+    }
     withEnv([
-        "FINN_XILINX_PATH=/proj/xbuilds/SWIP/2022.2_1014_8888/installs/lin64",
-        "FINN_XILINX_VERSION=2022.2",
-        "FINN_DOCKER_TAG=xilinx/finn:jenkins",
-        "FINN_HOST_BUILD_DIR=/scratch/users/finn_ci",
+        "FINN_RUNTIMES=xrt",
+        "FINN_BUILD_DIR=/scratch/users/finn_ci",
         "PLATFORM_REPO_PATHS=/opt/xilinx/platforms"
     ]){
+        String image
+        stage('Prepare environment') {
+            image = sh(returnStdout: true, script: 'PYTHONPATH=ci python3 -m finn_ci image build').trim()
+        }
+        withEnv(["FINN_IMAGE=${image}"]) {
         parallel firstBranch: {
             stage('Brevitas export') {
                 dir("${env.WORKSPACE}") {
-                sh("bash run-docker.sh pytest -mbrevitas_export")
+                sh("./ci/scripts/run.sh python -m pytest -mbrevitas_export")
                 }
             }
         }, secondBranch: {
             stage('Streamlining transformations') {
                 dir("${env.WORKSPACE}") {
-                sh("bash run-docker.sh pytest -mstreamline")
+                sh("./ci/scripts/run.sh python -m pytest -mstreamline")
                 }
             }
         }, thirdBranch: {
             stage('Util functions') {
                 dir("${env.WORKSPACE}") {
-                sh("bash run-docker.sh pytest -mutil")
+                sh("./ci/scripts/run.sh python -m pytest -mutil")
                 }
             }
         }, fourthBranch: {
             stage('General transformations') {
                 dir("${env.WORKSPACE}") {
-                sh("bash run-docker.sh pytest -mtransform")
+                sh("./ci/scripts/run.sh python -m pytest -mtransform")
                 }
             }
         }, fifthBranch: {
             stage('Fpgadataflow transformations and simulations') {
                 dir("${env.WORKSPACE}") {
-                sh("bash run-docker.sh pytest -mfpgadataflow")
+                sh("./ci/scripts/run.sh python -m pytest -mfpgadataflow")
                 }
             }
+        }
         }
     }
 }

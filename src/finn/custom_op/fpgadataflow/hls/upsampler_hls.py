@@ -26,6 +26,10 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+import numpy as np
+from onnx import GraphProto, NodeProto
+from typing import Any
+
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
 from finn.custom_op.fpgadataflow.upsampler import UpsampleNearestNeighbour
 from finn.util.data_packing import hls_datatype_str
@@ -38,19 +42,19 @@ class UpsampleNearestNeighbour_hls(UpsampleNearestNeighbour, HLSBackend):
     The layer expects square feature maps for the in and output.
     """
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {}
         my_attrs.update(UpsampleNearestNeighbour.get_nodeattr_types(self))
         my_attrs.update(HLSBackend.get_nodeattr_types(self))
         return my_attrs
 
-    def global_includes(self):
+    def global_includes(self) -> None:
         self.code_gen_dict["$GLOBALS$"] = ['#include "upsample.hpp"']
 
-    def defines(self, var):
+    def defines(self, var: str) -> None:
         CF = self.get_nodeattr("NumChannels") // self.get_nodeattr("SIMD")
         self.code_gen_dict["$DEFINES$"] = [
             """static constexpr unsigned HI = {};
@@ -66,12 +70,12 @@ class UpsampleNearestNeighbour_hls(UpsampleNearestNeighbour, HLSBackend):
             )
         ]
 
-    def docompute(self):
+    def docompute(self) -> None:
         self.code_gen_dict["$DOCOMPUTE$"] = [
             """upsample_nn<HI, HO, WI, WO, CF, CF>(in0_V, out0_V);"""
         ]
 
-    def blackboxfunction(self):
+    def blackboxfunction(self) -> None:
         input_elem_hls_type = hls_datatype_str(self.get_input_datatype())
         output_elem_hls_type = hls_datatype_str(self.get_output_datatype())
         i_n_elems = self.get_folded_input_shape()[-1]
@@ -87,5 +91,5 @@ class UpsampleNearestNeighbour_hls(UpsampleNearestNeighbour, HLSBackend):
             )
         ]
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         HLSBackend.execute_node(self, context, graph)

@@ -34,7 +34,8 @@ import numpy as np
 import os
 import shutil
 import subprocess
-import wget
+import urllib.request
+from pathlib import Path
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.infer_shapes import InferShapes
 
@@ -42,16 +43,14 @@ import finn.builder.build_dataflow as build
 import finn.builder.build_dataflow_config as build_cfg
 from finn.core.onnx_exec import execute_onnx
 from finn.util.basic import get_vivado_version, make_build_dir, robust_rmtree
-from finn.util.test import (
-    get_example_input,
-    load_test_checkpoint_or_skip,
-    stage_hw_deployment,
-)
+from finn.util.paths import scratch
+from finn.util.test import get_example_input
+from finn_test_helpers import load_test_checkpoint_or_skip, stage_hw_deployment
 
 target_clk_ns = 10
 # the CI hardware pipeline tests this board's bitfiles under ext_weights_build
 target_board = "AUP-ZU3_8GB"
-build_dir = os.environ["FINN_BUILD_DIR"]
+build_dir = str(scratch())
 onnx_zip_url = "https://github.com/Xilinx/finn-examples"
 onnx_zip_url += "/releases/download/v0.0.1a/onnx-models-bnn-pynq.zip"
 onnx_zip_local = build_dir + "/onnx-models-bnn-pynq.zip"
@@ -116,7 +115,9 @@ def to_driver_input(x, topology):
 @pytest.mark.parametrize("topology", ["cnv", "tfc"])
 def test_end2end_ext_weights_download(topology):
     if not os.path.isfile(onnx_zip_local):
-        wget.download(onnx_zip_url, out=onnx_zip_local)
+        # into a temporary name first, so a failed download leaves no partial zip
+        urllib.request.urlretrieve(onnx_zip_url, onnx_zip_local + ".part")
+        os.replace(onnx_zip_local + ".part", onnx_zip_local)
     assert os.path.isfile(onnx_zip_local)
     subprocess.check_output(["unzip", "-o", onnx_zip_local, "-d", onnx_dir_local])
     assert os.path.isfile(get_checkpoint_name("download", topology))
@@ -133,7 +134,7 @@ def test_end2end_ext_weights_build(topology):
         pytest.skip("AUP-ZU3 board requires at least Vivado 2024.1")
     model_file = get_checkpoint_name("download", topology)
     load_test_checkpoint_or_skip(model_file)
-    test_data = os.environ["FINN_ROOT"] + "/src/finn/qnn-data/test_ext_weights"
+    test_data = str(Path(__file__).parents[1] / "data" / "test_ext_weights")
     folding_config_file = test_data + "/" + topology + "-w2a2-extw.json"
     specialize_layers_config_file = test_data + "/specialize_layers_config_" + topology + ".json"
     output_dir = make_build_dir("test_end2end_" + topology + "_ext_weights_build")
@@ -146,7 +147,6 @@ def test_end2end_ext_weights_build(topology):
         output_dir=output_dir,
         enable_build_pdb_debug=False,
         verbose=True,
-        standalone_thresholds=True,
         folding_config_file=folding_config_file,
         specialize_layers_config_file=specialize_layers_config_file,
         synth_clk_period_ns=target_clk_ns,

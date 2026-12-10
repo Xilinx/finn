@@ -1,0 +1,30 @@
+{
+  "Defaults": {},
+  "Thresholding_0": {
+    "preferred_impl_style": "rtl"
+  },
+  "DotProd_0": {
+    "preferred_impl_style": "hls"
+  },
+  "Thresholding_1": {
+    "preferred_impl_style": "rtl"
+  },
+  "DotProd_1": {
+    "preferred_impl_style": "hls"
+  },
+  "Thresholding_2": {
+    "preferred_impl_style": "rtl"
+  },
+  "DotProd_2": {
+    "preferred_impl_style": "hls"
+  },
+  "Thresholding_3": {
+    "preferred_impl_style": "rtl"
+  },
+  "DotProd_3": {
+    "preferred_impl_style": "hls"
+  },
+  "HWTopK_0": {
+    "preferred_impl_style": "hls"
+  }
+}

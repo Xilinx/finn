@@ -16,9 +16,11 @@ import json
 import warnings
 
 # Protobuf onnx graph node type
-from onnx import AttributeProto
+from onnx import AttributeProto, GraphProto, NodeProto
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp, is_custom_op
 from qonnx.transformation.base import Transformation
+from typing import Any, Callable
 
 
 class ApplyConfig(Transformation):
@@ -44,16 +46,26 @@ class ApplyConfig(Transformation):
     would look up nodes with the wrong (flat) keys.
     """
 
-    def __init__(self, config, node_filter=lambda x: True, apply_to_subgraphs=False):
+    def __init__(
+        self,
+        config: dict[str, Any] | str,
+        node_filter: Callable[[NodeProto], bool] = lambda x: True,
+        apply_to_subgraphs: bool = False,
+    ) -> None:
         super().__init__()
         self.config = config
         self.node_filter = node_filter
         self.apply_to_subgraphs = apply_to_subgraphs
-        self.used_configurations = ["Defaults"]
-        self.missing_configurations = []
-        self.ignored_non_custom_configurations = []
+        self.used_configurations: list[str] = ["Defaults"]
+        self.missing_configurations: list[str] = []
+        self.ignored_non_custom_configurations: list[tuple[str, str]] = []
 
-    def configure_network(self, graph_proto, model_config, subgraph_hier):
+    def configure_network(
+        self,
+        graph_proto: GraphProto | ModelWrapper,
+        model_config: dict[str, Any],
+        subgraph_hier: str | None,
+    ) -> None:
         # Configure network - graph_proto can be a GraphProto or ModelWrapper
         # If it's a ModelWrapper, get the graph
         if hasattr(graph_proto, "graph"):
@@ -127,7 +139,7 @@ class ApplyConfig(Transformation):
                         new_hier = new_hier + "_" + attr.name
                         self.configure_network(attr.g, model_config, subgraph_hier=new_hier)
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         if isinstance(self.config, dict):
             model_config = self.config
         else:

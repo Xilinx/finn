@@ -34,6 +34,7 @@ from qonnx.transformation.general import GiveUniqueNodeNames
 from qonnx.util.basic import qonnx_make_model
 from unittest.mock import patch
 
+from finn import resources
 from finn.custom_op.fpgadataflow.rtl.thresholding_rtl import Thresholding_rtl
 from finn.transformation.fpgadataflow.create_stitched_ip import CreateStitchedIP
 from finn.transformation.fpgadataflow.export_portable_rtl import ExportPortableRTL
@@ -44,13 +45,11 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
-from finn.util.test import make_pumped_chain_model
+from finn_test_helpers import make_pumped_chain_model
 
 fpgapart = "xczu3eg-sfvc784-2-e"
 clk_ns = 5.0
-THRESHOLDING_XDC = os.path.join(
-    os.environ["FINN_ROOT"], "finn-rtllib/thresholding/hdl/thresholding.xdc"
-)
+THRESHOLDING_XDC = resources.join("rtllib", "thresholding/hdl/thresholding.xdc")
 # A constraint on the module thresholding for the tests: MAX_FANOUT_MODE on the
 # outputs of all its flip-flops, which every elaboration of the module has. MISS is
 # replaced by the cell filter (FD: flip-flops, or one that matches nothing).
@@ -359,7 +358,8 @@ def test_module_constraints_downstream(run_synth):
     with open(work_dir + "/consumer/consumer.runs/impl_1/runme.log") as f:
         impl_log = f.read()
     print("MODULE_CONSTRAINTS_REPLICAS", len(re.findall(r"_replica due to", impl_log)))
-    assert len(parsed_xdc_cells(impl_log, "thresholding")) == 1
+    # once for each of the two Thresholding_rtl nodes of the chain
+    assert len(parsed_xdc_cells(impl_log, "thresholding")) == 2
     assert len(parsed_xdc_cells(impl_log, "clk2x_domain")) == 1
     assert xdc_misses(impl_log) == []
     res = check_design(log)

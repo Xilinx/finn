@@ -38,6 +38,7 @@ import finn.builder.build_dataflow_steps as build_steps
 import finn.core.onnx_exec as oxe
 import finn.transformation.fpgadataflow.set_fifo_depths as set_fifo_depths
 import finn.util.rtlsim as rtlsim
+from finn import resources
 from finn.transformation.fpgadataflow import templates
 from finn.transformation.fpgadataflow.alveo_build import PrepareForLinking, VitisLink
 from finn.transformation.fpgadataflow.create_dataflow_partition import (
@@ -60,10 +61,10 @@ from finn.util.basic import (
 )
 from finn.util.fpgadataflow import find_clk2x_nodes
 from finn.util.launcher import run_tool
-from finn.util.test import bd_nets, cppsim_reference, make_pumped_chain_model
+from finn_test_helpers import bd_nets, cppsim_reference, make_pumped_chain_model
 
 parts = {"versal": "xcvc1902-vsva2197-2MP-e-S", "zu3": "xczu3eg-sfvc784-2-e"}
-CLK2X_GEN_TCL = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/clk2x_gen/clk2x_gen.tcl")
+CLK2X_GEN_TCL = resources.join("rtllib", "clk2x_gen/clk2x_gen.tcl")
 
 
 def run_vivado_tcl(tcl, prefix, files={}):
@@ -79,7 +80,7 @@ def run_vivado_tcl(tcl, prefix, files={}):
         replay=work_dir + "/check.sh",
     )
     # Read Vivado's own log rather than the transcript: a tool dispatcher may hand
-    # back the tool's standard output incompletely (finn-lsf copies the LSF job
+    # back the tool's standard output incompletely (a batch-farm wrapper copies the job
     # output before it is complete on NFS).
     with open(work_dir + "/vivado.log") as f:
         return f.read()
@@ -154,7 +155,7 @@ def test_clk2x_gen_mmcm_params():
 @pytest.mark.vivado
 @pytest.mark.slow
 def test_clk2x_gen_stitched_rtlsim(part):
-    """Stitched-IP rtlsim of the pumped MVAU chain with the generator against cppsim.
+    """Stitched-IP rtlsim of the pumped DotProd chain with the generator against cppsim.
     Simulation replaces the MMCM by ideal clocks (clk2x_domain), within the same
     source list that synthesis uses."""
     clk_ns = 10
@@ -181,7 +182,7 @@ def test_clk2x_gen_stitched_rtlsim(part):
 
     model.set_metadata_prop("exec_mode", "rtlsim")
     y = oxe.execute_onnx(model, {model.graph.input[0].name: x})[model.graph.output[0].name]
-    assert (y == y_ref).all(), "stitched-IP rtlsim of the pumped MVAU chain failed"
+    assert (y == y_ref).all(), "stitched-IP rtlsim of the pumped DotProd chain failed"
 
 
 # Analysis of a routed design: settings and reset of the generator's MMCM, the
@@ -506,7 +507,8 @@ def test_vitis_link_kernel_clocks():
     tmp_dir = make_build_dir("clk2x_gen_vitislink_")
     plain = {"clk": ["ap_clk"], "aximm": []}
     ext = {"clk": ["ap_clk"], "clk2x": ["ap_clk2x"], "aximm": []}
-    n = 4
+    # one kernel per node of the pumped chain
+    n = len(make_pumped_chain_model().graph.node)
 
     # no double pumping: hook, kernel frequency, no frequency scaling switch
     model = make_kernel_models(tmp_dir + "/a", [plain] * n, [None] * n)
@@ -516,7 +518,9 @@ def test_vitis_link_kernel_clocks():
     assert argv[argv.index("--kernel_frequency") + 1] == "200"
 
     # generators configured for the link frequency
-    model = make_kernel_models(tmp_dir + "/b", [plain] * n, [200.0, None, 200.0, None])
+    model = make_kernel_models(
+        tmp_dir + "/b", [plain] * n, [200.0, None] * (n // 2) + [None] * (n % 2)
+    )
     config, argv = run_vitis_link_config(model, period_ns=5.0)
     assert "OPT_DESIGN.TCL.PRE=" in config
     assert "[advanced]\nparam=compiler.enableAutoFrequencyScaling=false" in config
@@ -526,7 +530,9 @@ def test_vitis_link_kernel_clocks():
         )
 
     # ap_clk2x inputs: rejected without platform clocks, mapped with them
-    model = make_kernel_models(tmp_dir + "/d", [plain, ext, plain, ext], [None] * n)
+    model = make_kernel_models(
+        tmp_dir + "/d", [plain, ext] * (n // 2) + [plain] * (n % 2), [None] * n
+    )
     with pytest.raises(Exception, match="ap_clk2x input"):
         run_vitis_link_config(model, period_ns=6.4)
     config, argv = run_vitis_link_config(model, period_ns=6.4, clk2x_clock_ids=[2, 1])
@@ -534,7 +540,7 @@ def test_vitis_link_kernel_clocks():
     assert "OPT_DESIGN.TCL.PRE" not in config
     clocks = config.split("[clock]\n")[1].split("[")[0].split()
     assert len([c for c in clocks if c.startswith("id=2:") and c.endswith(".ap_clk")]) == n
-    assert len([c for c in clocks if c.startswith("id=1:") and c.endswith(".ap_clk2x")]) == 2
+    assert len([c for c in clocks if c.startswith("id=1:") and c.endswith(".ap_clk2x")]) == n // 2
     robust_rmtree(tmp_dir)
 
 
@@ -622,7 +628,7 @@ def test_clk2x_gen_gates_axi_lite_and_mm():
     model = model.transform(InsertIODMA(64))
     model = model.transform(InsertDWC())
     # no FIFOs: the testbench moves no data through the design (InsertFIFO rejects
-    # the sub-byte data between the IODMA-side width converters and the MVAUs)
+    # the sub-byte data between the IODMA-side width converters and the DotProds)
     model = model.transform(SpecializeLayers(fpgapart))
     model = model.transform(GiveUniqueNodeNames())
     model = model.transform(PrepareIP(fpgapart, clk_ns))
@@ -638,7 +644,7 @@ def test_clk2x_gen_gates_axi_lite_and_mm():
     proj = model.get_metadata_prop("vivado_stitch_proj")
     with open(proj + "/all_verilog_srcs.txt") as f:
         srcs = f.read().split()
-    tb = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/clk2x_gen/tb/clk2x_gate_tb.sv")
+    tb = resources.join("rtllib", "clk2x_gen/tb/clk2x_gate_tb.sv")
     sim_dir = make_build_dir("clk2x_gate_tb_")
     with open(sim_dir + "/tb.prj", "w") as f:
         for src in srcs + [tb]:
@@ -653,7 +659,7 @@ def test_clk2x_gen_gates_axi_lite_and_mm():
         f.write("verilog work %s\n" % glbl)
     # The transcript goes outside sim_dir: a tool dispatcher may run xelab in a
     # copy of its working directory and copy that back afterwards, which would
-    # replace the transcript written meanwhile by its stale copy (finn-lsf).
+    # replace the transcript written meanwhile by its stale copy (a batch-farm wrapper).
     log_dir = make_build_dir("clk2x_gate_tb_log_")
     run_tool(
         ["xelab", "-relax", "-prj", "tb.prj", "-L", "unisims_ver", "-L", "xpm"]
@@ -663,7 +669,7 @@ def test_clk2x_gen_gates_axi_lite_and_mm():
         transcript=log_dir + "/sim",
     )
     # Read the simulator's own log rather than the transcript: a tool dispatcher may
-    # hand back the tool's standard output incompletely (finn-lsf copies the LSF job
+    # hand back the tool's standard output incompletely (a batch-farm wrapper copies the job
     # output before it is complete on NFS), but it copies the working directory back.
     with open(sim_dir + "/xsim.log") as f:
         log = f.read()

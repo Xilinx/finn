@@ -1,0 +1,66 @@
+{
+  "Defaults": {},
+  "Thresholding_0": {
+    "preferred_impl_style": ""
+  },
+  "DotProd_0": {
+    "preferred_impl_style": "hls"
+  },
+  "Thresholding_1": {
+    "preferred_impl_style": ""
+  },
+  "DotProd_1": {
+    "preferred_impl_style": "hls"
+  },
+  "Thresholding_2": {
+    "preferred_impl_style": ""
+  },
+  "Pool_0": {
+    "preferred_impl_style": ""
+  },
+  "DotProd_2": {
+    "preferred_impl_style": "hls"
+  },
+  "Thresholding_3": {
+    "preferred_impl_style": ""
+  },
+  "DotProd_3": {
+    "preferred_impl_style": "hls"
+  },
+  "Thresholding_4": {
+    "preferred_impl_style": ""
+  },
+  "Pool_1": {
+    "preferred_impl_style": ""
+  },
+  "DotProd_4": {
+    "preferred_impl_style": "hls"
+  },
+  "Thresholding_5": {
+    "preferred_impl_style": ""
+  },
+  "DotProd_5": {
+    "preferred_impl_style": "hls"
+  },
+  "Thresholding_6": {
+    "preferred_impl_style": ""
+  },
+  "DotProd_6": {
+    "preferred_impl_style": "hls"
+  },
+  "Thresholding_7": {
+    "preferred_impl_style": ""
+  },
+  "DotProd_7": {
+    "preferred_impl_style": "hls"
+  },
+  "Thresholding_8": {
+    "preferred_impl_style": ""
+  },
+  "DotProd_8": {
+    "preferred_impl_style": "hls"
+  },
+  "HWTopK_0": {
+    "preferred_impl_style": ""
+  }
+}

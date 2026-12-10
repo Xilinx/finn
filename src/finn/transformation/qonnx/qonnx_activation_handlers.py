@@ -27,10 +27,12 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 import numpy as np
 from abc import ABC, abstractmethod
-from onnx import TensorProto, helper
+from numpy.typing import NDArray
+from onnx import NodeProto, TensorProto, helper
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
+from typing import Any
 
 np_default_dtype = np.float32
 
@@ -45,7 +47,7 @@ class QuantActBaseHandler(ABC):
     :type quant_node_index: `int`
     """
 
-    def __init__(self, model: ModelWrapper, quant_node, quant_node_index: int):
+    def __init__(self, model: ModelWrapper, quant_node: NodeProto, quant_node_index: int) -> None:
         """Base class constructor"""
         super().__init__()
         self._model = model
@@ -53,14 +55,14 @@ class QuantActBaseHandler(ABC):
         self._q_index = quant_node_index
 
     @classmethod
-    def valid_predecessor_op_types(self):
+    def valid_predecessor_op_types(self) -> list[str | None]:
         """Defines which op types the preceding node is allowed to have for
         this type of activation.
         """
         raise NotImplementedError()
 
     @abstractmethod
-    def _check_compatibility(self):
+    def _check_compatibility(self) -> None:
         """Check for compatibility with FINN.
         There are many more possible combinations of QONNX settings,
         than what is supported by FINN.
@@ -68,19 +70,19 @@ class QuantActBaseHandler(ABC):
         raise NotImplementedError()
 
     @abstractmethod
-    def _calculate_act_bias(self):
+    def _calculate_act_bias(self) -> NDArray[Any]:
         """Calculate the activation bias,
         which is introduced as an Add node behind the MultiThreshold node.
         """
         raise NotImplementedError()
 
     @abstractmethod
-    def _calculate_thresholds(self):
+    def _calculate_thresholds(self) -> NDArray[Any]:
         """Calculate the threshold array for the MultiThreshold node."""
         raise NotImplementedError()
 
     @abstractmethod
-    def _calculate_act_scale(self):
+    def _calculate_act_scale(self) -> NDArray[Any]:
         """Calculate the activation scale,
         which is introduced as a Mul node behind the Add node
         for the activation bias.
@@ -88,18 +90,18 @@ class QuantActBaseHandler(ABC):
         raise NotImplementedError()
 
     @abstractmethod
-    def _remove_activation_node(self, multi_threshold_node):
+    def _remove_activation_node(self, multi_threshold_node: NodeProto) -> None:
         """Remove the activation node in front of the Quant node."""
         raise NotImplementedError()
 
-    def _extract_output_datatype(self):
+    def _extract_output_datatype(self) -> str:
         """Get the output datatype for the MultiThreshold node."""
-        q_inst = getCustomOp(self._q_node)
+        q_inst: Any = getCustomOp(self._q_node)  # qonnx Quant op, no type stub
         dtype = q_inst.get_integer_datatype(self._model)
         dtype = dtype.name
         return dtype
 
-    def _get_channel_axis(self, tensor_name):
+    def _get_channel_axis(self, tensor_name: str) -> int | None:
         """Determine the channel axis of the Quant node from the SHAPE of its
         scale initializer, mirroring the numpy broadcasting that Quant/IntQuant
         use to apply the (possibly per-channel) scale. The scale shape is right-
@@ -129,7 +131,7 @@ class QuantActBaseHandler(ABC):
             )
         return nonunit_axes[0]
 
-    def _channel_axis_to_data_layout(self, channel_axis, ndim):
+    def _channel_axis_to_data_layout(self, channel_axis: int | None, ndim: int) -> str:
         """Map a channel axis (as derived from the scale shape) to a FINN data
         layout string for the MultiThreshold node. MultiThreshold only supports
         the channel dimension at axis 1 (channels-first) or the last axis
@@ -148,7 +150,7 @@ class QuantActBaseHandler(ABC):
             f"axis 1 nor the last axis; MultiThreshold cannot represent this layout."
         )
 
-    def calculate_node_parameters(self):
+    def calculate_node_parameters(self) -> dict[str, Any]:
         """Calculate all parameters required for replacing the QONNX style activation
         with a FINN style one.
         """
@@ -159,7 +161,7 @@ class QuantActBaseHandler(ABC):
             "mul_scale": self._calculate_act_scale(),
         }
 
-    def replace_quant_node(self):
+    def replace_quant_node(self) -> ModelWrapper:
         """Replace the given QONNX style activation with a FINN style one."""
 
         # Check that we actually support what the user is trying to do
@@ -260,7 +262,7 @@ class QuantActBaseHandler(ABC):
             if bias_scalar:
                 adder_bias = np.atleast_1d(adder_bias)
                 adder_bias = adder_bias[0]
-                add_shape = tuple()
+                add_shape: tuple[int, ...] = tuple()
                 if adder_bias == 0.0:
                     zero_bias = True
             else:
@@ -310,7 +312,7 @@ class QuantActBaseHandler(ABC):
             if scale_scalar:
                 mul_scale = np.atleast_1d(mul_scale)
                 mul_scale = mul_scale[0]
-                mul_shape = tuple()
+                mul_shape: tuple[int, ...] = tuple()
                 if mul_scale == 1.0:
                     unity_scale = True
             else:
@@ -361,15 +363,15 @@ class QuantReluHandler(QuantActBaseHandler):
     dialect to the FINN ONNX dialect."""
 
     @classmethod
-    def valid_predecessor_op_types(self):
+    def valid_predecessor_op_types(self) -> list[str | None]:
         return [
             "Relu",
             "Selu",
         ]
 
-    def _check_compatibility(self):
+    def _check_compatibility(self) -> None:
         if self._q_node.op_type == "Quant":
-            q_inst = getCustomOp(self._q_node)
+            q_inst: Any = getCustomOp(self._q_node)  # qonnx Quant op, no type stub
             narrow = q_inst.get_nodeattr("narrow")
             signed = q_inst.get_nodeattr("signed")
             if not self._model.get_initializer(self._q_node.input[2]) == 0:
@@ -390,7 +392,7 @@ class QuantReluHandler(QuantActBaseHandler):
         else:
             raise RuntimeError("Got an unexpected quantizer node type")
 
-    def _calculate_act_bias(self):
+    def _calculate_act_bias(self) -> NDArray[Any]:
         # No bias allowed for Relu activations, see: https://github.com/Xilinx/
         # brevitas/blob/a5bfd6dc5e030f0047ac1ee47932b60e8e873e17/src/brevitas/
         # export/onnx/finn/handler/act.py#L48
@@ -400,9 +402,9 @@ class QuantReluHandler(QuantActBaseHandler):
             bias = np.array([0.0], dtype=np_default_dtype)
         elif act_node.op_type == "Selu":
             # Gather parameters
-            q_inst = getCustomOp(self._q_node)
+            q_inst: Any = getCustomOp(self._q_node)  # qonnx Quant op, no type stub
             if self._q_node.op_type == "Quant":
-                bit_width = self._model.get_initializer(self._q_node.input[3])
+                bit_width = self._model.get_initializer(self._q_node.input[3]).item()
                 narrow = q_inst.get_nodeattr("narrow")
             elif self._q_node.op_type == "BipolarQuant":
                 bit_width = 1.0
@@ -421,10 +423,10 @@ class QuantReluHandler(QuantActBaseHandler):
                 bias = np.array([min_non_scaled_val], dtype=np_default_dtype)
         return bias
 
-    def _calculate_thresholds(self):
+    def _calculate_thresholds(self) -> NDArray[Any]:
         # Gather parameters
         if self._q_node.op_type == "Quant":
-            bit_width = self._model.get_initializer(self._q_node.input[3])
+            bit_width = self._model.get_initializer(self._q_node.input[3]).item()
         elif self._q_node.op_type == "BipolarQuant":
             bit_width = 1.0
         else:
@@ -452,7 +454,7 @@ class QuantReluHandler(QuantActBaseHandler):
                     thresholds[c][t] = min_threshold[c] + step[c] * t
 
         elif act_node.op_type == "Selu":
-            q_inst = getCustomOp(self._q_node)
+            q_inst: Any = getCustomOp(self._q_node)  # qonnx Quant op, no type stub
             narrow = q_inst.get_nodeattr("narrow")
             if narrow:
                 num_distinct_values = 2**bit_width - 1
@@ -499,7 +501,7 @@ class QuantReluHandler(QuantActBaseHandler):
 
         return thresholds
 
-    def _calculate_act_scale(self):
+    def _calculate_act_scale(self) -> NDArray[Any]:
         # Gather parameters
         quant_scale = self._model.get_initializer(self._q_node.input[1])
         # Calculate scale, see: https://github.com/Xilinx/brevitas/blob/
@@ -508,7 +510,7 @@ class QuantReluHandler(QuantActBaseHandler):
         scale = quant_scale
         return scale
 
-    def _remove_activation_node(self, multi_threshold_node):
+    def _remove_activation_node(self, multi_threshold_node: NodeProto) -> None:
         # Find the activation node
         act_node = self._model.find_direct_predecessors(self._q_node)
         if act_node is None:
@@ -537,7 +539,7 @@ class QuantIdentityHandler(QuantActBaseHandler):
     """
 
     @classmethod
-    def valid_predecessor_op_types(self):
+    def valid_predecessor_op_types(self) -> list[str | None]:
         return [
             "BatchNormalization",
             "Sub",
@@ -548,7 +550,7 @@ class QuantIdentityHandler(QuantActBaseHandler):
             None,
         ]
 
-    def _check_compatibility(self):
+    def _check_compatibility(self) -> None:
         # Gather parameters to check
         if self._q_node.op_type == "Quant":
             if not self._model.get_initializer(self._q_node.input[2]) == 0:
@@ -566,11 +568,11 @@ class QuantIdentityHandler(QuantActBaseHandler):
         else:
             raise RuntimeError("Got an unexpected quantizer node type")
 
-    def _calculate_act_bias(self):
+    def _calculate_act_bias(self) -> NDArray[Any]:
         # Gather parameters
-        q_inst = getCustomOp(self._q_node)
+        q_inst: Any = getCustomOp(self._q_node)  # qonnx Quant op, no type stub
         if self._q_node.op_type == "Quant":
-            bit_width = self._model.get_initializer(self._q_node.input[3])
+            bit_width = self._model.get_initializer(self._q_node.input[3]).item()
             narrow = q_inst.get_nodeattr("narrow")
             signed = q_inst.get_nodeattr("signed")
         elif self._q_node.op_type == "BipolarQuant":
@@ -593,12 +595,12 @@ class QuantIdentityHandler(QuantActBaseHandler):
             bias = np.array([min_non_scaled_val], dtype=np_default_dtype)
         return bias
 
-    def _calculate_thresholds(self):
+    def _calculate_thresholds(self) -> NDArray[Any]:
         # Gather parameters
         quant_scale = self._model.get_initializer(self._q_node.input[1])
-        q_inst = getCustomOp(self._q_node)
+        q_inst: Any = getCustomOp(self._q_node)  # qonnx Quant op, no type stub
         if self._q_node.op_type == "Quant":
-            bit_width = self._model.get_initializer(self._q_node.input[3])
+            bit_width = self._model.get_initializer(self._q_node.input[3]).item()
             narrow = q_inst.get_nodeattr("narrow")
             signed = q_inst.get_nodeattr("signed")
         elif self._q_node.op_type == "BipolarQuant":
@@ -665,10 +667,10 @@ class QuantIdentityHandler(QuantActBaseHandler):
 
             return thresholds
 
-    def _calculate_act_scale(self):
+    def _calculate_act_scale(self) -> NDArray[Any]:
         # Gather parameters
         if self._q_node.op_type == "Quant":
-            bit_width = self._model.get_initializer(self._q_node.input[3])
+            bit_width = self._model.get_initializer(self._q_node.input[3]).item()
         elif self._q_node.op_type == "BipolarQuant":
             bit_width = 1.0
         else:
@@ -685,6 +687,6 @@ class QuantIdentityHandler(QuantActBaseHandler):
             scale = quant_scale * 2
         return scale
 
-    def _remove_activation_node(self, multi_threshold_node):
+    def _remove_activation_node(self, multi_threshold_node: NodeProto) -> None:
         # The Quant identity activation has per definition no explicit activation node
         return

@@ -28,11 +28,12 @@
 
 import os
 import re
+import shutil
 from dataclasses import dataclass
-from typing import Iterable, Mapping, Optional, Tuple, Union
+from typing import Any, Iterable, Mapping, Optional, Tuple, Union
 
 
-def _parse_vivado_utilization_report(report_path):
+def _parse_vivado_utilization_report(report_path: str) -> dict[str, int]:
     """Parse a Vivado utilization report file to extract resource counts.
 
     The utilization report has a table format with | delimiters. We look for
@@ -73,8 +74,8 @@ def _parse_vivado_utilization_report(report_path):
             r"^\|\s*Slice Registers\s*\|",
             r"^\|\s*Register as Flip Flop\s*\|",
         ],
-        # DSP patterns - generic to match DSP48E1, DSP48E2, DSP58, etc.
-        "DSP": [r"^\|\s*DSPs\s*\|", r"^\|\s*DSP48E\d*\s*\|", r"^\|\s*DSP58\s*\|"],
+        # Match DSP header, e.g. "DSPs" for UltraScale+ or "DSP Slices" for Versal.
+        "DSP": [r"^\|\s*DSPs\s*\|", r"^\|\s*DSP Slices\s*\|"],
         # BRAM patterns - provide raw counts, users can calculate combined BRAM if needed
         # RAMB36/FIFO* is the 36K count
         # RAMB18 is the 18K count
@@ -107,7 +108,7 @@ def _parse_vivado_utilization_report(report_path):
     return ret
 
 
-def _parse_vivado_timing_report(report_path):
+def _parse_vivado_timing_report(report_path: str) -> dict[str, float]:
     """Parse a Vivado timing summary report to extract WNS.
 
     Args:
@@ -145,7 +146,7 @@ def _parse_vivado_timing_report(report_path):
     return ret
 
 
-def _parse_vivado_power_report(report_path):
+def _parse_vivado_power_report(report_path: str) -> dict[str, float]:
     """Parse a Vivado power report to extract total on-chip power.
 
     Args:
@@ -181,7 +182,7 @@ def _parse_vivado_power_report(report_path):
     return ret
 
 
-def _parse_ooc_metadata(metadata_path):
+def _parse_ooc_metadata(metadata_path: str) -> dict[str, float | str]:
     """Parse the OOC metadata file for clock period and Vivado version.
 
     Args:
@@ -193,7 +194,7 @@ def _parse_ooc_metadata(metadata_path):
     if not os.path.exists(metadata_path):
         return {}
 
-    ret = {}
+    ret: dict[str, float | str] = {}
     with open(metadata_path, "r") as f:
         for line in f:
             if "=" in line:
@@ -217,17 +218,29 @@ def synth_ooc_utilization(
     counts as parsed by ``_parse_vivado_utilization_report`` (LUT, LUTRAM, SRL,
     FF, DSP, BRAM_18K, BRAM_36K, URAM).
 
-    ``sources`` are SystemVerilog files; ``generics`` override parameters of
-    ``top`` (strings are passed quoted). The run, its log and report stay in
-    ``build_dir``.
+    ``sources`` are SystemVerilog files, VHDL-2019 files (``.vhdl``) and
+    files the HDL reads during elaboration (``.idx``, ``.hex``, such as the
+    compressor schedule cache), which are copied into ``build_dir``, the
+    working directory of the run, to be found by plain name. ``generics``
+    override parameters of ``top`` (strings are passed quoted). The run, its
+    log and report stay in ``build_dir``.
     """
     # imported here: the launcher reads tool messages with this module
+    from finn.util.basic import tcl_list, tcl_string  # noqa: PLC0415
     from finn.util.launcher import run_tool  # noqa: PLC0415
 
     def generic(name: str, value: Union[int, str]) -> str:
-        return "%s=%s" % (name, '\\"%s\\"' % value if isinstance(value, str) else value)
+        # One Tcl word for the whole assignment; a string value keeps its HDL quotes.
+        return tcl_string("%s=%s" % (name, '"%s"' % value if isinstance(value, str) else value))
 
-    tcl = [f"read_verilog -sv {{{os.path.abspath(f)}}}" for f in sources]
+    tcl = []
+    for src in sources:
+        if src.endswith((".idx", ".hex")):
+            shutil.copy(src, build_dir)
+        elif src.endswith(".vhdl"):
+            tcl.append(f"read_vhdl -vhdl2019 {tcl_list(os.path.abspath(src))}")
+        else:
+            tcl.append(f"read_verilog -sv {tcl_list(os.path.abspath(src))}")
     tcl.append(
         "synth_design -mode out_of_context -top %s -part %s %s"
         % (top, part, " ".join("-generic " + generic(n, v) for n, v in (generics or {}).items()))
@@ -244,7 +257,7 @@ def synth_ooc_utilization(
     return _parse_vivado_utilization_report(os.path.join(build_dir, "utilization.rpt"))
 
 
-def parse_ooc_synth_results(report_dir):
+def parse_ooc_synth_results(report_dir: str) -> dict[str, Any] | None:
     """Parse OOC synthesis results from Vivado report files.
 
     This function parses the utilization, timing, and power reports generated
@@ -269,7 +282,7 @@ def parse_ooc_synth_results(report_dir):
         return None
 
     # Parse all reports
-    ret = {}
+    ret: dict[str, Any] = {}
     ret.update(_parse_vivado_utilization_report(util_path))
     ret.update(_parse_vivado_timing_report(timing_path))
     ret.update(_parse_vivado_power_report(power_path))

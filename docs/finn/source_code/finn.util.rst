@@ -128,6 +128,22 @@ finn.util.data\_packing
    :undoc-members:
    :show-inheritance:
 
+finn.util.dotp\_lowering
+------------------------------
+
+.. automodule:: finn.util.dotp_lowering
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+finn.util.dotp\_match
+------------------------------
+
+.. automodule:: finn.util.dotp_match
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 finn.util.fpgadataflow
 -----------------------------
 
@@ -161,6 +177,14 @@ finn.util.pad
    :undoc-members:
    :show-inheritance:
 
+finn.util.input\_gen
+------------------------------
+
+.. automodule:: finn.util.input_gen
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 finn.util.platforms
 --------------------
 
@@ -188,6 +212,14 @@ finn.util.torch_hw_modules
    :show-inheritance:
 
 
+finn.util.taps
+------------------------------
+
+.. automodule:: finn.util.taps
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 finn.util.test
 ---------------------
 
@@ -201,6 +233,22 @@ finn.util.visualization
 ------------------------------
 
 .. automodule:: finn.util.visualization
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+finn.util.weight\_layout
+------------------------------
+
+.. automodule:: finn.util.weight_layout
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+finn.util.window
+------------------------------
+
+.. automodule:: finn.util.window
    :members:
    :undoc-members:
    :show-inheritance:

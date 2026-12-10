@@ -16,22 +16,27 @@ The TAVs themselves come from ``DeriveTokenAccessVectors`` in
 ``finn.transformation.fpgadataflow.derive_characteristic``.
 """
 
+from __future__ import annotations
+
 import numpy as np
-import qonnx.custom_op.registry as registry
 from collections import namedtuple
+from collections.abc import Sequence
+from onnx import NodeProto
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.base import Transformation
+from typing import Any
 
 import finn.transformation.fpgadataflow.fifo_sizing.tree_models.base as tree_models
 from finn.transformation.fpgadataflow.derive_characteristic import is_stream_join
 from finn.transformation.fpgadataflow.fifo_sizing.tav import load_tav_npy
-from finn.util.fpgadataflow import is_hls_node, is_rtl_node
+from finn.util.fpgadataflow import get_hw_custom_op, is_hls_node, is_rtl_node
 
 # ---------------------------------------------------------------------------
 # Reading TAVs
 # ---------------------------------------------------------------------------
 
 
-def read_tav_rows(inst):
+def read_tav_rows(inst: Any) -> tuple[np.ndarray | None, np.ndarray | None]:
     """A node's input and output TAVs, one row per stream, or None if absent.
 
     Each row is a cumulative token count per clock cycle over two periods.
@@ -46,14 +51,17 @@ def read_tav_rows(inst):
     return out[0], out[1]
 
 
-def stream_curves(node, inst, rows_in, rows_out):
+def stream_curves(
+    node: NodeProto, inst: Any, rows_in: np.ndarray | None, rows_out: np.ndarray | None
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
     """Bind TAV rows to tensor names: ``({tensor: curve}, {tensor: curve})``.
 
     The per-stream binding is only taken when the row count matches the stream
     count, which is the shape rtlsim produces. Otherwise (tree models) row 0 is
     used for every stream.
     """
-    in_curves, out_curves = {}, {}
+    in_curves: dict[str, np.ndarray] = {}
+    out_curves: dict[str, np.ndarray] = {}
     if rows_in is not None:
         streamed = []
         for i, t in enumerate(node.input):
@@ -76,7 +84,7 @@ def stream_curves(node, inst, rows_in, rows_out):
 # ---------------------------------------------------------------------------
 
 
-def arrival_of(schedule, counts):
+def arrival_of(schedule: np.ndarray, counts: np.ndarray) -> np.ndarray:
     """Time at which ``counts[i]`` tokens have arrived, given per-token times.
 
     Counts beyond the schedule are clipped to its last token. An empty schedule
@@ -88,7 +96,9 @@ def arrival_of(schedule, counts):
     return np.where(counts > 0, schedule[np.maximum(idx, 0)], 0)
 
 
-def periodic_peak(w, r, period):
+def periodic_peak(
+    w: Sequence[int] | np.ndarray, r: Sequence[int] | np.ndarray, period: float
+) -> int:
     """Peak steady-state occupancy of one frame's schedules repeated every
     ``period`` cycles::
 
@@ -112,7 +122,13 @@ def periodic_peak(w, r, period):
     return int(max(0, occ.max()))
 
 
-def peak_occupancy(write_times, read_times, period, per_frame, fill_only):
+def peak_occupancy(
+    write_times: np.ndarray,
+    read_times: np.ndarray,
+    period: float,
+    per_frame: int,
+    fill_only: bool,
+) -> int:
     """Peak occupancy of an edge in steady state.
 
     The schedules hold two frames. When ``per_frame`` splits them cleanly,
@@ -136,23 +152,23 @@ def peak_occupancy(write_times, read_times, period, per_frame, fill_only):
     return periodic_peak(w, r, period)
 
 
-def phase_lead(out_curve, in_curves):
+def phase_lead(out_curve: np.ndarray, in_curves: Sequence[np.ndarray]) -> int:
     """Output tokens a TAV writes before its first read on any streamed input.
 
-    The stored window can begin inside a frame: an MVAU_rtl emits a feature
-    map's outputs during the next feature map's window, after it prefetched the
-    inputs, so its TAV opens with ``MH / PE`` writes whose reads lie before the
-    window. Those tokens belong to the previous frame.
+    The stored window can begin inside a frame: a dot-product layer may emit a
+    feature map's outputs during the next feature map's window, after it
+    prefetched the inputs, so its TAV opens with ``MH / PE`` writes whose reads
+    lie before the window. Those tokens belong to the previous frame.
     """
     firsts = [int(np.argmax(np.asarray(c) > 0)) for c in in_curves if int(c[-1]) > 0]
     if not firsts or min(firsts) == 0:
         return 0
     if frame_tokens(out_curve) > sum(frame_tokens(c) for c in in_curves):
-        return 0  # an expanding node may write before reading (e.g. FMPadding)
+        return 0  # an expanding node may write before reading (e.g. Pad1D)
     return int(out_curve[min(firsts) - 1])
 
 
-def causal_writes(write_times, in_scheds, lead=0):
+def causal_writes(write_times: np.ndarray, in_scheds: InScheds, lead: int = 0) -> np.ndarray:
     """Hold each output token of the first frame until the inputs that carry it
     have arrived.
 
@@ -187,16 +203,16 @@ def causal_writes(write_times, in_scheds, lead=0):
     return np.maximum.accumulate(out)
 
 
-def block_writes(write_times, node, in_scheds):
+def block_writes(write_times: np.ndarray, node: NodeProto, in_scheds: InScheds) -> np.ndarray:
     """Hold output word *j* until the input block it belongs to is complete,
     for the inputs a node consumes in whole blocks (``tree_models.input_blocks``):
     word *j* needs the first ``(j // out_words + 1) * in_words`` words of that
     input. Applied over both frames; held words leave at most one per cycle.
 
-    A dynamic ``MVAU`` computes on the matrix ``dynamic_load`` buffered from
+    A dynamic ``DotProd`` computes on the matrix ``dynamic_load`` buffered from
     in1, but its TAV reads in1 alongside the compute.
     """
-    blocks = tree_models.input_blocks(registry.getCustomOp(node))
+    blocks = tree_models.input_blocks(get_hw_custom_op(node))
     out = np.array(write_times, dtype=np.int64, copy=True)
     j = np.arange(len(out), dtype=np.int64)
     held = False
@@ -214,14 +230,14 @@ def block_writes(write_times, node, in_scheds):
     return np.maximum.accumulate(out - j) + j
 
 
-def node_latency(node):
+def node_latency(node: NodeProto) -> int:
     """Cycles a node's writes trail its TAV: ``TAV_PIPELINE_LATENCY`` plus the
     node's own ``tree_models.extra_latency`` (e.g. an ``InnerShuffle`` page)."""
-    extra = int(tree_models.extra_latency(registry.getCustomOp(node)))
+    extra = int(tree_models.extra_latency(get_hw_custom_op(node)))
     return tree_models.TAV_PIPELINE_LATENCY + max(0, extra)
 
 
-def burst_above_rate(read_times, rate):
+def burst_above_rate(read_times: np.ndarray, rate: float) -> int:
     """Largest excursion of demand above a constant supply ``rate``:
     ``max over t1 < t2 of C(t2) - C(t1) - rate * (t2 - t1)``."""
     if len(read_times) == 0 or rate <= 0:
@@ -255,15 +271,20 @@ CAP_MARGIN = 1.25
 #: in the whole chain feeding the edge (not reset past a pacer).
 Edge = namedtuple("Edge", "writes per_frame t_up t_prop t_full")
 
+#: ``{tensor: (write times, curve)}`` of a node's streamed inputs
+InScheds = dict[str, tuple[np.ndarray, np.ndarray]]
+#: Row 0 of a node's input and output TAV and its per-stream curves
+NodeTavs = tuple[np.ndarray | None, np.ndarray | None, dict[str, np.ndarray], dict[str, np.ndarray]]
 
-def read_node_tavs(model, nodes):
+
+def read_node_tavs(model: ModelWrapper, nodes: Sequence[NodeProto]) -> dict[str, NodeTavs]:
     """Step 1: read every TAV once. ``{node name: (tin, tout, in_curves,
     out_curves)}``: row 0 of each TAV, and the per-stream curves of
     ``stream_curves``. A node without TAVs (forks, joins, FIFOs) gets ``(None,
     None, {}, {})`` and is treated as transparent."""
-    tavs = {}
+    tavs: dict[str, NodeTavs] = {}
     for node in nodes:
-        inst = registry.getCustomOp(node)
+        inst = get_hw_custom_op(node)
         rows_in, rows_out = read_tav_rows(inst)
         in_curves, out_curves = stream_curves(node, inst, rows_in, rows_out)
         tavs[node.name] = (
@@ -275,17 +296,22 @@ def read_node_tavs(model, nodes):
     return tavs
 
 
-def node_periods(nodes, tavs):
+def node_periods(nodes: Sequence[NodeProto], tavs: dict[str, NodeTavs]) -> dict[str, int]:
     """Step 2: each node's own period, half its TAV length. Forks and joins
     have no TAV and no period of their own."""
-    return {n.name: len(tavs[n.name][0]) // 2 for n in nodes if tavs[n.name][0] is not None}
+    return {n.name: len(tin) // 2 for n in nodes if (tin := tavs[n.name][0]) is not None}
 
 
-def pacer_drivers(model, nodes, own_period, pacer_period):
+def pacer_drivers(
+    model: ModelWrapper,
+    nodes: Sequence[NodeProto],
+    own_period: dict[str, int],
+    pacer_period: float,
+) -> dict[str, bool]:
     """Step 3: ``{node name: bool}``, True if the node runs at the pacer's
     period or feeds something that does. A consumer for which this is False
     can be throttled: it finishes its frame later without slowing the graph."""
-    drives_pacer = {}
+    drives_pacer: dict[str, bool] = {}
     for node in reversed(nodes):
         below = any(
             drives_pacer.get(cons.name)
@@ -296,11 +322,13 @@ def pacer_drivers(model, nodes, own_period, pacer_period):
     return drives_pacer
 
 
-def downstream_periods(model, nodes, own_period):
+def downstream_periods(
+    model: ModelWrapper, nodes: Sequence[NodeProto], own_period: dict[str, int]
+) -> dict[str, int]:
     """``{node name: period}``: the slowest own period of the node and of
     everything below it. A stall of the node delays all of them; the slack the
     slowest one has left bounds how long the node may wait."""
-    slowest = {}
+    slowest: dict[str, int] = {}
     for node in reversed(nodes):
         below = [
             slowest.get(cons.name, 0)
@@ -311,13 +339,14 @@ def downstream_periods(model, nodes, own_period):
     return slowest
 
 
-def reconvergent_branch_nodes(model, nodes):
+def reconvergent_branch_nodes(model: ModelWrapper, nodes: Sequence[NodeProto]) -> set[str]:
     """Step 4: the nodes between a fork and the node its branches reconverge
     at. Their deadline is the join, not the frame, so their edges are never
     relaxed (``fill_only`` below)."""
 
-    def reachable(tensor):
-        seen, stack = set(), [model.find_consumer(tensor)]
+    def reachable(tensor: str) -> set[str]:
+        seen: set[str] = set()
+        stack = [model.find_consumer(tensor)]
         while stack:
             n = stack.pop()
             if n is None or n.name in seen:
@@ -327,7 +356,7 @@ def reconvergent_branch_nodes(model, nodes):
                 stack.append(model.find_consumer(t))
         return seen
 
-    in_branch = set()
+    in_branch: set[str] = set()
     for node in nodes:
         outs = [t for t in node.output if model.find_consumer(t) is not None]
         if len(outs) < 2:
@@ -341,7 +370,7 @@ def reconvergent_branch_nodes(model, nodes):
     return in_branch
 
 
-def graph_input_schedule(curve, global_period):
+def graph_input_schedule(curve: np.ndarray, global_period: int) -> np.ndarray:
     """Write times of the tokens on a graph input: one frame per
     ``global_period``, evenly spaced. Without this the source is infinitely
     fast and every edge above the bottleneck grows without bound."""
@@ -349,7 +378,7 @@ def graph_input_schedule(curve, global_period):
     return (np.arange(1, int(curve[-1]) + 1) * rate).astype(np.int64)
 
 
-def local_clock(span, in_scheds):
+def local_clock(span: int, in_scheds: InScheds) -> np.ndarray:
     """Wall-clock time of each local cycle of a node, given ``{tensor:
     (write times, curve)}`` for its streamed inputs: the max-plus recurrence
 
@@ -364,7 +393,7 @@ def local_clock(span, in_scheds):
     return cycles + np.maximum.accumulate(req - cycles)
 
 
-def token_times(clock, curve):
+def token_times(clock: np.ndarray, curve: np.ndarray) -> np.ndarray:
     """Wall-clock time of each token of ``curve`` (a cumulative count per local
     cycle) on a node whose local cycles happen at ``clock``."""
     n = int(curve[-1])
@@ -372,12 +401,12 @@ def token_times(clock, curve):
     return clock[np.minimum(idx, len(clock) - 1)]
 
 
-def frame_tokens(curve):
+def frame_tokens(curve: np.ndarray) -> int:
     """Tokens of the first of the two frames a TAV stores."""
     return int(curve[len(curve) // 2 - 1]) if len(curve) >= 2 else int(curve[-1])
 
 
-def idle_window_floor(curve, throttleable):
+def idle_window_floor(curve: np.ndarray, throttleable: bool) -> int:
     """Tokens that arrive while the consumer is not reading this stream: a
     frame's tokens times the fraction of the consumer's period spent outside
     its read window. Zero for continuous readers. Capped for a consumer that
@@ -396,11 +425,11 @@ def idle_window_floor(curve, throttleable):
     return want
 
 
-def absorbed_frame_floor(node, tensor):
+def absorbed_frame_floor(node: NodeProto, tensor: str) -> int:
     """One folded input frame, for a consumer whose TAV reads nothing in the
     stored window (a node that absorbs its whole input frame before releasing
     anything, e.g. a FINNLoop)."""
-    cons = registry.getCustomOp(node)
+    cons = get_hw_custom_op(node)
     shape = cons.get_folded_input_shape(list(node.input).index(tensor))
     if shape is None or len(shape) < 2:
         return 0
@@ -410,9 +439,9 @@ def absorbed_frame_floor(node, tensor):
     return int(n)
 
 
-def refill_floor(write_times, read_times, slack):
+def refill_floor(write_times: np.ndarray, read_times: np.ndarray, slack: int) -> int:
     """Largest number of tokens the consumer reads while the producer writes
-    nothing (e.g. while a sliding window generator upstream refills its rows at
+    nothing (e.g. while an input generator upstream refills its rows at
     a frame boundary), not counting the first ``slack`` cycles of each gap,
     which are covered otherwise."""
     n = min(len(write_times), len(read_times))
@@ -429,18 +458,18 @@ def refill_floor(write_times, read_times, slack):
 
 
 def edge_depth(
-    peak,
-    read_times,
-    edge,
-    fill_only,
-    throttleable,
-    global_period,
-    pacer_period,
-    idle_floor=0,
-    refill=0,
-    t_above=0,
-    t_below=None,
-):
+    peak: int,
+    read_times: np.ndarray,
+    edge: Edge,
+    fill_only: bool,
+    throttleable: bool,
+    global_period: int,
+    pacer_period: float,
+    idle_floor: int = 0,
+    refill: int = 0,
+    t_above: int = 0,
+    t_below: int | None = None,
+) -> int:
     """Step 6: turn an edge's peak occupancy into its depth.
 
     * Joins and reconvergent branches (``fill_only``) are never relaxed:
@@ -498,7 +527,9 @@ def edge_depth(
     return max(after_slack, floor)
 
 
-def derive_chained_tav_depths(model, global_period, causal=True, latency=True):
+def derive_chained_tav_depths(
+    model: ModelWrapper, global_period: int | None, causal: bool = True, latency: bool = True
+) -> dict[str, int]:
     """Per-edge FIFO depths from token arrival times on the dataflow DAG.
 
     Returns ``{tensor_name: depth}``. Edges not in the dict get the minimum.
@@ -528,10 +559,10 @@ def derive_chained_tav_depths(model, global_period, causal=True, latency=True):
     in_branch = reconvergent_branch_nodes(model, nodes)
     graph_inputs = {x.name for x in model.graph.input}
 
-    edges = {}  # tensor -> Edge, once its producer is scheduled
-    depths = {}
+    edges: dict[str, Edge] = {}  # tensor -> Edge, once its producer is scheduled
+    depths: dict[str, int] = {}
 
-    def chain_period(node):
+    def chain_period(node: NodeProto) -> tuple[int, int, int]:
         own = own_period.get(node.name, 0)
         upstream = [edges[t].t_prop for t in node.input if t in edges]
         chain = max([own] + upstream) if (upstream or own) else global_period
@@ -539,7 +570,7 @@ def derive_chained_tav_depths(model, global_period, causal=True, latency=True):
         full = max([own] + [edges[t].t_full for t in node.input if t in edges])
         return chain, propagated, full
 
-    def upstream_cover(tensor):
+    def upstream_cover(tensor: str) -> int:
         """Cycles of supply the FIFOs above ``tensor``'s producer hold while it
         is blocked (they are full then), ``depth * global_period / per_frame``
         each, back along a single-input chain to a pacer, a join or the input."""
@@ -554,13 +585,20 @@ def derive_chained_tav_depths(model, global_period, causal=True, latency=True):
             node = model.find_producer(t)
         return int(cover)
 
-    def chain_above(tensor):
+    def chain_above(tensor: str) -> int:
         """Slowest period between the last pacer and ``tensor``'s producer
         (the producer excluded)."""
         producer = model.find_producer(tensor)
         return max([edges[t].t_prop for t in producer.input if t in edges], default=0)
 
-    def size_edge(tensor, peak, read_times, consumer, fill_only, idle_floor=0):
+    def size_edge(
+        tensor: str,
+        peak: int,
+        read_times: np.ndarray,
+        consumer: NodeProto,
+        fill_only: bool,
+        idle_floor: int = 0,
+    ) -> None:
         # a write gap is harmless for as long as the consumer's own slack and
         # the supply buffered above the producer last
         slack = max(0, global_period - own_period.get(consumer.name, global_period))
@@ -605,7 +643,7 @@ def derive_chained_tav_depths(model, global_period, causal=True, latency=True):
             continue
 
         # Step 5b, characterized node: the write times of every streamed input
-        in_scheds = {}
+        in_scheds: InScheds = {}
         for t in node.input:
             curve = in_curves.get(t)
             if curve is None:
@@ -658,20 +696,22 @@ def derive_chained_tav_depths(model, global_period, causal=True, latency=True):
 JOIN_FLOOR_MARGIN = 0.25
 
 
-def _frame_words(inst, ind, output=False):
+def _frame_words(inst: Any, ind: int, output: bool = False) -> int:
     shape = inst.get_folded_output_shape(ind) if output else inst.get_folded_input_shape(ind)
     return int(np.prod(shape[:-1]))
 
 
-def join_window_floors(model, nodes, period=None):
+def join_window_floors(
+    model: ModelWrapper, nodes: Sequence[NodeProto], period: int | None = None
+) -> dict[str, int]:
     """Floor for the inputs of every join that reconverges a fork.
 
     A fork writes all its outputs together, so it stalls as soon as one
     branch's FIFOs are full. A branch with large input windows (a 48:1 width
-    converter, an MVAU vector of ``MW / SIMD`` words, a softmax row) reads many
+    converter, a dot product of ``K / SIMD`` words, a softmax row) reads many
     fork words before its first output reaches the join, and the other
     branches have to buffer what the fork writes meanwhile. The timeline pass
-    cannot see this when a TAV writes before it reads (MVAU tree models) and
+    cannot see this when a TAV writes before it reads (dot-product tree models) and
     the fork is transparent.
 
     Walking back from the join to the fork through ``tree_models.input_window``
@@ -697,14 +737,15 @@ def join_window_floors(model, nodes, period=None):
     if not period:
         period = 0
         for n in nodes:
-            period = max(period, int(registry.getCustomOp(n).get_exp_cycles()))
+            period = max(period, int(get_hw_custom_op(n).get_exp_cycles()))
 
-    def producer(t):
+    def producer(t: str) -> NodeProto | None:
         p = model.find_producer(t)
         return p if p is not None and p.name in names else None
 
-    def ancestors(tensors):
-        seen, stack = set(), [producer(t) for t in tensors]
+    def ancestors(tensors: Sequence[str]) -> set[str]:
+        seen: set[str] = set()
+        stack = [producer(t) for t in tensors]
         while stack:
             n = stack.pop()
             if n is None or n.name in seen:
@@ -713,10 +754,10 @@ def join_window_floors(model, nodes, period=None):
             stack.extend(producer(t) for t in n.input)
         return seen
 
-    def ceil_div(a, b):
+    def ceil_div(a: Any, b: Any) -> Any:
         return -(-a // b)
 
-    def input_need(inst, i, k):
+    def input_need(inst: Any, i: int, k: np.ndarray) -> np.ndarray:
         # input words of input i the first k output words need
         table = tree_models.input_need(inst, i)
         if table is not None:
@@ -725,7 +766,7 @@ def join_window_floors(model, nodes, period=None):
         in_words, out_words = tree_models.input_window(inst, i)
         return ceil_div(k, out_words) * in_words
 
-    floors = {}
+    floors: dict[str, int] = {}
     for join in nodes:
         if not (is_stream_join(join) or join.op_type.startswith("StreamingConcat")):
             continue
@@ -735,11 +776,11 @@ def join_window_floors(model, nodes, period=None):
         common = set.intersection(*[ancestors([t]) for t in ins])
         if not common:
             continue
-        fork = model.get_node_from_name(max(common, key=order.get))
+        fork = model.get_node_from_name(max(common, key=order.__getitem__))
         above = ancestors(fork.input)
-        memo = {}
+        memo: dict[str, tuple[np.ndarray, np.ndarray]] = {}
 
-        def walk(t, m):
+        def walk(t: str, m: int) -> tuple[np.ndarray, np.ndarray] | None:
             """``(need, times)`` of the first ``m`` tokens on ``t``: the fork
             input words they need and their arrival times. None off the fork."""
             if t in memo and len(memo[t][0]) >= m:
@@ -747,7 +788,7 @@ def join_window_floors(model, nodes, period=None):
             p = producer(t)
             if p is None or p.name in above:
                 return None
-            inst = registry.getCustomOp(p)
+            inst = get_hw_custom_op(p)
             k = np.arange(1, m + 1, dtype=np.int64)
             o = list(p.output).index(t)
             n_out = _frame_words(inst, o, output=True)
@@ -780,16 +821,17 @@ def join_window_floors(model, nodes, period=None):
 
         # join token k: the k-th word of every input of an add, the k-th
         # block of each input's share of a concatenated pixel
-        sizes = [_frame_words(registry.getCustomOp(join), list(join.input).index(t)) for t in ins]
+        sizes = [_frame_words(get_hw_custom_op(join), list(join.input).index(t)) for t in ins]
         n_join = int(np.gcd.reduce(sizes))
         per = [n // n_join for n in sizes]
         k = np.arange(1, 2 * n_join + 1, dtype=np.int64)
-        walks = [walk(t, 2 * n) for t, n in zip(ins, sizes)]
-        if any(w is None for w in walks):
+        found = [walk(t, 2 * n) for t, n in zip(ins, sizes)]
+        walks = [w for w in found if w is not None]
+        if len(walks) < len(found):
             continue
         total = np.max(np.stack([w[0][k * c - 1] for w, c in zip(walks, per)]), axis=0)
         taken = np.max(np.stack([w[1][k * c - 1] for w, c in zip(walks, per)]), axis=0)
-        rate = float(registry.getCustomOp(join).get_exp_cycles()) / n_join
+        rate = float(get_hw_custom_op(join).get_exp_cycles()) / n_join
         taken = rate * k + np.maximum.accumulate(taken - rate * k)
         for t, (need, times), c in zip(ins, walks, per):
             deadlock = np.searchsorted(need, total - 1, side="right") - (k - 1) * c
@@ -815,13 +857,13 @@ class DeriveFIFOSizes(Transformation):
     slowest node's); None takes the slowest TAV period.
     """
 
-    def __init__(self, period=None, io_fifo_depth=5):
+    def __init__(self, period: int | None = None, io_fifo_depth: int = 5) -> None:
         super().__init__()
         self.period = period
         self.io_fifo_depth = io_fifo_depth
         self.minimum_size = 2
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         # Derivations of the same requirement, differing in whether a node's
         # first-frame writes are held to the inputs that carry them
         # (``causal_writes``) and in whether nodes have a pipeline latency.
@@ -829,7 +871,7 @@ class DeriveFIFOSizes(Transformation):
         # node shows its real latency. The latency lengthens the slower path
         # into a join, but can also smooth a pacer's read bursts. Each is a
         # lower bound, so the largest is taken per edge.
-        depths = {}
+        depths: dict[str, int] = {}
         for causal in (False, True):
             for latency in (False, True):
                 found = derive_chained_tav_depths(model, self.period, causal, latency)
@@ -846,14 +888,14 @@ class DeriveFIFOSizes(Transformation):
         # so depths already on the nodes (e.g. from a folding config) would
         # override the sizer. Reset both, then write both.
         for node in hw_nodes:
-            inst = registry.getCustomOp(node)
+            inst = get_hw_custom_op(node)
             inst.set_nodeattr("inFIFODepths", [self.minimum_size] * len(node.input))
             inst.set_nodeattr("outFIFODepths", [self.minimum_size] * len(node.output))
 
         graph_inputs = [x.name for x in model.graph.input]
         for node in hw_nodes:
             assert not node.op_type.startswith("StreamingFIFO"), "Found existing FIFOs"
-            prod = registry.getCustomOp(node)
+            prod = get_hw_custom_op(node)
             out_fifo_depths = []
             for output_name in node.output:
                 cons_node = model.find_consumer(output_name)
@@ -863,7 +905,7 @@ class DeriveFIFOSizes(Transformation):
                     continue
                 fifo_depth = max(depths.get(output_name, self.minimum_size), self.minimum_size)
                 out_fifo_depths.append(fifo_depth)
-                cons = registry.getCustomOp(cons_node)
+                cons = get_hw_custom_op(cons_node)
                 in_depths = cons.get_nodeattr("inFIFODepths")
                 for i, inp in enumerate(cons_node.input):
                     if inp == output_name:

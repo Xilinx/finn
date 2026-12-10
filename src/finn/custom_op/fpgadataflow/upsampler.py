@@ -29,9 +29,11 @@
 import numpy as np
 import onnxruntime as rt
 import warnings
-from onnx import TensorProto, helper
-from qonnx.core.datatype import DataType
+from onnx import GraphProto, NodeProto, TensorProto, helper
+from qonnx.core.datatype import BaseDataType, DataType
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.util.basic import qonnx_make_model
+from typing import Any
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
@@ -39,10 +41,10 @@ from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 class UpsampleNearestNeighbour(HWCustomOp):
     """Abstraction layer for HW implementation of UpsampleNearestNeighbour."""
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {
             "SIMD": ("i", True, 0),
             # Height, width of the output feature map
@@ -61,10 +63,10 @@ class UpsampleNearestNeighbour(HWCustomOp):
         my_attrs.update(super().get_nodeattr_types())
         return my_attrs
 
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         return np.prod(self.get_folded_output_shape()[:-1])
 
-    def get_normal_input_shape(self, ind=0):
+    def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         batch = self.get_nodeattr("batchSize")
         HI = self.get_nodeattr("HI")
         WI = self.get_nodeattr("WI")
@@ -72,7 +74,7 @@ class UpsampleNearestNeighbour(HWCustomOp):
         ishape = (batch, HI, WI, num_ch)
         return ishape
 
-    def get_normal_output_shape(self, ind=0):
+    def get_normal_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         batch = self.get_nodeattr("batchSize")
         HO = self.get_nodeattr("HO")
         WO = self.get_nodeattr("WO")
@@ -80,19 +82,19 @@ class UpsampleNearestNeighbour(HWCustomOp):
         oshape = (batch, HO, WO, num_ch)
         return oshape
 
-    def get_folded_input_shape(self, ind=0):
+    def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         spatial_shape = list(self.get_normal_input_shape())[:-1]
         simd = self.get_nodeattr("SIMD")
         folds = self.get_nodeattr("NumChannels") // simd
         return tuple(spatial_shape + [folds, simd])
 
-    def get_folded_output_shape(self, ind=0):
+    def get_folded_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         spatial_shape = list(self.get_normal_output_shape())[:-1]
         simd = self.get_nodeattr("SIMD")
         folds = self.get_nodeattr("NumChannels") // simd
         return tuple(spatial_shape + [folds, simd])
 
-    def infer_node_datatype(self, model):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         node = self.onnx_node
         # data type stays the same
         idt = model.get_tensor_datatype(node.input[0])
@@ -106,26 +108,26 @@ class UpsampleNearestNeighbour(HWCustomOp):
         self.set_nodeattr("inputDataType", idt.name)
         model.set_tensor_datatype(node.output[0], idt)
 
-    def get_input_datatype(self, ind=0):
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         """Returns FINN DataType of input."""
         ret = DataType[self.get_nodeattr("inputDataType")]
         return ret
 
-    def get_output_datatype(self, ind=0):
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         """Returns FINN DataType of output. (Same as input datatype)"""
         return self.get_input_datatype()
 
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         ibits = self.get_input_datatype().bitwidth()
         simd = self.get_nodeattr("SIMD")
         return ibits * simd
 
-    def get_outstream_width(self, ind=0):
+    def get_outstream_width(self, ind: int = 0) -> int:
         obits = self.get_output_datatype().bitwidth()
         simd = self.get_nodeattr("SIMD")
         return obits * simd
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         # create a standard resize node to help calculate the result
         node = self.onnx_node
         inp_values = context[node.input[0]]

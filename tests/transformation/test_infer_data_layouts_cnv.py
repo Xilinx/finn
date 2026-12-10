@@ -42,11 +42,11 @@ from qonnx.transformation.general import (
 )
 from qonnx.transformation.infer_data_layouts import InferDataLayouts
 from qonnx.transformation.infer_shapes import InferShapes
-from qonnx.transformation.lower_convs_to_matmul import LowerConvsToMatMul
 from qonnx.util.cleanup import cleanup as qonnx_cleanup
 
 import finn.transformation.fpgadataflow.convert_to_hw_layers as to_hw
 import finn.transformation.streamline.absorb as absorb
+from finn.transformation.bipolar_to_xnor import ConvertBipolarToXnorPopcount
 from finn.transformation.qonnx.convert_qonnx_to_finn import ConvertQONNXtoFINN
 from finn.transformation.streamline import Streamline
 from finn.transformation.streamline.reorder import MakeMaxPoolNHWC
@@ -60,7 +60,7 @@ def test_infer_data_layouts_cnv():
     try:
         export_onnx_path_cnv = f"{build_dir}/test_infer_data_layouts.onnx"
         cnv = get_test_model_trained("CNV", 1, 1)
-        export_qonnx(cnv, torch.randn(1, 3, 32, 32), export_onnx_path_cnv)
+        export_qonnx(cnv, torch.randn(1, 3, 32, 32), export_onnx_path_cnv, dynamo=False)
         qonnx_cleanup(export_onnx_path_cnv, out_file=export_onnx_path_cnv)
         model = ModelWrapper(export_onnx_path_cnv)
         model = model.transform(ConvertQONNXtoFINN())
@@ -80,7 +80,11 @@ def test_infer_data_layouts_cnv():
         assert model.get_tensor_layout("MatMul_0_out0") == DataLayout.NC
         assert model.get_tensor_layout("global_out") == DataLayout.NC
 
-        model = model.transform(LowerConvsToMatMul())
+        # as in step_streamline: every convolution and MatMul as a
+        # DotProd layer, the convolutions in NHWC between Transposes
+        model = model.transform(ConvertBipolarToXnorPopcount())
+        model = model.transform(Streamline())
+        model = model.transform(to_hw.InferDotProd())
         model = model.transform(MakeMaxPoolNHWC())
         model = model.transform(GiveUniqueNodeNames())
         model = model.transform(GiveReadableTensorNames())
@@ -88,23 +92,20 @@ def test_infer_data_layouts_cnv():
 
         assert model.get_tensor_layout("global_in") == DataLayout.NCHW
         assert model.get_tensor_layout("Transpose_0_out0") == DataLayout.NHWC
-        assert model.get_tensor_layout("Im2Col_0_out0") == DataLayout.NHWC
-        # note: im2col output isn't really NHWC or any other common layout
-        # since the concept of channels changes with lowering... but it is
-        # conceptually close to NHWC since the innermost dim gets multiplied
-        assert model.get_tensor_layout("MatMul_0_out0") == DataLayout.NHWC
+        assert model.get_tensor_layout("DotProd_0_out0") == DataLayout.NHWC
         assert model.get_tensor_layout("Transpose_1_out0") == DataLayout.NCHW
         assert model.get_tensor_layout("Transpose_2_out0") == DataLayout.NHWC
         assert model.get_tensor_layout("MaxPoolNHWC_0_out0") == DataLayout.NHWC
         assert model.get_tensor_layout("Reshape_0_out0") == DataLayout.NC
+        assert model.get_tensor_layout("DotProd_6_out0") == DataLayout.NC
         assert model.get_tensor_layout("global_out") == DataLayout.NC
 
         model = model.transform(absorb.AbsorbTransposeIntoMultiThreshold())
+        model = model.transform(absorb.AbsorbConsecutiveTransposes())
         model = model.transform(ConvertBipolarMatMulToXnorPopcount())
         model = model.transform(Streamline())
-        model = model.transform(to_hw.InferBinaryMatrixVectorActivation())
-        model = model.transform(to_hw.InferQuantizedMatrixVectorActivation())
-        model = model.transform(to_hw.InferConvInpGen())
+        model = model.transform(to_hw.InferDotProd())
+        model = model.transform(to_hw.InferThresholdingLayer())
         model = model.transform(to_hw.InferPool())
         model = model.transform(GiveUniqueNodeNames())
         model = model.transform(GiveReadableTensorNames())
@@ -112,13 +113,10 @@ def test_infer_data_layouts_cnv():
 
         assert model.get_tensor_layout("global_in") == DataLayout.NCHW
         assert model.get_tensor_layout("Transpose_0_out0") == DataLayout.NHWC
-        # note: im2col output isn't really NHWC or any other common layout
-        # since the concept of channels changes with lowering... but it is
-        # conceptually close to NHWC since the innermost dim gets multiplied
-        assert model.get_tensor_layout("ConvolutionInputGenerator_0_out0") == DataLayout.NHWC
-        assert model.get_tensor_layout("MVAU_3_out0") == DataLayout.NHWC
+        assert model.get_tensor_layout("DotProd_3_out0") == DataLayout.NHWC
+        assert model.get_tensor_layout("Thresholding_3_out0") == DataLayout.NHWC
         assert model.get_tensor_layout("Reshape_0_out0") == DataLayout.NC
-        assert model.get_tensor_layout("MVAU_6_out0") == DataLayout.NC
+        assert model.get_tensor_layout("DotProd_6_out0") == DataLayout.NC
         assert model.get_tensor_layout("global_out") == DataLayout.NC
     finally:
         robust_rmtree(build_dir)

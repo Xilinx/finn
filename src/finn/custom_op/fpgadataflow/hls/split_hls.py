@@ -26,6 +26,10 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+import numpy as np
+from onnx import GraphProto
+from typing import Any
+
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
 from finn.custom_op.fpgadataflow.split import StreamingSplit
 from finn.util.data_packing import hls_datatype_str
@@ -35,22 +39,22 @@ class StreamingSplit_hls(StreamingSplit, HLSBackend):
     """Streaming split node with dynamically generated HLS.
     Only supports splitting along the last axis."""
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {}
         my_attrs.update(StreamingSplit.get_nodeattr_types(self))
         my_attrs.update(HLSBackend.get_nodeattr_types(self))
         return my_attrs
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         HLSBackend.execute_node(self, context, graph)
 
-    def global_includes(self):
+    def global_includes(self) -> None:
         self.code_gen_dict["$GLOBALS$"] = ['#include "split.hpp"']
 
-    def defines(self, var):
+    def defines(self, var: str) -> None:
         self.code_gen_dict["$DEFINES$"] = []
 
-    def docompute(self):
+    def docompute(self) -> None:
         self.code_gen_dict["$DOCOMPUTE$"] = []
         n_outputs = self.get_n_outputs()
         output_folds = [str(self.get_folded_output_shape(i)[-2]) for i in range(n_outputs)]
@@ -62,7 +66,7 @@ class StreamingSplit_hls(StreamingSplit, HLSBackend):
         comp_call = "StreamingSplit<%s>(in0_V, %s);" % (out_stream_folds, out_stream_names)
         self.code_gen_dict["$DOCOMPUTE$"] = [comp_call]
 
-    def blackboxfunction(self):
+    def blackboxfunction(self) -> None:
         input_elem_hls_type = hls_datatype_str(self.get_input_datatype())
         n_elems = self.get_folded_input_shape()[-1]
         in_stream = "hls::stream<tensor<%s,%d>> &in0_V" % (input_elem_hls_type, n_elems)
@@ -72,11 +76,11 @@ class StreamingSplit_hls(StreamingSplit, HLSBackend):
             out_streams.append(
                 "hls::stream<tensor<%s,%d>> &out%d_V" % (input_elem_hls_type, o_n_elems, i)
             )
-        out_streams = ", ".join(out_streams)
-        blackbox_hls = "void %s(%s, %s)" % (self.onnx_node.name, in_stream, out_streams)
+        out_streams_str = ", ".join(out_streams)
+        blackbox_hls = "void %s(%s, %s)" % (self.onnx_node.name, in_stream, out_streams_str)
         self.code_gen_dict["$BLACKBOXFUNCTION$"] = [blackbox_hls]
 
-    def pragmas(self):
+    def pragmas(self) -> None:
         pragmas = []
         pragmas.append("#pragma HLS INTERFACE axis port=in0_V")
         for i in range(self.get_n_outputs()):
@@ -88,14 +92,13 @@ class StreamingSplit_hls(StreamingSplit, HLSBackend):
             pragmas.append("#pragma HLS aggregate variable=out%d_V compact=bit" % i)
         self.code_gen_dict["$PRAGMAS$"] = pragmas
 
-    def timeout_condition(self):
+    def timeout_condition(self) -> None:
         condition = []
         for i in range(self.get_n_outputs()):
             condition.append("out{}_V.empty()".format(i))
-        condition = " && ".join(condition)
-        self.code_gen_dict["$TIMEOUT_CONDITION$"] = [condition]
+        self.code_gen_dict["$TIMEOUT_CONDITION$"] = [" && ".join(condition)]
 
-    def timeout_read_stream(self):
+    def timeout_read_stream(self) -> None:
         read_stream_command = []
         for i in range(self.get_n_outputs()):
             read_stream_command.append(

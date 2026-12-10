@@ -9,10 +9,14 @@
 
 import numpy as np
 import os
+from onnx import GraphProto, NodeProto
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
+from finn import resources
 from finn.custom_op.fpgadataflow.hwsoftmax import HWSoftmax
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
-from finn.util.basic import arith_rtl_files, fifo_rtl_files
+from finn.util.basic import arith_rtl_files, fifo_rtl_files, tcl_list
 
 
 class HWSoftmax_rtl(HWSoftmax, RTLBackend):
@@ -21,16 +25,16 @@ class HWSoftmax_rtl(HWSoftmax, RTLBackend):
     via the streaming FP32 softmaxf core (with optional integer
     input conversion via int_to_fp32)."""
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {}
         my_attrs.update(RTLBackend.get_nodeattr_types(self))
         my_attrs.update(HWSoftmax.get_nodeattr_types(self))
         return my_attrs
 
-    def _rtllib_files(self):
+    def _rtllib_files(self) -> list[str]:
         return [
             "softmaxf.sv",
             "softmaxf_pkg.sv",
@@ -38,8 +42,8 @@ class HWSoftmax_rtl(HWSoftmax, RTLBackend):
             "softmax_pwpolyf.sv",
         ]
 
-    def generate_hdl(self, model, fpgapart, clk):
-        rtllib_dir = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/softmax_rtl/")
+    def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
+        rtllib_dir = resources.join("rtllib", "softmax_rtl/")
         template_path = rtllib_dir + "softmax_wrapper_template.v"
         simd = self.get_nodeattr("SIMD")
         topname = self.get_verilog_top_module_name()
@@ -85,10 +89,10 @@ class HWSoftmax_rtl(HWSoftmax, RTLBackend):
         self.set_nodeattr("ipgen_path", code_gen_dir)
         self.set_nodeattr("ip_path", code_gen_dir)
 
-    def get_rtl_file_list(self, abspath=False):
+    def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
         if abspath:
             code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen") + "/"
-            rtllib_dir = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/softmax_rtl/")
+            rtllib_dir = resources.join("rtllib", "softmax_rtl/")
         else:
             code_gen_dir = ""
             rtllib_dir = ""
@@ -101,17 +105,17 @@ class HWSoftmax_rtl(HWSoftmax, RTLBackend):
             + fifo_rtl_files(abspath)
         )
 
-    def code_generation_ipi(self):
+    def code_generation_ipi(self) -> list[str]:
         cmd = []
         for f in self.get_rtl_file_list(abspath=True):
-            cmd.append("add_files -norecurse %s" % f)
+            cmd.append("add_files -norecurse %s" % tcl_list(f))
         cmd.append(
             "create_bd_cell -type module -reference %s %s"
             % (self.get_nodeattr("gen_top_module"), self.onnx_node.name)
         )
         return cmd
 
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         # softmaxf is a fully-pipelined 4-stage RTL design with elastic queues
         # between stages. Once the pipeline fills, throughput is 1 beat/cycle.
         # Pipeline fill latency: max-tree + exp-poly + recip-NR + div-mul.
@@ -125,7 +129,7 @@ class HWSoftmax_rtl(HWSoftmax, RTLBackend):
         # Pipeline fill: ~50 cycles (tree + poly + recip + div latencies)
         return n_beats + beats_per_vec + 50
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         mode = self.get_nodeattr("exec_mode")
         if mode == "cppsim":
             HWSoftmax.execute_node(self, context, graph)

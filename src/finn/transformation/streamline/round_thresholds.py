@@ -29,7 +29,7 @@
 
 import numpy as np
 from onnx import NodeProto
-from qonnx.core.datatype import DataType
+from qonnx.core.datatype import BaseDataType, DataType, FixedPointType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
@@ -53,13 +53,14 @@ def round_up_to_float(thresholds: np.ndarray, grid: type) -> np.ndarray:
     return rounded.astype(np.float32)
 
 
-def widened_datatype(dtype: DataType) -> DataType:
+def widened_datatype(dtype: BaseDataType) -> BaseDataType:
     """The type of dtype extended by one value above its maximum (max + step)."""
     if dtype.is_integer():
         max_val = dtype.max() + 1
         if not dtype.signed():
             return DataType.get_smallest_possible(max_val)
         return DataType.get_smallest_possible(-(max_val) - 1)
+    assert isinstance(dtype, FixedPointType), f"{dtype} is neither integer nor fixed point"
     # smallest underlying integer representation of max + step
     max_val = dtype.max() / dtype.scale_factor() + 1
     tdt_int = DataType.get_smallest_possible(-max_val - 1)
@@ -103,13 +104,13 @@ def shift_output_bias(node: NodeProto, num_always: int) -> None:
 
 
 class RoundAndClipThresholds(Transformation):
-    """For MultiThreshold, Thresholding, MVAU, and VVAU nodes operating on integer inp/accumulators,
+    """For MultiThreshold and Thresholding nodes operating on integer inputs/accumulators,
     round up (ceil) threshold values to the nearest integer and clip to valid range.
     Type-casts thresholds (back) to the float32 container type (this is separate from the
     quantization annotation). Runs InferDataTypes() afterward to propagate any changes to the
     quantization data types."""
 
-    def apply(self, model: ModelWrapper):  # noqa
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:  # noqa
         graph = model.graph
         graph_modified = False
         for index, node in enumerate(graph.node):
@@ -143,7 +144,7 @@ class RoundAndClipThresholds(Transformation):
                 #   introduce extra inaccuracies due to large integers not being
                 #   exactly representable in floating-point representation.
                 #   See for example: np.ceil(np.float32(16777217)) == 16777216
-                step = 1 if dtype.is_integer() else dtype.scale_factor()
+                step = dtype.scale_factor() if isinstance(dtype, FixedPointType) else 1
                 never = dtype.max() + step
                 new_thresholds = np.clip(np.ceil(thresholds / step) * step, dtype.min(), never)
                 runtime = op_type.startswith("Thresholding") and (
@@ -183,48 +184,6 @@ class RoundAndClipThresholds(Transformation):
                     # Immediately exit here to propagate the data type changes
                     # before considering the next node
                     break
-
-            # Handle MVAU and VVAU nodes with thresholds (noActivation=0)
-            elif op_type.startswith("MVAU") or op_type.startswith("VVAU"):
-                inst = getCustomOp(node)
-                # Only process if node has thresholds (noActivation=0)
-                if inst.get_nodeattr("noActivation") == 0 and len(node.input) > 2:
-                    thresholds = model.get_initializer(node.input[2])
-                    if thresholds is None:
-                        continue
-
-                    # Get accumulator datatype (should be set by MinimizeAccumulatorWidth)
-                    acc_dt = DataType[inst.get_nodeattr("accDataType")]
-
-                    # This transformation only applies to integer accumulators
-                    if not acc_dt.is_integer():
-                        continue
-
-                    # Round thresholds up to nearest integer and clip to accumulator range
-                    new_thresholds = np.clip(np.ceil(thresholds), acc_dt.min(), acc_dt.max() + 1)
-                    # Convert back to the preferred float32 container type
-                    new_thresholds = new_thresholds.astype(np.float32)
-                    # Insert the rounded and clipped thresholds back into the model
-                    model.set_initializer(node.input[2], new_thresholds)
-                    # The rounded and clipped thresholds now fit into a data type
-                    # that is one bit bigger than the accumulator datatype
-                    # Determine new max_value
-                    max_val = acc_dt.max() + 1
-                    if not acc_dt.signed():
-                        tdt = DataType.get_smallest_possible(max_val)
-                    else:
-                        tdt = DataType.get_smallest_possible(-(max_val) - 1)
-
-                    model.set_tensor_datatype(node.input[2], tdt)
-
-                    if np.any(new_thresholds != thresholds):
-                        # Track the graph has been modified to inform the transform
-                        # container to exhaustively repeat this transformation until
-                        # no changes are possible
-                        graph_modified = True
-                        # Immediately exit here to propagate the data type changes
-                        # before considering the next node
-                        break
 
         model = model.transform(InferDataTypes())
         return model, graph_modified

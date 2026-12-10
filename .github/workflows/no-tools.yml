@@ -1,0 +1,149 @@
+name: NoTools
+
+# FINN installed from its wheel, without the AMD tools: what a pip user without
+# Vivado gets. finn doctor reports and passes, a step that needs a tool says what to
+# source, and the tests that need no tool pass against the installed package. The
+# documentation builds as Read the Docs builds it, without warnings, and docker/run
+# starts on the oldest host Python it supports.
+
+on:
+  pull_request:
+    branches: [ dev ]
+  push:
+    branches: [ dev ]
+
+jobs:
+
+  wheel-without-tools:
+    name: Wheel install without AMD tools (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest and the newest Python FINN supports.
+        python: ["3.12", "3.14"]
+    env:
+      UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/../finn-env
+      FINN_BUILD_DIR: ${{ github.workspace }}/../finn-build
+
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.10.0"
+
+      - name: Locked dependencies, then FINN from its wheel
+        run: |
+          uv sync --locked --no-install-project --python ${{ matrix.python }}
+          uv build --wheel --out-dir ../finn-dist
+          uv pip install --python "$UV_PROJECT_ENVIRONMENT" --no-deps ../finn-dist/finn-*.whl
+          echo "$UV_PROJECT_ENVIRONMENT/bin" >> "$GITHUB_PATH"
+
+      - name: finn doctor
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -c "import finn.util, sys; assert 'site-packages' in finn.util.__file__, finn.util.__file__"
+          finn doctor
+
+      - name: A step that needs a tool names what to source
+        working-directory: ${{ runner.temp }}
+        run: |
+          python - <<'EOF'
+          from finn.util.basic import require_vivado_version
+          from finn.util.launcher import ToolUnavailable
+          try:
+              require_vivado_version()
+          except ToolUnavailable as error:
+              assert "No AMD tools are set up" in str(error), error
+          else:
+              raise SystemExit("require_vivado_version() found Vivado")
+          EOF
+
+      - name: Tests that need no tools, against the installed package
+        # No FINN_ROOT: FINN finds its files as a user's wheel install does.
+        working-directory: ${{ runner.temp }}
+        run: |
+          pytest -c "$GITHUB_WORKSPACE/pyproject.toml" --rootdir "$GITHUB_WORKSPACE" \
+            "$GITHUB_WORKSPACE/tests" -p no:cacheprovider --dist=loadgroup -n auto \
+            -m 'not (vivado or slow or vitis or board or notebooks or sanity_bnn or bnn_aup_zu3 or bnn_zcu104 or bnn_kv260 or bnn_u55c)'
+
+  pip-user:
+    name: pip install, the newest compatible releases
+    runs-on: ubuntu-24.04
+    env:
+      FINN_BUILD_DIR: ${{ github.workspace }}/../finn-build
+
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # No lock: pip resolves pyproject.toml's ranges as a user's pip does.
+      - name: FINN with pip
+        run: |
+          python -m venv ../pip-env
+          ../pip-env/bin/pip install --upgrade pip
+          ../pip-env/bin/pip install ".[brevitas]" "pytest>=9,<9.2" "pytest-xdist>=3.8"  # the test group's bounds (pyproject.toml)
+          ../pip-env/bin/pip list
+          echo "$GITHUB_WORKSPACE/../pip-env/bin" >> "$GITHUB_PATH"
+
+      - name: finn doctor
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -c "import finn.util, sys; assert 'site-packages' in finn.util.__file__, finn.util.__file__"
+          finn doctor
+
+      - name: Front end, streamlining and transformations
+        working-directory: ${{ runner.temp }}
+        run: |
+          pytest -c "$GITHUB_WORKSPACE/pyproject.toml" --rootdir "$GITHUB_WORKSPACE" \
+            "$GITHUB_WORKSPACE/tests" -p no:cacheprovider --dist=loadgroup -n auto \
+            -m 'brevitas_export or streamline or transform'
+
+  docker-run-host-python:
+    name: docker/run with the oldest host Python it supports (3.9)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+
+      # docker/run runs with the host's python3 (docker/README.md): 3.9 or later.
+      - name: docker/run --dry-run on Python 3.9
+        run: |
+          python --version
+          python docker/run --dry-run --no-tools
+
+  docs:
+    name: Documentation, as Read the Docs builds it
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # .readthedocs.yaml's install, into a venv of its own as RTD's
+      - name: The docs group
+        run: |
+          python -m venv ../docs-env
+          ../docs-env/bin/python -m pip install uv==0.10.0
+          UV_PROJECT_ENVIRONMENT=$GITHUB_WORKSPACE/../docs-env ../docs-env/bin/uv sync --locked --inexact --no-default-groups --group docs
+
+      - name: Sphinx, warnings as errors
+        working-directory: docs/finn
+        run: |
+          ../../../docs-env/bin/python -m sphinx -T -W --keep-going -b html -d ../../../docs-out/doctrees . ../../../docs-out/html

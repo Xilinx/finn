@@ -27,6 +27,10 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
+from __future__ import annotations
+
+from onnx import NodeProto
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.base import Transformation
 from qonnx.util.basic import get_by_name
 
@@ -35,18 +39,19 @@ class ExternalizeParams(Transformation):
     """Create top-level graph inputs for IODMAs serving layers where weights are
     marked as external using mem_mode="external"."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph_modified = False
 
-        def filter_fc_extw(x):
+        def filter_fc_extw(x: NodeProto) -> bool | None:
             if x.op_type == "IODMA_hls":
                 burst_mode = get_by_name(x.attribute, "burstMode")
                 if burst_mode is not None:
                     burst_mode = burst_mode.s.decode("UTF-8")
                     return burst_mode == "wrap"
+            return None
 
         dma_extw_nodes = list(filter(filter_fc_extw, model.graph.node))
 

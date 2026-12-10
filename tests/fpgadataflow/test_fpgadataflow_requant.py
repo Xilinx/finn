@@ -63,7 +63,7 @@ from finn.transformation.qonnx.quant_act_to_multithreshold import (
 )
 from finn.transformation.streamline.absorb import AbsorbScalarBiasIntoMultiThreshold
 from finn.util.basic import get_dsp_block, make_build_dir, pynq_part_map
-from finn.util.test import tree_model_test
+from finn_test_helpers import tree_model_test
 
 test_pynq_board = "ZCU104"
 test_fpga_part = pynq_part_map[test_pynq_board]
@@ -95,7 +95,7 @@ def create_requant_model(abits, max_val, ishape, per_channel):
     # Export to QONNX
     build_dir = make_build_dir(prefix="test_requant_")
     m_path = os.path.join(build_dir, "model.onnx")
-    export_qonnx(b_act, torch.randn(ishape), m_path)
+    export_qonnx(b_act, torch.randn(ishape), m_path, dynamo=False)
     qonnx_cleanup(m_path, out_file=m_path)
 
     # Convert to FINN format (creates MultiThreshold)
@@ -137,7 +137,7 @@ def create_signed_requant_model(abits, max_val, ishape, per_channel):
     # Export to QONNX
     build_dir = make_build_dir(prefix="test_requant_signed_")
     m_path = os.path.join(build_dir, "model.onnx")
-    export_qonnx(b_act, torch.randn(ishape), m_path)
+    export_qonnx(b_act, torch.randn(ishape), m_path, dynamo=False)
     qonnx_cleanup(m_path, out_file=m_path)
 
     # Convert to FINN format (creates MultiThreshold)

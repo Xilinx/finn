@@ -4,10 +4,14 @@
 import numpy as np
 import os
 from bitstring import BitArray
-from qonnx.core.datatype import DataType
+from onnx import GraphProto, NodeProto
+from qonnx.core.datatype import BaseDataType, DataType, FixedPointType
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
 from finn.custom_op.fpgadataflow.pad1d import Pad1D
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
+from finn.util.basic import tcl_list
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 from finn.util.pad import pad_hdl, pad_hdl_dir
 
@@ -15,36 +19,36 @@ from finn.util.pad import pad_hdl, pad_hdl_dir
 class Pad1D_rtl(Pad1D, RTLBackend):
     """RTL implementation of Pad1D."""
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {}
         my_attrs.update(Pad1D.get_nodeattr_types(self))
         my_attrs.update(RTLBackend.get_nodeattr_types(self))
         return my_attrs
 
-    def _pack_value(self, value, dtype):
+    def _pack_value(self, value: float, dtype: BaseDataType) -> int:
         bitwidth = dtype.bitwidth()
         if dtype == DataType["BIPOLAR"]:
             int_value = int((value + 1) // 2)
         elif not dtype.is_integer() and not dtype.is_fixed_point():
             int_value = BitArray(float=float(value), length=bitwidth).uint
         else:
-            if dtype.is_fixed_point():
+            if isinstance(dtype, FixedPointType):
                 value = value / dtype.scale_factor()
             int_value = int(value)
             if int_value < 0:
                 int_value += 1 << bitwidth
         return int_value & ((1 << bitwidth) - 1)
 
-    def _get_pad_data_width(self, ind):
+    def _get_pad_data_width(self, ind: int) -> int:
         dtype = self.get_input_datatype()
         pad_count = self._get_pad_count(ind)
         num_channels = self.get_nodeattr("NumChannels")
         return max(1, pad_count) * num_channels * dtype.bitwidth()
 
-    def _get_pad_values(self, model, ind):
+    def _get_pad_values(self, model: ModelWrapper, ind: int) -> np.ndarray:
         pad_count = self._get_pad_count(ind)
         num_channels = self.get_nodeattr("NumChannels")
         if pad_count == 0:
@@ -69,7 +73,7 @@ class Pad1D_rtl(Pad1D, RTLBackend):
             pad_values = np.repeat(pad_values, pad_count, axis=1)
         return pad_values
 
-    def _pack_pad_data(self, model, ind):
+    def _pack_pad_data(self, model: ModelWrapper, ind: int) -> str:
         dtype = self.get_input_datatype()
         bitwidth = dtype.bitwidth()
         if self._get_pad_count(ind) == 0:
@@ -93,7 +97,7 @@ class Pad1D_rtl(Pad1D, RTLBackend):
         hex_digits = (data_width + 3) // 4
         return "%d'h%0*x" % (data_width, hex_digits, packed)
 
-    def generate_hdl(self, model, fpgapart, clk):
+    def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
         simd = self.get_nodeattr("SIMD")
         num_channels = self.get_nodeattr("NumChannels")
         assert num_channels % simd == 0, "SIMD must divide NumChannels"
@@ -118,7 +122,7 @@ class Pad1D_rtl(Pad1D, RTLBackend):
         self.set_nodeattr("ipgen_path", code_gen_dir)
         self.set_nodeattr("ip_path", code_gen_dir)
 
-    def get_rtl_file_list(self, abspath=False):
+    def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
         if abspath:
             return [
                 os.path.join(pad_hdl_dir(), "pad.sv"),
@@ -129,17 +133,17 @@ class Pad1D_rtl(Pad1D, RTLBackend):
             ]
         return ["pad.sv", self.get_nodeattr("gen_top_module") + ".v"]
 
-    def code_generation_ipi(self):
+    def code_generation_ipi(self) -> list[str]:
         cmd = []
         for f in self.get_rtl_file_list(abspath=True):
-            cmd.append("add_files -norecurse %s" % f)
+            cmd.append("add_files -norecurse %s" % tcl_list(f))
         cmd.append(
             "create_bd_cell -type module -reference %s %s"
             % (self.get_nodeattr("gen_top_module"), self.onnx_node.name)
         )
         return cmd
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         mode = self.get_nodeattr("exec_mode")
         if mode == "cppsim":
             Pad1D.execute_node(self, context, graph)
@@ -164,7 +168,7 @@ class Pad1D_rtl(Pad1D, RTLBackend):
                 export_idt,
                 self.get_instream_width(0),
             )
-            io_dict = {
+            io_dict: dict[str, dict[str, Any]] = {
                 "inputs": {"in0": rtlsim_inp},
                 "outputs": {"out0": []},
             }

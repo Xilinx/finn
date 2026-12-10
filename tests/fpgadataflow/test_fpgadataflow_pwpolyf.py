@@ -4,7 +4,6 @@
 import pytest
 
 import numpy as np
-import os
 import re
 import tempfile
 import torch
@@ -17,6 +16,7 @@ from qonnx.transformation.general import GiveUniqueNodeNames
 from qonnx.util.basic import qonnx_make_model
 
 import finn.core.onnx_exec as oxe
+from finn import resources
 from finn.analysis.fpgadataflow.exp_cycles_per_layer import exp_cycles_per_layer
 from finn.custom_op.general.pwpolyfunction import EXP_CLAMP, NUM_OCTAVES
 from finn.transformation.fpgadataflow.convert_to_hw_layers import InferPWPolyFLayer
@@ -28,9 +28,8 @@ from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.set_fifo_depths import InsertAndSetFIFODepths
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.transformation.streamline import Streamline
-from finn.util.basic import get_finn_root
-from finn.util.test import tree_model_test
 from finn.util.torch_hw_modules import PWPolyFActivation
+from finn_test_helpers import tree_model_test
 
 TEST_FPGA_PART = "xcvc1902-vsva2197-2MP-e-S"
 NON_VERSAL_FPGA_PART = "xczu3eg-sbva484-1-e"
@@ -258,7 +257,7 @@ def test_fpgadataflow_pwpolyf_infer(pattern, expected_func, degree):
     if pattern == "export":
         mod = PWPolyFActivation(expected_func, K=3, degree=degree).eval()
         with tempfile.NamedTemporaryFile(suffix=".onnx") as f:
-            export_qonnx(mod, torch.randn(1, num_channels), f.name)
+            export_qonnx(mod, torch.randn(1, num_channels), f.name, dynamo=False)
             model = ModelWrapper(f.name)
         assert model.graph.node[0].op_type == "PWPolyFunction"
     elif pattern in ["Gelu", "Sigmoid", "Tanh"]:
@@ -350,7 +349,7 @@ def test_fpgadataflow_pwpolyf_specialize_rejects_non_versal():
 @pytest.mark.fpgadataflow
 def test_fpgadataflow_pwpolyf_rtl_constants_match():
     """Verify that constants hardcoded in pwpolyf.sv match the Python definitions."""
-    rtl_path = os.path.join(get_finn_root(), "finn-rtllib", "pwpolyf", "hdl", "pwpolyf.sv")
+    rtl_path = resources.join("rtllib", "pwpolyf", "hdl", "pwpolyf.sv")
 
     with open(rtl_path, "r") as f:
         rtl_content = f.read()

@@ -30,7 +30,10 @@
 import math
 import numpy as np
 import warnings
-from qonnx.core.datatype import DataType
+from onnx import GraphProto, NodeProto
+from qonnx.core.datatype import BaseDataType, DataType
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
@@ -39,10 +42,10 @@ class StreamingConcat(HWCustomOp):
     """Abstraction layer for HW implementation of Concat.
     Only supports concatenating along the last (channel) axis."""
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {
             "SIMD": ("i", True, 0),
             # number of elements from each stream to concat
@@ -58,39 +61,39 @@ class StreamingConcat(HWCustomOp):
         my_attrs.update(super().get_nodeattr_types())
         return my_attrs
 
-    def get_n_inputs(self):
+    def get_n_inputs(self) -> int:
         return len(self.get_nodeattr("ChannelsPerStream"))
 
-    def get_total_elems(self):
+    def get_total_elems(self) -> int:
         elems_per_stream = self.get_nodeattr("ChannelsPerStream")
         return int(np.sum(elems_per_stream))
 
-    def get_normal_input_shape(self, ind=0):
+    def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         elems_per_stream = self.get_nodeattr("ChannelsPerStream")
         elems = elems_per_stream[ind]
         vecs = list(self.get_nodeattr("numInputVectors"))
         ishape = tuple(vecs + [elems])
         return ishape
 
-    def get_folded_input_shape(self, ind=0):
+    def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         simd = self.get_nodeattr("SIMD")
         folds = self.get_nodeattr("ChannelsPerStream")[ind] // simd
         vecs = list(self.get_nodeattr("numInputVectors"))
         return tuple(vecs + [folds, simd])
 
-    def get_normal_output_shape(self, ind=0):
+    def get_normal_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         total_elems = self.get_total_elems()
         vecs = list(self.get_nodeattr("numInputVectors"))
         return tuple(vecs + [total_elems])
 
-    def get_folded_output_shape(self, ind=0):
+    def get_folded_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         total_elems = self.get_total_elems()
         simd = self.get_nodeattr("SIMD")
         folds = total_elems // simd
         vecs = list(self.get_nodeattr("numInputVectors"))
         return tuple(vecs + [folds, simd])
 
-    def infer_node_datatype(self, model):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         # check all input datatypes
         for i, inp in enumerate(self.onnx_node.input):
             idt = model.get_tensor_datatype(inp)
@@ -107,14 +110,14 @@ class StreamingConcat(HWCustomOp):
         odt = self.get_output_datatype()
         model.set_tensor_datatype(self.onnx_node.output[0], odt)
 
-    def get_input_datatype(self, ind=0):
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         # input dt identical for all inputs
         return DataType[self.get_nodeattr("inputDataTypes")[ind]]
 
-    def get_output_datatype(self, ind=0):
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         # infer output datatype from declared inputDataTypes
-        min_input = 0
-        max_input = 0
+        min_input: int | float = 0
+        max_input: int | float = 0
         for i in range(len(self.get_nodeattr("inputDataTypes"))):
             idt = self.get_input_datatype(i)
             if idt.min() < min_input:
@@ -133,19 +136,19 @@ class StreamingConcat(HWCustomOp):
             odt = DataType[f"INT{out_bit_width}"]
         return odt
 
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         ibits = self.get_input_datatype(ind).bitwidth()
         return ibits * self.get_nodeattr("SIMD")
 
-    def get_outstream_width(self, ind=0):
+    def get_outstream_width(self, ind: int = 0) -> int:
         obits = self.get_output_datatype().bitwidth()
         out_width = obits * self.get_nodeattr("SIMD")
         return out_width
 
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         return np.prod(self.get_folded_output_shape()[:-1])
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         node = self.onnx_node
         inp_values = []
         for inp in node.input:
@@ -153,7 +156,7 @@ class StreamingConcat(HWCustomOp):
         result = np.concatenate(inp_values, axis=-1)
         context[node.output[0]] = result
 
-    def get_tav_io_dict(self):
+    def get_tav_io_dict(self) -> dict[str, dict[str, list]]:
         # rtlsim has to feed every input: the round-robin stalls on the first
         # one that runs dry
         return {

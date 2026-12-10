@@ -30,14 +30,18 @@ import numpy as np
 import os
 import textwrap
 from itertools import dropwhile
+from onnx import GraphProto
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.util.basic import roundup_to_integer_multiple
+from typing import Any
 
 import finn.custom_op.fpgadataflow.elementwise_binary as elementwise_binary
+from finn import resources
 from finn.custom_op.fpgadataflow.elementwise_binary import ElementwiseBinaryOperation
 from finn.custom_op.fpgadataflow.hls import register_custom_op
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
-from finn.util.basic import get_vivado_version, is_versal
+from finn.util import releases
+from finn.util.basic import get_vivado_version, is_versal, tcl_list
 from finn.util.data_packing import (
     hls_datatype_str,
     npy_to_rtlsim_input,
@@ -59,7 +63,7 @@ class ElementwiseBinaryOperation_hls(
     HLSBackend,
 ):
     # Node attributes matching the HLS operator
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         # Start from parent operator class attributes
         attrs = ElementwiseBinaryOperation.get_nodeattr_types(self)
         # Add the HLSBackend default attributes on top
@@ -69,7 +73,7 @@ class ElementwiseBinaryOperation_hls(
         return attrs
 
     # Maximum width of any ap_int used in this operator
-    def get_ap_int_max_w(self):
+    def get_ap_int_max_w(self) -> int:
         # Find the widths of the widest of the two inputs
         i_bits_max = max(self.get_instream_width(ind=0), self.get_instream_width(ind=1))
         # Width of the output, there is just one output
@@ -78,7 +82,7 @@ class ElementwiseBinaryOperation_hls(
         # Find the biggest of the inputs/outputs
         return max([i_bits_max, o_bits_max])
 
-    def _has_embedded_initializer(self, model):
+    def _has_embedded_initializer(self, model: ModelWrapper) -> bool:
         mem_mode = self.get_nodeattr("mem_mode")
         if mem_mode != "internal_embedded":
             return False
@@ -87,7 +91,7 @@ class ElementwiseBinaryOperation_hls(
         rhs_embedded = model.get_initializer(self.onnx_node.input[1]) is not None and not mlo
         return lhs_embedded or rhs_embedded
 
-    def _check_uram_codegen_support(self, model, fpgapart):
+    def _check_uram_codegen_support(self, model: ModelWrapper, fpgapart: str) -> None:
         if self.get_nodeattr("ram_style") != "ultra":
             return
         mem_mode = self.get_nodeattr("mem_mode")
@@ -98,11 +102,10 @@ class ElementwiseBinaryOperation_hls(
                 "a Versal target. Use internal_decoupled memory mode or a non-URAM "
                 "ram_style for non-Versal targets."
             )
-            vivado_version = get_vivado_version()
-            assert vivado_version is None or vivado_version >= (2024, 2), (
+            assert not releases.affects("uram-init", get_vivado_version()), (
                 "ElementwiseBinaryOperation_hls with internal_embedded URAM constants requires "
-                "Vitis HLS 2024.2 or newer because older versions cannot initialize "
-                "URAM-backed arrays."
+                f"Vitis HLS {releases.minimum('uram-init')} or newer because older versions "
+                "cannot initialize URAM-backed arrays."
             )
         elif mem_mode == "internal_decoupled" or mlo:
             assert is_versal(fpgapart), (
@@ -113,7 +116,7 @@ class ElementwiseBinaryOperation_hls(
 
     # Note: End of shape and datatype utilities
 
-    def code_generation_ipgen(self, model, fpgapart, clk):
+    def code_generation_ipgen(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
         """Generates c++ code and tcl script for ip generation."""
         self._check_uram_codegen_support(model, fpgapart)
         super().code_generation_ipgen(model, fpgapart, clk)
@@ -123,14 +126,14 @@ class ElementwiseBinaryOperation_hls(
 
     # Generates list of C++ includes to be placed at the top of the generated
     # code
-    def global_includes(self):
+    def global_includes(self) -> None:
         self.code_gen_dict["$GLOBALS$"] = [
             "#include <hls_stream.h>",
             '#include "tensor.hpp"',
         ]
 
     # Generates C++ parameters file, i.e., constant initializer inputs
-    def generate_params(self, model: ModelWrapper, path: str, fpgapart: str | None = None):
+    def generate_params(self, model: ModelWrapper, path: str, fpgapart: str | None = None) -> None:
         # The code generation directory is specified as an argument, so this
         # will work for both RTL and C++ simulation
         code_gen_dir = path
@@ -265,7 +268,7 @@ class ElementwiseBinaryOperation_hls(
             )
 
     # Generates C++ code of type alias, global constant and macro definitions
-    def defines(self, var):
+    def defines(self, var: str) -> None:
         # Insert constants and type aliases into the dictionary
         self.code_gen_dict["$DEFINES$"] = [
             # Input and output element datatypes
@@ -300,7 +303,7 @@ class ElementwiseBinaryOperation_hls(
 
     # Generates C++ code for reading data from .npy (numpy format) for testing
     # in C++ simulation
-    def read_npy_data(self):
+    def read_npy_data(self) -> None:
         # Input data is stored in numpy files in the code generation dictionary
         code_gen_dir = self.get_nodeattr("code_gen_dir_cppsim")
         # Prepare empty stream reading to append optionals
@@ -337,7 +340,7 @@ class ElementwiseBinaryOperation_hls(
 
     # Generates C++ code for declaring all streams involved in C++ simulation
     # for testing
-    def strm_decl(self):
+    def strm_decl(self) -> None:
         # Always add the output stream and timeout buffer stream
         self.code_gen_dict["$STREAMDECLARATIONS$"] = [
             # Note: Assumes stream type aliases to be set in defines
@@ -366,9 +369,9 @@ class ElementwiseBinaryOperation_hls(
             ]
 
     # Generates C++ code for calling the computation part of the operator
-    def docompute(self):
+    def docompute(self) -> None:
         # Add padding ones to a shape to match the broadcast output shape
-        def pad_shape(shape):
+        def pad_shape(shape: tuple[int, ...]) -> tuple[int, ...]:
             return (len(out_shape) - len(shape)) * (1,) + shape
 
         # Get the folded shapes of all tensors involved without PE axis
@@ -381,7 +384,7 @@ class ElementwiseBinaryOperation_hls(
         rhs_shape = pad_shape(rhs_shape)
 
         # Removes contiguous matching dimensions from a shape
-        def drop_matching_dims(shape, like):
+        def drop_matching_dims(shape: tuple[int, ...], like: tuple[int, ...]) -> tuple[int, ...]:
             # Compare shapes from left to right removing dimensions as long as
             # they match
             return (*[size for size, _ in dropwhile(lambda x: x[0] == x[1], zip(shape, like))],)
@@ -397,7 +400,7 @@ class ElementwiseBinaryOperation_hls(
         rhs_buffer_shape = pad_shape(rhs_buffer_shape)
 
         # Code generation of array index strings with broadcasting
-        def make_index_string(shape):
+        def make_index_string(shape: tuple[int, ...]) -> str:
             # Generate index operation [i] for "normal" dimensions but reduce to
             # hardcoded [0] for broadcast dimensions to repeat from a single
             # buffer slot
@@ -430,7 +433,7 @@ class ElementwiseBinaryOperation_hls(
 
         # Generate code testing for the condition when the next element needs to
         # be read from the input stream according to broadcasting semantics
-        def read_stream_condition(shape):
+        def read_stream_condition(shape: tuple[int, ...]) -> str:
             condition = "true"
             for dim, size in enumerate(shape):
                 if size == 1 and out_shape[dim] != 1:
@@ -439,7 +442,7 @@ class ElementwiseBinaryOperation_hls(
 
         # Generate code for unpacking elements read from the stream into the PE-
         # parallel buffer according to broadcasting semantics
-        def unpack_buffer(ind):
+        def unpack_buffer(ind: int) -> str:
             # A broadcast last axis holds a single element per stream word,
             # replicated across the PE lanes here. Decided by the unfolded
             # shape: the folded one also ends in 1 for any operand whose last
@@ -554,13 +557,13 @@ out0_V.write(out_t);
             textwrap.dedent(code) for code in self.code_gen_dict["$DOCOMPUTE$"]
         ]
 
-    def ipgen_extra_directives(self):
+    def ipgen_extra_directives(self) -> list[str]:
         """Return a list of extra tcl directives for HLS synthesis."""
         return ["config_compile -pipeline_style flp"]
 
     # Generates essentially the head of the C++ function from which the IP block
     # will be generated during ipgen, i.e. actual synthesis
-    def blackboxfunction(self):
+    def blackboxfunction(self) -> None:
         # Check whether the inputs are provided at runtime to generate stream
         # inputs to the toplevel interface
         mem_mode = self.get_nodeattr("mem_mode")
@@ -581,7 +584,7 @@ out0_V.write(out_t);
 
     # Generates C++ pragmas to be inserted into the main function of the C++
     # simulation and the ipgen-blackboxfunction as well
-    def pragmas(self):
+    def pragmas(self) -> None:
         mem_mode = self.get_nodeattr("mem_mode")
         lhs_decoupled = self.lhs_style == "const" and mem_mode == "internal_decoupled"
         rhs_decoupled = self.rhs_style == "const" and mem_mode == "internal_decoupled"
@@ -618,10 +621,10 @@ out0_V.write(out_t);
         self.code_gen_dict["$PRAGMAS$"].append("#pragma HLS INTERFACE ap_ctrl_none port=return")
 
     # Returns the names of input and output interfaces grouped by protocol
-    def get_verilog_top_module_intf_names(self):
+    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
         # Start collecting interface names in a dictionary starting with clock
         # and reset
-        intf_names = {"clk": ["ap_clk"], "rst": ["ap_rst_n"]}
+        intf_names: dict[str, list] = {"clk": ["ap_clk"], "rst": ["ap_rst_n"]}
         # AXI stream input interfaces
         intf_names["s_axis"] = []
         # If the left-hand-side is provided as runtime input interface names
@@ -649,7 +652,7 @@ out0_V.write(out_t);
         # Return the interface name dictionary
         return intf_names
 
-    def code_generation_ipi(self):
+    def code_generation_ipi(self) -> list[str]:
         cmd = []
         # add streamer if needed
         mem_mode = self.get_nodeattr("mem_mode")
@@ -690,8 +693,8 @@ out0_V.write(out_t);
             )
             # instantiate a streamer and connect it to the IP
             code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-            axi_dir = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/axi/hdl/")
-            ms_rtllib_dir = os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/memstream/hdl/")
+            axi_dir = resources.join("rtllib", "axi/hdl/")
+            ms_rtllib_dir = resources.join("rtllib", "memstream/hdl/")
             file_suffix = "_memstream_wrapper.v"
             # automatically find memstream verilog component in code generation directory
             for fname in os.listdir(code_gen_dir):
@@ -705,7 +708,7 @@ out0_V.write(out_t);
                 ms_rtllib_dir + "memstream.sv",
             ]
             for f in sourcefiles:
-                cmd += ["add_files -norecurse %s" % f]
+                cmd += ["add_files -norecurse %s" % tcl_list(f)]
             strm_inst = node_name + "_wstrm"
             cmd.append(
                 "create_bd_cell -type hier -reference %s /%s/%s"
@@ -758,7 +761,7 @@ out0_V.write(out_t);
             return super().code_generation_ipi()
         return cmd
 
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         # A runtime input with a broadcast last axis delivers one element per
         # beat, as its folded shape and its producer have it; the kernel
         # replicates it across the PE lanes. Operands fed by the memstream
@@ -771,7 +774,7 @@ out0_V.write(out_t);
             return self.get_input_datatype(ind).bitwidth()
         return super().get_instream_width(ind)
 
-    def fold_input_for_npy(self, inp_val, ind):
+    def fold_input_for_npy(self, inp_val: np.ndarray, ind: int) -> np.ndarray:
         # A broadcast internal_decoupled const has a folded inner axis of 1 but
         # PE-wide stream words, so the cppsim feeder over-reads the scalar npy.
         # Widen it to the stream word. Runtime inputs carry one element per
@@ -788,7 +791,7 @@ out0_V.write(out_t);
             folded = np.broadcast_to(folded, folded.shape[:-1] + (elems,))
         return folded
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         mode = self.get_nodeattr("exec_mode")
         if mode == "cppsim":
             HLSBackend.execute_node(self, context, graph)
@@ -820,7 +823,7 @@ out0_V.write(out_t);
             np.save(rhs_filename, rhs)
             # Start collecting inputs/outputs to the RTL simulation in a dictionary
             # Note: Prepare one output empty output list
-            io_dict = {"inputs": {}, "outputs": {"out0": []}}
+            io_dict: dict[str, dict[str, Any]] = {"inputs": {}, "outputs": {"out0": []}}
             # Type and width of the input tensors
             lhs_dtype = self.get_input_datatype(ind=0)
             lhs_width = self.get_instream_width(ind=0)
@@ -1040,7 +1043,7 @@ class ElementwiseBitShift_hls(
     elementwise_binary.ElementwiseBitShift,
 ):
     # We need to resolve the attribute types due to multiple inheritance
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         # Start from parent operator class attributes
         attrs = elementwise_binary.ElementwiseBitShift.get_nodeattr_types(self)
         # Add the HLSBackend default attributes on top

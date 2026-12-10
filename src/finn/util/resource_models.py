@@ -48,12 +48,12 @@ URAM288_SDP = ((72, 4096), (36, 8192), (18, 16384), (9, 32768))
 FifoCost = namedtuple("FifoCost", "bram uram lut")
 
 
-def _clog2(x):
+def _clog2(x: int) -> int:
     """$clog2() as SystemVerilog defines it: 0 for x <= 1."""
     return max(x - 1, 0).bit_length()
 
 
-def _geometry(depth, is_uram):
+def _geometry(depth: int, is_uram: bool) -> tuple[int, int]:
     """Address bits of the lo/hi memory spaces, mirroring INIT_ABITS().
 
     Returns (lo, hi); hi is 0 if the depth needs only one memory space."""
@@ -70,7 +70,7 @@ def _geometry(depth, is_uram):
     return lo, hi
 
 
-def _hi_in_ram(rows, W):
+def _hi_in_ram(rows: int, W: int) -> bool:
     """Whether Vivado backs a rows x W hi memory space with RAM or with LUTRAM.
 
     Fitted boundary rows**2 * W >= 2**20: the width earning a RAM falls as the square of
@@ -79,14 +79,14 @@ def _hi_in_ram(rows, W):
     return rows * rows * W >= 2**20
 
 
-def _hi_select_luts(W):
+def _hi_select_luts(W: int) -> int:
     """LUTs the lo/hi memory space selection costs: 18 + 3W/7, fitted.
 
     A pointer compare plus a W wide 2:1 mux. Shared by the block and ultra paths."""
     return 18 + 3 * W // 7
 
 
-def _cascade_mux_luts(stages, W, versal):
+def _cascade_mux_luts(stages: int, W: int, versal: bool) -> int:
     """LUTs the mux over an SRL cascade costs, fitted.
 
     0 on UltraScale+, whose F7/F8 wide muxes absorb it. Versal has none, so LUT6 only at
@@ -97,7 +97,7 @@ def _cascade_mux_luts(stages, W, versal):
     return math.ceil(W * per_bit * math.ceil((stages - 1) / 3)) - 2
 
 
-def _lutram_luts(rows, W):
+def _lutram_luts(rows: int, W: int) -> int:
     """LUTs a rows x W LUTRAM costs: ceil(rows/32) * ceil(W/2) * 5/4.
 
     A LUT6 in RAM32X2 mode holds 32 rows x 2 bits; the 5/4 is fitted write-decode and
@@ -106,7 +106,7 @@ def _lutram_luts(rows, W):
 
 
 @lru_cache(maxsize=None)
-def _bram18_plan(rows, W, versal=False):
+def _bram18_plan(rows: int, W: int, versal: bool = False) -> tuple[int, int]:
     """Returns (tiles, groups) for a rows x W memory backed by RAMB18.
 
     groups is the deepest cascade in the plan, i.e. how far the output mux must reach.
@@ -118,7 +118,8 @@ def _bram18_plan(rows, W, versal=False):
             (math.ceil(rows / cfg_rows) * math.ceil(W / cfg_w), math.ceil(rows / cfg_rows))
             for cfg_w, cfg_rows in RAMB18E5_SDP
         )
-    tiles = [0] + [None] * W
+    unset = 1 << 62  # no plan yet for this width
+    tiles = [0] + [unset] * W
     groups = [0] * (W + 1)
     for w in range(1, W + 1):
         for cfg_w, cfg_rows in RAMB18_SDP:
@@ -126,12 +127,12 @@ def _bram18_plan(rows, W, versal=False):
             rest = max(w - cfg_w, 0)
             cand = (t + tiles[rest], max(t, groups[rest]))
             # the ladder is widest first, so a tie keeps the widest configuration
-            if tiles[w] is None or cand[0] < tiles[w]:
+            if tiles[w] == unset or cand[0] < tiles[w]:
                 tiles[w], groups[w] = cand
     return tiles[W], groups[W]
 
 
-def _bram_plan(depth, W, versal=False):
+def _bram_plan(depth: int, W: int, versal: bool = False) -> tuple[int, int]:
     """Returns (tiles, groups) for a BRAM-backed FIFO, over both memory spaces."""
     lo, hi = _geometry(depth, False)
     tiles, groups = _bram18_plan(2**lo, W, versal)
@@ -141,7 +142,7 @@ def _bram_plan(depth, W, versal=False):
     return tiles, groups
 
 
-def _uram_aspect(W, versal):
+def _uram_aspect(W: int, versal: bool) -> tuple[int, int]:
     """The URAM288 configuration a W-bit word is stored in, as (width, rows).
 
     A word is never split across configurations, so this is the narrowest one holding it
@@ -153,7 +154,7 @@ def _uram_aspect(W, versal):
     return URAM288_SDP[0]
 
 
-def _uram_plan(rows, W, versal=False):
+def _uram_plan(rows: int, W: int, versal: bool = False) -> tuple[int, int]:
     """Returns (tiles, groups) for a rows x W memory backed by URAM288, as _bram18_plan.
 
     With no word splitting: groups = ceil(rows/cr), tiles = groups * ceil(W/cw)."""
@@ -162,7 +163,7 @@ def _uram_plan(rows, W, versal=False):
     return groups * math.ceil(W / cfg_w), groups
 
 
-def _resolve(depth, W, requested):
+def _resolve(depth: int, W: int, requested: str) -> str:
     """Predicts the storage style fifo.sv's RAM_STYLE_EFF selection will elaborate.
 
     Mirror of fifo.sv:84-90; keep the thresholds below in sync with it. Takes no part,
@@ -189,7 +190,7 @@ def _resolve(depth, W, requested):
     return style
 
 
-def _fifo_cost(depth, W, style, versal=False):
+def _fifo_cost(depth: int, W: int, style: str, versal: bool = False) -> FifoCost:
     """Returns the FifoCost of a depth x W fifo.sv instance in the given style.
 
     Fitted against fifo.sv; if the RTL's geometry or per-style logic changes, refit."""
@@ -256,3 +257,50 @@ def _fifo_cost(depth, W, style, versal=False):
         else:
             bram = hi_bram
     return FifoCost(bram, uram, lut)
+
+
+#: Fitted thresholds of Vivado's automatic RAM inference (RAM_STYLE "auto") for
+#: a plain memory array of an operator, as (rows, bits) from which it takes BRAM:
+#: out of context, 256 x 16, 256 x 24, 512 x 16, 128 x 64 and 64 x 288 went to
+#: BRAM, 224 x 32 and 48 x 384 did not.
+AUTO_BLOCK_MIN = ((256, 4096), (128, 8192), (64, 16384))
+
+
+def resolve_memory_style(depth: int, W: int, requested: str) -> str:
+    """The storage a depth x W memory array of an operator elaborates to: the
+    requested ram_style, or for "auto" what Vivado infers (BRAM once the array is
+    deep and large enough)."""
+    if requested != "auto":
+        return requested
+    if any(depth >= rows and depth * W >= bits for rows, bits in AUTO_BLOCK_MIN):
+        return "block"
+    return "distributed"
+
+
+def resolve_delay_style(depth: int, W: int, requested: str = "auto") -> str:
+    """The storage of a finn-rtllib delay line (delay_line.sv RAM_STYLE_EFF): shift
+    registers ("srl") up to 33 slots, LUTRAM up to 257 slots or below 5 bits,
+    BRAM beyond."""
+    if depth <= 2:
+        return "srl"
+    if requested != "auto":
+        return {"shift": "srl"}.get(requested, requested)
+    if depth <= 33:
+        return "srl"
+    if depth <= 257 or W < 5:
+        return "distributed"
+    return "block"
+
+
+def memory_cost(depth: int, W: int, style: str, versal: bool = False) -> FifoCost:
+    """The FifoCost of a plain depth x W memory array (an operator's buffer or
+    parameter memory, without FIFO control) in the given style."""
+    if depth < 1 or W < 1:
+        return FifoCost(0, 0, 0)
+    if style == "block":
+        return FifoCost(_bram18_plan(depth, W, versal)[0], 0, 0)
+    if style == "ultra":
+        return FifoCost(0, _uram_plan(depth, W, versal)[0], 0)
+    if style == "srl":
+        return FifoCost(0, 0, math.ceil(depth / 32) * W)
+    return FifoCost(0, 0, _lutram_luts(depth, W))

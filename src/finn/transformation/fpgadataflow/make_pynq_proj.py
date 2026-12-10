@@ -27,6 +27,8 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+from __future__ import annotations
+
 import multiprocessing as mp
 import os
 from qonnx.core.modelwrapper import ModelWrapper
@@ -37,6 +39,8 @@ from qonnx.transformation.infer_data_layouts import InferDataLayouts
 from qonnx.util.basic import get_num_default_workers
 from shutil import copy
 
+from finn import resources
+from finn.resources.prepare import board_files
 from finn.transformation.fpgadataflow.create_dataflow_partition import (
     CreateDataflowPartition,
 )
@@ -55,6 +59,7 @@ from finn.util.basic import (
     pynq_golden_files,
     pynq_native_port_width,
     pynq_part_map,
+    tcl_string,
 )
 from finn.util.fpgadataflow import find_clk2x_nodes
 from finn.util.launcher import run_tool
@@ -62,7 +67,7 @@ from finn.util.launcher import run_tool
 from . import templates
 
 
-def collect_ip_dirs(model, ipstitch_path):
+def collect_ip_dirs(model: ModelWrapper, ipstitch_path: str) -> list[str]:
     # collect list of all IP dirs
     ip_dirs = []
     need_memstreamer = False
@@ -74,7 +79,7 @@ def collect_ip_dirs(model, ipstitch_path):
         ), """The directory that should
         contain the generated ip blocks doesn't exist."""
         ip_dirs += [ip_dir_value]
-        if node.op_type.startswith("MVAU"):
+        if node.op_type.startswith("DotProd"):
             if node_inst.get_nodeattr("mem_mode") == "internal_decoupled":
                 need_memstreamer = True
         if node.op_type == "FINNLoop":
@@ -87,11 +92,11 @@ def collect_ip_dirs(model, ipstitch_path):
     ip_dirs += [ipstitch_path + "/ip"]
     if need_memstreamer:
         # add RTL streamer IP
-        ip_dirs.append("$::env(FINN_ROOT)/finn-rtllib/memstream")
+        ip_dirs.append(tcl_string(resources.join("rtllib", "memstream")))
     return ip_dirs
 
 
-def check_versal_shell_clk2x(model: ModelWrapper, platform: str | None):
+def check_versal_shell_clk2x(model: ModelWrapper, platform: str | None) -> None:
     """Reject double-pumped designs for the Versal (golden reference) shell.
 
     That shell clocks the whole overlay from pl0_ref_clk and has no phase-aligned
@@ -117,7 +122,7 @@ ZYNQ_SHELL_MAX_AXILITE = 64
 VERSAL_SHELL_MAX_AXILITE = 16
 
 
-def check_shell_axilite_count(num_axilite: int, versal: bool, platform: str):
+def check_shell_axilite_count(num_axilite: int, versal: bool, platform: str) -> None:
     """Raise a ValueError if the shell cannot connect num_axilite AXI-Lite interfaces."""
     max_axilite = VERSAL_SHELL_MAX_AXILITE if versal else ZYNQ_SHELL_MAX_AXILITE
     if num_axilite > max_axilite:
@@ -134,7 +139,7 @@ class MakePYNQProject(Transformation):
     All nodes in the graph must have the fpgadataflow backend attribute,
     and the CreateStitchedIP transformation must have been previously run on
     the graph. For Zynq this creates a fully custom block design. For Versal
-    it builds on the PYNQ golden reference (requires FINN_VCK190_GOLDEN=1).
+    it builds on the PYNQ golden reference (built once with `finn resources golden`).
     However, this transform requires DMAs in the accelerator design.
 
     The shells provide no double-speed clock ap_clk2x: kernels with
@@ -146,14 +151,14 @@ class MakePYNQProject(Transformation):
     value.
     """
 
-    def __init__(self, platform, period_ns, enable_debug=False):
+    def __init__(self, platform: str, period_ns: float, enable_debug: bool | None = False) -> None:
         super().__init__()
         self.platform = platform
         self.fpga_part = pynq_part_map[platform]
         self.period_ns = period_ns
         self.enable_debug = 1 if enable_debug else 0
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         versal = is_versal(self.fpga_part)
         golden_dir = None
         if versal:
@@ -173,6 +178,7 @@ class MakePYNQProject(Transformation):
             clk_pin = "smartconnect_0/aclk"
             rst_pin = "smartconnect_0/aresetn"
             template = templates.custom_zynq_shell_template
+            template = template.replace("$BOARD_FILES$", tcl_string(board_files()))
 
         # create a config file and empty list of xo files
         config = []
@@ -317,7 +323,7 @@ class MakePYNQProject(Transformation):
 
         # create a TCL recipe for the project
         ipcfg = vivado_pynq_proj_dir + "/ip_config.tcl"
-        config = "\n".join(config) + "\n"
+        config_tcl = "\n".join(config) + "\n"
         num_workers = get_num_default_workers()
         assert num_workers >= 0, "Number of workers must be nonnegative."
         if num_workers == 0:
@@ -328,10 +334,10 @@ class MakePYNQProject(Transformation):
             "@NUM_AXIMM@": aximm_idx,
             "@BOARD@": self.platform,
             "@FPGA_PART@": self.fpga_part,
-            "@CONFIG@": config,
+            "@CONFIG@": config_tcl,
             "@ENABLE_DEBUG@": self.enable_debug,
             "@NUM_WORKERS@": num_workers,
-            "@GOLDEN_DIR@": golden_dir,
+            "@GOLDEN_DIR@": tcl_string(golden_dir) if golden_dir else None,
         }
         for key, val in template_repl.items():
             if val is not None:
@@ -394,11 +400,11 @@ class PYNQBuild(Transformation):
 
     def __init__(
         self,
-        platform,
-        period_ns,
-        enable_debug=False,
-        partition_model_dir=None,
-    ):
+        platform: str,
+        period_ns: float,
+        enable_debug: bool | None = False,
+        partition_model_dir: str | None = None,
+    ) -> None:
         super().__init__()
         self.fpga_part = pynq_part_map[platform]
         self.axi_port_width = pynq_native_port_width[platform]
@@ -407,7 +413,7 @@ class PYNQBuild(Transformation):
         self.enable_debug = enable_debug
         self.partition_model_dir = partition_model_dir
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         if is_versal(self.fpga_part):
             check_versal_shell_clk2x(model, self.platform)
         # first infer layouts

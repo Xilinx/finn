@@ -33,6 +33,7 @@ import os
 import pdb  # NOQA
 import time
 from qonnx.core.modelwrapper import ModelWrapper
+from typing import Callable, List
 
 from finn.builder.build_dataflow_checks import (
     format_report,
@@ -49,12 +50,13 @@ from finn.builder.build_dataflow_steps import (
     build_dataflow_step_lookup,
 )
 from finn.util.build_log import log_run, running_step
+from finn.util.paths import scratch
 
 # Not __name__: run as a script, this module is __main__, outside the finn logger tree.
 log = logging.getLogger("finn.builder.build_dataflow")
 
 
-def _step_index(step_names, step_name, option):
+def _step_index(step_names: List[str], step_name: str, option: str) -> int:
     if step_name not in step_names:
         raise ValueError(
             "%s %r not found, the steps of this build are: %s"
@@ -63,7 +65,9 @@ def _step_index(step_names, step_name, option):
     return step_names.index(step_name)
 
 
-def resolve_build_steps(cfg: DataflowBuildConfig, partial: bool = True):
+def resolve_build_steps(
+    cfg: DataflowBuildConfig, partial: bool = True
+) -> List[Callable[[ModelWrapper, DataflowBuildConfig], ModelWrapper]]:
     """Resolve build steps from config, supporting both phases and fine-grained steps.
 
     Note: When using phase-based builds with start_step/stop_step, specify phase names
@@ -126,7 +130,7 @@ def resolve_build_steps(cfg: DataflowBuildConfig, partial: bool = True):
     return steps_as_fxns
 
 
-def resolve_step_filename(step_name: str, cfg: DataflowBuildConfig, step_delta: int = 0):
+def resolve_step_filename(step_name: str, cfg: DataflowBuildConfig, step_delta: int = 0) -> str:
     step_names = list(map(lambda x: x.__name__, resolve_build_steps(cfg, partial=False)))
     step_no = _step_index(step_names, step_name, "start_step") + step_delta
     assert step_no >= 0, "Invalid step+delta combination"
@@ -136,7 +140,11 @@ def resolve_step_filename(step_name: str, cfg: DataflowBuildConfig, step_delta: 
     return filename
 
 
-def _run_build_steps(model, cfg, build_dataflow_steps):
+def _run_build_steps(
+    model: ModelWrapper,
+    cfg: DataflowBuildConfig,
+    build_dataflow_steps: List[Callable[[ModelWrapper, DataflowBuildConfig], ModelWrapper]],
+) -> int:
     """Run the resolved build steps in order.
 
     Each step runs under running_step, so the records of the finn loggers and the
@@ -180,7 +188,7 @@ def _run_build_steps(model, cfg, build_dataflow_steps):
     return 0
 
 
-def build_dataflow_cfg(model_filename, cfg: DataflowBuildConfig):
+def build_dataflow_cfg(model_filename: str, cfg: DataflowBuildConfig) -> int:
     """Best-effort build a dataflow accelerator using the given configuration.
 
     The build is logged to build_dataflow.log in the output directory; see
@@ -198,7 +206,7 @@ def build_dataflow_cfg(model_filename, cfg: DataflowBuildConfig):
         return _build_dataflow_cfg(model_filename, cfg)
 
 
-def _build_dataflow_cfg(model_filename, cfg: DataflowBuildConfig):
+def _build_dataflow_cfg(model_filename: str, cfg: DataflowBuildConfig) -> int:
     # if start_step is specified, override the input model
     if cfg.start_step is None:
         log.info("Building dataflow accelerator from " + model_filename)
@@ -211,7 +219,7 @@ def _build_dataflow_cfg(model_filename, cfg: DataflowBuildConfig):
         )
         model = ModelWrapper(intermediate_model_filename)
     assert type(model) is ModelWrapper
-    finn_build_dir = os.environ["FINN_BUILD_DIR"]
+    finn_build_dir = str(scratch())
 
     log.info("Intermediate outputs will be generated in " + finn_build_dir)
     log.info("Final outputs will be generated in " + cfg.output_dir)
@@ -241,7 +249,7 @@ def _build_dataflow_cfg(model_filename, cfg: DataflowBuildConfig):
     return _run_build_steps(model, cfg, build_dataflow_steps)
 
 
-def build_dataflow_directory(path_to_cfg_dir: str):
+def build_dataflow_directory(path_to_cfg_dir: str) -> int:
     """Best-effort build a dataflow accelerator from the specified directory.
 
     :param path_to_cfg_dir: Directory containing the model and build config
@@ -271,11 +279,11 @@ def build_dataflow_directory(path_to_cfg_dir: str):
         os.chdir(old_wd)
 
 
-def main():
+def main() -> None:
     """Entry point for dataflow builds. Invokes `build_dataflow_directory` using
     command line arguments. Exits with a nonzero status if the build failed."""
 
-    def cli(path_to_cfg_dir: str):
+    def cli(path_to_cfg_dir: str) -> None:
         """Best-effort build a dataflow accelerator from the specified directory.
 
         :param path_to_cfg_dir: Directory containing the model and build config

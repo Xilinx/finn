@@ -9,7 +9,7 @@ import os
 from dataclasses import dataclass, field, fields
 from datetime import datetime
 from enum import Enum
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 from finn.builder.build_dataflow_config import (
     AutoFIFOSizingMethod,
@@ -19,6 +19,7 @@ from finn.builder.build_dataflow_config import (
     VerificationStepType,
     verify_step_prereqs,
 )
+from finn.util import releases
 from finn.util.basic import (
     get_pynq_golden_dir,
     get_vivado_version,
@@ -29,6 +30,7 @@ from finn.util.basic import (
     retired_pynq_boards,
     vitis_part_map,
 )
+from finn.util.launcher import amd_path
 
 
 class Severity(Enum):
@@ -56,14 +58,36 @@ class Report:
         return any(c.severity == Severity.ERROR and not c.passed for c in self.checks)
 
 
-def _check(name, severity, condition, msg_fail, suggestion=None):
+def _release_check(name: str, key: str, v: Optional[releases.Release], what: str) -> Check:
+    """An error unless Vivado v is a release that the release note ``key`` (a missing
+    feature) no longer holds for. Without Vivado there is nothing to check: the steps
+    that need no tools run, and the first one that does names the settings to source."""
+    minimum = releases.minimum(key)
+    if v is None:
+        return Check(name, Severity.INFO, True, f"{what} needs Vivado {minimum} or later")
+    return _check(
+        name,
+        Severity.ERROR,
+        not releases.affects(key, v),
+        f"{what} requires Vivado {minimum} or later, found {releases.name(v)}",
+        f"Upgrade to Vivado {minimum} or later",
+    )
+
+
+def _check(
+    name: str,
+    severity: Severity,
+    condition: bool,
+    msg_fail: str,
+    suggestion: Optional[str] = None,
+) -> Check:
     """Helper to create a Check result."""
     if condition:
         return Check(name, severity, True, "OK")
     return Check(name, severity, False, msg_fail, suggestion)
 
 
-def _cfg_default(field_name):
+def _cfg_default(field_name: str) -> Any:
     """The declared default of a DataflowBuildConfig field, so checks that compare
     against "unset" track the dataclass rather than a hard-coded copy of it."""
     for f in fields(DataflowBuildConfig):
@@ -75,8 +99,6 @@ def _cfg_default(field_name):
 def run_all_config_checks(cfg: DataflowBuildConfig) -> Report:
     """Run all configuration checks and return report."""
     v = get_vivado_version()
-    # for the check messages; v is None without Vivado (XILINX_VIVADO unset)
-    v_found = "%d.%d" % v if v else "unknown"
     checks = []
 
     has_bitfile = cfg.generate_outputs and DataflowOutputType.BITFILE in cfg.generate_outputs
@@ -98,48 +120,16 @@ def run_all_config_checks(cfg: DataflowBuildConfig) -> Report:
 
     # === Vivado Version Checks ===
     if cfg.board == "V80":
-        checks.append(
-            _check(
-                "v80_vivado",
-                Severity.ERROR,
-                v and v >= (2024, 2),
-                f"V80 board requires Vivado 2024.2 or later, found {v_found}",
-                "Upgrade to Vivado 2024.2 or later to use V80",
-            )
-        )
+        checks.append(_release_check("v80_vivado", "no-v80", v, "V80 board"))
 
     if resolved_shell == ShellFlowType.SLASH_ALVEO:
-        checks.append(
-            _check(
-                "slash_vivado",
-                Severity.ERROR,
-                v and v >= (2025, 1),
-                f"SLASH_ALVEO shell flow requires Vivado 2025.1, found {v_found}",
-                "Upgrade to Vivado 2025.1 for SLASH support",
-            )
-        )
+        checks.append(_release_check("slash_vivado", "no-slash", v, "SLASH_ALVEO shell flow"))
 
     if cfg.mlo:
-        checks.append(
-            _check(
-                "mlo_vivado",
-                Severity.ERROR,
-                v and v >= (2024, 2),
-                f"MLO requires Vivado 2024.2 or later, found {v_found}",
-                "Upgrade to Vivado 2024.2 or later for MLO support",
-            )
-        )
+        checks.append(_release_check("mlo_vivado", "no-mlo", v, "MLO"))
 
     if cfg.board == "AUP-ZU3_8GB":
-        checks.append(
-            _check(
-                "aupzu3_vivado",
-                Severity.ERROR,
-                v and v >= (2024, 1),
-                f"AUP-ZU3_8GB board requires Vivado 2024.1 or later, found {v_found}",
-                "Upgrade to Vivado 2024.1 or later to use AUP-ZU3_8GB",
-            )
-        )
+        checks.append(_release_check("aupzu3_vivado", "no-aup-zu3", v, "AUP-ZU3_8GB board"))
 
     if v and v not in [(2022, 2), (2024, 2)]:
         checks.append(
@@ -260,8 +250,7 @@ def run_all_config_checks(cfg: DataflowBuildConfig) -> Report:
                 Severity.ERROR,
                 not missing,
                 f"VCK190 golden reference files missing from {golden_dir}: {', '.join(missing)}",
-                "Launch the container with FINN_VCK190_GOLDEN=1 ./run-docker.sh to build them "
-                "(needs Vivado, takes a while on first launch)",
+                "Build them once with `finn resources golden` (needs Vivado, takes a while)",
             )
         )
 
@@ -333,9 +322,9 @@ def run_all_config_checks(cfg: DataflowBuildConfig) -> Report:
 
     # === Environment Variables ===
     if has_bitfile and resolved_shell == ShellFlowType.VITIS_ALVEO:
-        missing = [
-            v for v in ["VITIS_PATH", "PLATFORM_REPO_PATHS", "XILINX_XRT"] if v not in os.environ
-        ]
+        missing = [v for v in ["PLATFORM_REPO_PATHS", "XILINX_XRT"] if v not in os.environ]
+        if not amd_path("XILINX_VITIS"):
+            missing.insert(0, "XILINX_VITIS")
         if missing:
             checks.append(
                 _check(
@@ -343,8 +332,8 @@ def run_all_config_checks(cfg: DataflowBuildConfig) -> Report:
                     Severity.ERROR,
                     False,
                     f"VITIS_ALVEO flow requires environment variables: {', '.join(missing)}",
-                    "VITIS_PATH and XILINX_XRT are set by the Docker container (ensure "
-                    "SKIP_XRT is not set). PLATFORM_REPO_PATHS must be set by the user",
+                    "Source the settings64.sh of Vitis and XRT's setup.sh (the Docker "
+                    "container does both). PLATFORM_REPO_PATHS must be set by the user",
                 )
             )
 
@@ -538,17 +527,16 @@ def run_all_config_checks(cfg: DataflowBuildConfig) -> Report:
             )
         )
 
-    if not cfg.standalone_thresholds:
+    if not cfg.standalone_thresholds or cfg.default_swg_exception:
         checks.append(
             _check(
-                "standalone_thresholds",
+                "deprecated_options",
                 Severity.WARNING,
                 False,
-                "standalone_thresholds=False: MatMul+MultiThreshold patterns will be fused "
-                "into MVAU with output activation, which cannot use RTL MVAU. In those cases "
-                "HLS MVAU will be used instead",
-                "Set standalone_thresholds=True if you want to make sure to always get the "
-                "RTL MVAU implementation",
+                "standalone_thresholds and default_swg_exception have no effect: activations "
+                "are always stand-alone layers after a DotProd layer, which also replaces the "
+                "sliding window generator whose FIFOs default_swg_exception capped",
+                "Remove standalone_thresholds and default_swg_exception from the configuration",
             )
         )
 

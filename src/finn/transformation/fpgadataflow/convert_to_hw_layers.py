@@ -27,12 +27,23 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
+from __future__ import annotations
+
 import logging
 import numpy as np
+import numpy.typing as npt
 import qonnx.core.data_layout as DataLayout
 import warnings
-from onnx import AttributeProto, NodeProto, TensorProto, helper, numpy_helper
-from qonnx.core.datatype import DataType
+from collections.abc import Callable, Sequence
+from onnx import (
+    AttributeProto,
+    GraphProto,
+    NodeProto,
+    TensorProto,
+    helper,
+    numpy_helper,
+)
+from qonnx.core.datatype import BaseDataType, DataType
 
 # QONNX wrapper to ONNX model graphs
 from qonnx.core.modelwrapper import ModelWrapper
@@ -43,131 +54,30 @@ from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
 from qonnx.util.basic import get_by_name
 from qonnx.util.onnx import nchw_to_nhwc
+from typing import TYPE_CHECKING, cast
 
 # Module containing specializations of elementwise binary operations
 import finn.custom_op.fpgadataflow.elementwise_binary as elementwise_binary
+from finn.transformation.fpgadataflow.infer_dotprod import InferDotProd  # noqa: F401
 from finn.util.basic import resolve_resize_param_input
 from finn.util.fpgadataflow import is_fpgadataflow_node
 
+if TYPE_CHECKING:
+    from qonnx.custom_op.general.quantavgpool2d import QuantAvgPool2d
+
+#: Filter of the transformations that take one: whether to convert ``node``
+NodeFilter = Callable[[ModelWrapper, NodeProto], bool]
+
 log = logging.getLogger(__name__)
-
-
-class InferConvInpGen(Transformation):
-    """Convert Im2Col layers to ConvolutionInputGenerator layers."""
-
-    def __init__(self):
-        super().__init__()
-
-    def apply(self, model):
-        graph = model.graph
-        node_ind = 0
-        graph_modified = False
-        for n in graph.node:
-            node_ind += 1
-            if n.op_type == "Im2Col":
-                i2c_input = n.input[0]
-                i2c_output = n.output[0]
-                i2c_in_shape = model.get_tensor_shape(i2c_input)
-                i2c_out_shape = model.get_tensor_shape(i2c_output)
-                dt = model.get_tensor_datatype(i2c_input)
-                if not dt.is_integer():
-                    warnings.warn("%s : Input is not int. Can't infer ConvInpGen." % n.name)
-                    continue
-                i2c_inst = getCustomOp(n)
-                stride_h, stride_w = i2c_inst.get_nodeattr("stride")
-                k_h, k_w = i2c_inst.get_nodeattr("kernel_size")
-                pad_attr = i2c_inst.get_nodeattr("pad_amount")
-                pad_h = pad_attr[0] + pad_attr[2]
-                pad_w = pad_attr[1] + pad_attr[3]
-                dilation_h, dilation_w = i2c_inst.get_nodeattr("dilations")
-                pad_val = i2c_inst.get_nodeattr("pad_value")
-                depthwise = i2c_inst.get_nodeattr("depthwise")
-                ifm_ch = i2c_in_shape[-1]
-                ifm_dim_h = i2c_in_shape[1]
-                ifm_dim_w = i2c_in_shape[2]
-                ofm_dim_h = i2c_out_shape[1]
-                ofm_dim_w = i2c_out_shape[2]
-
-                # default params for ConvolutionInputGenerator
-                ConvInpGen_node_idx = node_ind
-                ConvInpGen_input = i2c_input
-                ConvInpGen_idim_h = ifm_dim_h
-                ConvInpGen_idim_w = ifm_dim_w
-
-                if pad_h > 0 or pad_w > 0:
-                    assert pad_val == 0, (
-                        "%s : FMPadding_Batch doesn't currently support pad_val!= 0" % n.name
-                    )
-
-                    odim_padding_h = ifm_dim_h + pad_h
-                    odim_padding_w = ifm_dim_w + pad_w
-
-                    padding_out = helper.make_tensor_value_info(
-                        model.make_new_valueinfo_name(),
-                        TensorProto.FLOAT,
-                        (1, odim_padding_h, odim_padding_w, ifm_ch),
-                    )
-                    graph.value_info.append(padding_out)
-                    padding_out = padding_out.name
-                    model.set_tensor_datatype(padding_out, dt)
-
-                    ConvInpGen_node_idx += 1
-                    ConvInpGen_input = padding_out
-                    ConvInpGen_idim_h = odim_padding_h
-                    ConvInpGen_idim_w = odim_padding_w
-
-                    padding_node = helper.make_node(
-                        "FMPadding",
-                        [i2c_input],
-                        [padding_out],
-                        domain="finn.custom_op.fpgadataflow",
-                        backend="fpgadataflow",
-                        ImgDim=[ifm_dim_h, ifm_dim_w],
-                        Padding=pad_attr,
-                        NumChannels=ifm_ch,
-                        inputDataType=dt.name,
-                        SIMD=ifm_ch,
-                        name="FMPadding_Batch_" + n.name,
-                    )
-                    graph.node.insert(node_ind, padding_node)
-
-                is_1D = (ifm_dim_h == 1) or (ifm_dim_w == 1)
-                ConvInpGen_node = helper.make_node(
-                    "ConvolutionInputGenerator",
-                    [ConvInpGen_input],
-                    [i2c_output],
-                    domain="finn.custom_op.fpgadataflow",
-                    backend="fpgadataflow",
-                    ConvKernelDim=[k_h, k_w],
-                    IFMChannels=ifm_ch,
-                    IFMDim=[ConvInpGen_idim_h, ConvInpGen_idim_w],
-                    OFMDim=[ofm_dim_h, ofm_dim_w],
-                    SIMD=ifm_ch,
-                    Stride=[stride_h, stride_w],
-                    Dilation=[dilation_h, dilation_w],
-                    inputDataType=dt.name,
-                    outputDataType=dt.name,
-                    depthwise=depthwise,
-                    is1D=is_1D,
-                    name="ConvolutionInputGenerator_" + n.name,
-                )
-                graph.node.insert(ConvInpGen_node_idx, ConvInpGen_node)
-                # remove old nodes
-                graph.node.remove(n)
-                graph_modified = True
-        if graph_modified:
-            model = model.transform(InferShapes())
-            model = model.transform(InferDataTypes())
-        return (model, graph_modified)
 
 
 class InferThresholdingLayer(Transformation):
     """Convert any MultiThreshold into a standalone thresholding HW layer."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -303,18 +213,22 @@ class InferPWPolyFLayer(Transformation):
 
     _SINGLE_OP_MAP = {"Gelu": "gelu", "Tanh": "tanh"}
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
 
     @staticmethod
-    def _is_const_scalar(model, tensor_name, value, tol=1e-3):
+    def _is_const_scalar(
+        model: ModelWrapper, tensor_name: str, value: float, tol: float = 1e-3
+    ) -> bool:
         """Check if *tensor_name* is a constant initializer equal to *value*."""
         init = model.get_initializer(tensor_name)
         if init is None:
             return False
         return init.size == 1 and abs(float(init.flat[0]) - value) < tol
 
-    def _match_erf_gelu(self, model, erf_node):
+    def _match_erf_gelu(
+        self, model: ModelWrapper, erf_node: NodeProto
+    ) -> tuple[str, str, list[NodeProto]] | None:
         """Match Erf-based GELU: Div(x,sqrt(2))→Erf→Add(_,1)→Mul(0.5,_)→Mul(x,_),
         or with the final multiplications swapped: …→Add(_,1)→Mul(x,_)→Mul(0.5,_).
 
@@ -412,7 +326,16 @@ class InferPWPolyFLayer(Transformation):
         return (gelu_input, second_mul.output[0], nodes_to_remove)
 
     @staticmethod
-    def _make_pwpolyf_node(pwp_input, pwp_output, func, in_shape, idt, name, K=3, degree=2):
+    def _make_pwpolyf_node(
+        pwp_input: str,
+        pwp_output: str,
+        func: str,
+        in_shape: Sequence[int],
+        idt: BaseDataType,
+        name: str,
+        K: int = 3,
+        degree: int = 2,
+    ) -> NodeProto:
         num_channels = in_shape[-1]
         return helper.make_node(
             "PWPolyF",
@@ -431,7 +354,7 @@ class InferPWPolyFLayer(Transformation):
             name=name,
         )
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -560,7 +483,9 @@ class InferPWPolyFLayer(Transformation):
         return (model, graph_modified)
 
 
-def _check_uniform_thresholds(thresholds, ulp_tol=4):
+def _check_uniform_thresholds(
+    thresholds: np.ndarray, ulp_tol: int = 4
+) -> tuple[bool, np.ndarray, np.ndarray]:
     """Check if thresholds have uniform (equal) step sizes per channel.
 
     For requant conversion, thresholds must be uniform (equal step sizes)
@@ -646,11 +571,11 @@ class InferRequantLayer(Transformation):
             high-bitwidth outputs.
     """
 
-    def __init__(self, bitwidth_threshold=None):
+    def __init__(self, bitwidth_threshold: int | None = None) -> None:
         super().__init__()
         self.bitwidth_threshold = bitwidth_threshold
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -864,7 +789,7 @@ class InferRequantLayer(Transformation):
 class InferUpsample(Transformation):
     """Convert Upsample and Resize nodes to layers to UpsampleNearestNeighbour nodes."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -971,7 +896,7 @@ class InferAddStreamsLayer(Transformation):
     features like broadcasting support and more operation types.
     """
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         warnings.warn(
             "InferAddStreamsLayer is deprecated. "
             "Use InferElementwiseBinaryOperation instead. "
@@ -986,7 +911,7 @@ class InferAddStreamsLayer(Transformation):
 class InferDuplicateStreamsLayer(Transformation):
     """Insert a DuplicateStreams HW layer for any tensor with fanout == 2"""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -1137,7 +1062,7 @@ class InferChannelwiseLinearLayer(Transformation):
     features like broadcasting support and more operation types.
     """
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         warnings.warn(
             "InferChannelwiseLinearLayer is deprecated. "
             "Use InferElementwiseBinaryOperation instead. "
@@ -1152,7 +1077,7 @@ class InferChannelwiseLinearLayer(Transformation):
 class InferTopKLayer(Transformation):
     """Convert any TopK into an HWTopK layer (indices output only)."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -1207,10 +1132,27 @@ class InferTopKLayer(Transformation):
         return (model, graph_modified)
 
 
+def _to_channels_last(t: str, model: ModelWrapper, idx: int, reverse: bool = False) -> str:
+    """nchw_to_nhwc for 4D tensors, its NCW <-> NWC counterpart for 3D ones:
+    inserts the Transpose at idx and returns the new tensor."""
+    if len(model.get_tensor_shape(t)) == 4:
+        return nchw_to_nhwc(t, model, idx, reverse)
+    bs, ch, width = model.get_tensor_shape(t)
+    t_trans = helper.make_tensor_value_info(
+        model.make_new_valueinfo_name(), TensorProto.FLOAT, (bs, width, ch)
+    )
+    model.graph.value_info.append(t_trans)
+    model.set_tensor_datatype(t_trans.name, model.get_tensor_datatype(t))
+    model.set_tensor_layout(t_trans.name, DataLayout.NWC)
+    src, dst = (t_trans.name, t) if reverse else (t, t_trans.name)
+    model.graph.node.insert(idx, helper.make_node("Transpose", [src], [dst], perm=[0, 2, 1]))
+    return t_trans.name
+
+
 class InferGlobalAccPoolLayer(Transformation):
     """Convert any GlobalAveragePool into a GlobalAccPool HW layer and a scalar Mul."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -1227,12 +1169,25 @@ class InferGlobalAccPoolLayer(Transformation):
                 if not idt.is_integer():
                     continue
 
-                # check layout and convert if necessary
+                # check layout and convert if necessary: GlobalAccPool is
+                # channels-last over one or two spatial dimensions
                 in0_layout = model.get_tensor_layout(in0)
                 result_layout = model.get_tensor_layout(result)
+                channels_first = {4: DataLayout.NCHW, 3: DataLayout.NCW}
+                channels_last = {4: DataLayout.NHWC, 3: DataLayout.NWC}
+                rank = len(in0_shape)
+                if rank not in channels_first or in0_layout not in (
+                    channels_first[rank],
+                    channels_last[rank],
+                ):
+                    warnings.warn(
+                        "%s: GlobalAveragePool over %s with layout %s is not converted"
+                        % (node.name, str(in0_shape), str(in0_layout))
+                    )
+                    continue
 
-                if in0_layout == DataLayout.NCHW:
-                    in0 = nchw_to_nhwc(in0, model, node_ind)
+                if in0_layout == channels_first[rank]:
+                    in0 = _to_channels_last(in0, model, node_ind)
                     node_ind += 1
                     in0_shape = model.get_tensor_shape(in0)
 
@@ -1240,8 +1195,8 @@ class InferGlobalAccPoolLayer(Transformation):
                 # it has to be ahead of the output transform
                 insert_point = node_ind
 
-                if result_layout == DataLayout.NCHW:
-                    result = nchw_to_nhwc(result, model, node_ind, reverse=True)
+                if result_layout == channels_first[rank]:
+                    result = _to_channels_last(result, model, node_ind, reverse=True)
                     node_ind += 1
 
                 num_ch = int(in0_shape[-1])
@@ -1256,7 +1211,9 @@ class InferGlobalAccPoolLayer(Transformation):
                 )
                 model.graph.value_info.append(pool_out)
                 pool_out = pool_out.name
-                model.set_tensor_layout(pool_out, model.get_tensor_layout(result))
+                layout = model.get_tensor_layout(result)
+                assert layout is not None, "%s has no layout" % result
+                model.set_tensor_layout(pool_out, layout)
 
                 new_pool = helper.make_node(
                     "GlobalAccPool",
@@ -1276,7 +1233,7 @@ class InferGlobalAccPoolLayer(Transformation):
                 )
                 model.graph.value_info.append(mul_value)
                 model.set_initializer(
-                    mul_value.name, np.array(1 / (vecs[1] * vecs[2]), dtype=np.float32)
+                    mul_value.name, np.array(1 / np.prod(vecs[1:]), dtype=np.float32)
                 )
                 new_mul = helper.make_node(
                     "Mul",
@@ -1302,7 +1259,7 @@ class InferPool(Transformation):
     + pool<F>().  Transpose nodes are inserted around the Pool node
     when the original data layout is NCHW."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -1369,7 +1326,7 @@ class InferPool(Transformation):
                 # Determine pool function and parameters
                 accum_bits = 0
                 pool_size_param = 0
-                pad_value = 0
+                pad_value: int | float = 0
                 if node.op_type in ["MaxPool", "MaxPoolNHWC"]:
                     pool_fxn = "MaxPool"
                     odt = idt
@@ -1379,7 +1336,7 @@ class InferPool(Transformation):
                         odt.is_integer()
                     ), "Output data type for QuantAvgPool2d needs to be integer"
                     assert all(x == 0 for x in pad), "Padding is not supported for QuantAvgPool2d"
-                    inst = getCustomOp(node)
+                    inst = cast("QuantAvgPool2d", getCustomOp(node))
                     pool_fxn = "QuantAvgPool"
                     pool_size_param = inst.get_shifts()
                     accum_bits = inst.get_accum_size()
@@ -1461,7 +1418,7 @@ class InferPool(Transformation):
 class InferLookupLayer(Transformation):
     """Convert Gather nodes with constant op0 into Lookup HW layers."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -1515,7 +1472,7 @@ class InferConcatLayer(Transformation):
     """Convert suitable Concat nodes (operating on last/-1 axis)
     into StreamingConcat HW layers."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -1579,7 +1536,7 @@ class InferSplitLayer(Transformation):
     """Convert suitable Split nodes (operating on last/-1 axis)
     into StreamingConcat HW layers."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -1646,11 +1603,11 @@ class InferWhereLayer(Transformation):
     """Convert ONNX Where(condition, X, Y) into a streaming HWWhere layer."""
 
     @staticmethod
-    def _warn_skip(node, reason):
+    def _warn_skip(node: NodeProto, reason: str) -> None:
         node_name = node.name if node.name else "<unnamed Where>"
         warnings.warn("%s: %s. Can't infer HWWhere layer." % (node_name, reason))
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -1756,19 +1713,28 @@ class InferPad1DLayer(Transformation):
     as well as constant left/right 1D padding around one streamed tensor.
     """
 
-    def _make_pad_initializer(self, model, graph, values, idt):
+    def _make_pad_initializer(
+        self, model: ModelWrapper, graph: GraphProto, values: npt.ArrayLike, idt: BaseDataType
+    ) -> str:
         values = np.asarray(values, dtype=np.float32)
         pad_name = model.make_new_valueinfo_name()
         graph.initializer.append(numpy_helper.from_array(values, name=pad_name))
         model.set_tensor_datatype(pad_name, idt)
         return pad_name
 
-    def _make_or_reuse_pad_initializer(self, model, graph, values, tensor_names, idt):
+    def _make_or_reuse_pad_initializer(
+        self,
+        model: ModelWrapper,
+        graph: GraphProto,
+        values: npt.ArrayLike,
+        tensor_names: Sequence[str],
+        idt: BaseDataType,
+    ) -> str:
         if len(tensor_names) == 1:
             return tensor_names[0]
         return self._make_pad_initializer(model, graph, values, idt)
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -1802,7 +1768,7 @@ class InferPad1DLayer(Transformation):
             if stream_shape[0] != 1:
                 continue
 
-            const_values = []
+            const_values: list[np.ndarray] = []
             valid_const_inputs = True
             for inp in node.input:
                 init = model.get_initializer(inp)
@@ -1843,7 +1809,7 @@ class InferPad1DLayer(Transformation):
                 continue
 
             const_dtypes_valid = True
-            missing_const_dtypes = []
+            missing_const_dtypes: list[str] = []
             for inp in node.input:
                 if inp == stream_name:
                     continue
@@ -1912,7 +1878,7 @@ class InferStreamingEltwise(Transformation):
     features like broadcasting support and more operation types.
     """
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         warnings.warn(
             "InferStreamingEltwise is deprecated. "
             "Use InferElementwiseBinaryOperation instead. "
@@ -1924,461 +1890,16 @@ class InferStreamingEltwise(Transformation):
         return InferElementwiseBinaryOperation().apply(model)
 
 
-class InferBinaryMatrixVectorActivation(Transformation):
-    """Convert XnorPopcountMatMul layers to
-    MatrixVectorActivation layers. Any immediately following MultiThreshold
-    layers will also be absorbed into the MVTU.
-
-    XnorPopcountMatMul (from qonnx) uses BINARY {0,1} encoding. We convert
-    back to BIPOLAR {-1,+1} so that the native Bipolar type in finn-hlslib
-    handles the XNOR-popcount MAC correctly."""
-
-    def __init__(self):
-        super().__init__()
-
-    def apply(self, model):
-        graph = model.graph
-        node_ind = 0
-        graph_modified = False
-        for n in graph.node:
-            node_ind += 1
-            if n.op_type == "XnorPopcountMatMul":
-                mm_input = n.input[0]
-                mm_weight = n.input[1]
-                mm_output = n.output[0]
-                mm_in_shape = model.get_tensor_shape(mm_input)
-                mm_out_shape = model.get_tensor_shape(mm_output)
-                assert model.get_tensor_datatype(mm_input) == DataType["BINARY"], (
-                    n.name
-                    + """: First
-                input for xnorpopcount is not set to FINN DataType BINARY."""
-                )
-                assert model.get_tensor_datatype(mm_weight) == DataType["BINARY"], (
-                    n.name
-                    + """: Second
-                input (weights) for xnorpopcount is not set to FINN DataType BINARY."""
-                )
-                # convert from BINARY {0,1} back to BIPOLAR {-1,+1}
-                idt = DataType["BIPOLAR"]
-                wdt = DataType["BIPOLAR"]
-                mm_output = n.output[0]
-                W = model.get_initializer(mm_weight)
-                # convert binary weights {0,1} to bipolar {-1,+1}
-                model.set_initializer(mm_weight, 2 * W - 1)
-                model.set_tensor_datatype(mm_weight, wdt)
-                model.set_tensor_datatype(mm_input, idt)
-                # Switch the layer producing the activations back to BIPOLAR as
-                # well, so that InferDataTypes() preserves the BIPOLAR annotation.
-                # This is either a MultiThreshold, or a previous binary layer that
-                # already absorbed its MultiThreshold (MVAU) or was converted to
-                # Thresholding. Only the direct producer is switched: layout ops
-                # such as MaxPool in between have to stay BINARY, since the
-                # finn-hlslib Bipolar type has no ordering.
-                act_producers = ["MultiThreshold", "MVAU", "Thresholding"]
-                producer = model.find_producer(mm_input)
-                if (
-                    producer is not None
-                    and producer.op_type in act_producers
-                    and model.get_tensor_datatype(producer.output[0]).bitwidth() == 1
-                ):
-                    if producer.op_type == "MultiThreshold":
-                        # exact inverse of ConvertBipolarMatMulToXnorPopcount
-                        mt_inst = getCustomOp(producer)
-                        mt_inst.set_nodeattr("out_dtype", "BIPOLAR")
-                        mt_inst.set_nodeattr("out_scale", 2.0)
-                        mt_inst.set_nodeattr("out_bias", -1.0)
-                    else:
-                        getCustomOp(producer).set_nodeattr("outputDataType", "BIPOLAR")
-                # extract weight shape, note that ONNX and finn-hlslib
-                # make different assumptions about dim order here
-                # ONNX assumes W has (in, out) shape
-                # finn-hlslib assumes W has (out, in) shape
-                mh = int(W.shape[1])
-                mw = int(W.shape[0])
-                # create node with no parallelization first
-                pe = 1
-                simd = 1
-                wmem = mw * mh // (pe * simd)
-                assert mw * mh == wmem * pe * simd, (
-                    n.name
-                    + """: Requirement (MW * MH) divisiable by
-                (WMEM * PE * SIMD) is violated."""
-                )
-                # see if we have any following thresholds
-                consumer = model.find_consumer(mm_output)
-                if consumer is not None and consumer.op_type == "MultiThreshold":
-                    # TODO ensure integer thresholds?
-                    # create MVTU (i.e. including activation)
-                    mt_output = consumer.output[0]
-                    mt_out_shape = model.get_tensor_shape(mt_output)
-                    mt_thres = consumer.input[1]
-                    T = model.get_initializer(mt_thres)
-                    assert T.shape[0] == 1 or T.shape[0] == mh, (
-                        consumer.name
-                        + """: First dimension of
-                    thresholds neither 1 nor MH."""
-                    )
-                    odt = model.get_tensor_datatype(mt_output)
-                    if odt.bitwidth() == 1:
-                        # covers both bipolar and binary
-                        actval = 0
-                    else:
-                        actval = odt.min()
-                    model.set_tensor_shape(mm_input, mm_in_shape)
-                    model.set_tensor_shape(mt_output, mt_out_shape)
-                    # create and insert new MatrixVectorActivation node
-                    new_node = helper.make_node(
-                        "MVAU",
-                        [mm_input, mm_weight, mt_thres],
-                        [mt_output],
-                        domain="finn.custom_op.fpgadataflow",
-                        backend="fpgadataflow",
-                        MW=mw,
-                        MH=mh,
-                        SIMD=simd,
-                        PE=pe,
-                        inputDataType=idt.name,
-                        weightDataType=wdt.name,
-                        outputDataType=odt.name,
-                        ActVal=actval,
-                        noActivation=0,
-                        numInputVectors=list(mm_in_shape[:-1]),
-                        name=n.name,
-                    )
-                    graph.node.insert(node_ind, new_node)
-                    # remove old nodes
-                    graph.node.remove(n)
-                    graph.node.remove(consumer)
-                    graph_modified = True
-                else:
-                    # no activation, matmul only
-                    odt = model.get_tensor_datatype(mm_output)
-                    model.set_tensor_shape(mm_input, mm_in_shape)
-                    model.set_tensor_shape(mm_output, mm_out_shape)
-                    # create and insert new MatrixVectorActivation node
-                    new_node = helper.make_node(
-                        "MVAU",
-                        [mm_input, mm_weight],
-                        [mm_output],
-                        domain="finn.custom_op.fpgadataflow",
-                        backend="fpgadataflow",
-                        MW=mw,
-                        MH=mh,
-                        SIMD=simd,
-                        PE=pe,
-                        inputDataType=idt.name,
-                        weightDataType=wdt.name,
-                        outputDataType=odt.name,
-                        ActVal=0,
-                        noActivation=1,
-                        numInputVectors=list(mm_in_shape[:-1]),
-                        name=n.name,
-                    )
-                    graph.node.insert(node_ind, new_node)
-                    # remove old node
-                    graph.node.remove(n)
-                    graph_modified = True
-        if graph_modified:
-            model = model.transform(InferShapes())
-            model = model.transform(InferDataTypes())
-        return (model, graph_modified)
-
-
-class InferQuantizedMatrixVectorActivation(Transformation):
-    """Convert MatMul layers with quantized inputs and weights to
-    MatrixVectorActivation layers."""
-
-    def __init__(self):
-        super().__init__()
-
-    def apply(self, model):
-        graph = model.graph
-        node_ind = 0
-        graph_modified = False
-        for n in graph.node:
-            node_ind += 1
-            if n.op_type == "MatMul" and model.get_tensor_sparsity(n.input[1]) is None:
-                mm_input = n.input[0]
-                mm_weight = n.input[1]
-                mm_output = n.output[0]
-                mm_in_shape = model.get_tensor_shape(mm_input)
-                mm_out_shape = model.get_tensor_shape(mm_output)
-                idt = model.get_tensor_datatype(mm_input)
-                wdt = model.get_tensor_datatype(mm_weight)
-                W = model.get_initializer(mm_weight)
-                if idt.is_integer() and wdt.is_integer():
-                    # extract weight shape, note that ONNX and finn-hlslib
-                    # make different assumptions about dim order here
-                    # ONNX assumes W has (in, out) shape
-                    # finn-hlslib assumes W has (out, in) shape
-                    if W is None:
-                        # dynamic
-                        mm_dyn_shape = model.get_tensor_shape(mm_weight)
-                        mh = int(mm_dyn_shape[-1])
-                        mw = int(mm_dyn_shape[-2])
-                    else:
-                        # static
-                        mh = int(W.shape[1])
-                        mw = int(W.shape[0])
-                    # create node with no parallelization first
-                    pe = 1
-                    simd = 1
-                    wmem = mw * mh // (pe * simd)
-                    assert mw * mh == wmem * pe * simd, (
-                        n.name
-                        + """: Requirement (MW * MH) divisible by
-                    (WMEM * PE * SIMD) is violated."""
-                    )
-                    # see if we have any following thresholds
-                    consumer = model.find_consumer(mm_output)
-                    if consumer is not None and consumer.op_type == "MultiThreshold":
-                        # TODO ensure integer thresholds?
-                        # create MVTU (i.e. including activation)
-                        mt_output = consumer.output[0]
-                        mt_out_shape = model.get_tensor_shape(mt_output)
-                        mt_thres = consumer.input[1]
-                        T = model.get_initializer(mt_thres)
-                        assert T.shape[0] == 1 or T.shape[0] == mh, (
-                            consumer.name
-                            + """: First dimension of
-                        thresholds neither 1 nor MH."""
-                        )
-                        odt = model.get_tensor_datatype(mt_output)
-                        scale = getCustomOp(consumer).get_nodeattr("out_scale")
-                        actval = getCustomOp(consumer).get_nodeattr("out_bias")
-                        assert int(actval) == actval, (
-                            consumer.name + ": out_bias must be integer for HW conversion."
-                        )
-                        actval = int(actval)
-                        odt_is_bipolar = odt == DataType["BIPOLAR"]
-                        bipolar_ok = odt_is_bipolar and (scale == 2.0) and (actval == -1)
-                        assert scale == 1.0 or bipolar_ok, (
-                            consumer.name + ": out_scale=1 or bipolar output needed for conversion."
-                        )
-                        assert (not odt.signed()) or (actval < 0), (
-                            consumer.name + ": Signed output requires actval < 0"
-                        )
-                        model.set_tensor_shape(mm_input, mm_in_shape)
-                        model.set_tensor_shape(mt_output, mt_out_shape)
-                        if bipolar_ok:
-                            # remove bias for bipolar, since
-                            # binary->bipolar is achieved by reinterpretation
-                            actval = 0
-                        # create and insert new MatrixVectorActivation node
-                        new_node = helper.make_node(
-                            "MVAU",
-                            [mm_input, mm_weight, mt_thres],
-                            [mt_output],
-                            domain="finn.custom_op.fpgadataflow",
-                            backend="fpgadataflow",
-                            MW=mw,
-                            MH=mh,
-                            SIMD=simd,
-                            PE=pe,
-                            inputDataType=idt.name,
-                            weightDataType=wdt.name,
-                            outputDataType=odt.name,
-                            ActVal=actval,
-                            noActivation=0,
-                            numInputVectors=list(mm_in_shape[:-1]),
-                            name="MVAU_" + n.name,
-                            mem_mode="dynamic" if W is None else "internal_decoupled",
-                            inFIFODepths=[2, 2] if W is None else [2],
-                        )
-                        graph.node.insert(node_ind, new_node)
-                        # remove old nodes
-                        graph.node.remove(n)
-                        graph.node.remove(consumer)
-                        graph_modified = True
-                    else:
-                        # no activation, matmul only
-                        odt = model.get_tensor_datatype(mm_output)
-                        model.set_tensor_shape(mm_input, mm_in_shape)
-                        model.set_tensor_shape(mm_output, mm_out_shape)
-                        # create and insert new MatrixVectorActivation node
-                        new_node = helper.make_node(
-                            "MVAU",
-                            [mm_input, mm_weight],
-                            [mm_output],
-                            domain="finn.custom_op.fpgadataflow",
-                            backend="fpgadataflow",
-                            MW=mw,
-                            MH=mh,
-                            SIMD=simd,
-                            PE=pe,
-                            inputDataType=idt.name,
-                            weightDataType=wdt.name,
-                            outputDataType=odt.name,
-                            ActVal=0,
-                            noActivation=1,
-                            numInputVectors=list(mm_in_shape[:-1]),
-                            name="MVAU_" + n.name,
-                            mem_mode="dynamic" if W is None else "internal_decoupled",
-                            inFIFODepths=[2, 2] if W is None else [2],
-                        )
-                        graph.node.insert(node_ind, new_node)
-                        # remove old node
-                        graph.node.remove(n)
-                        graph_modified = True
-        if graph_modified:
-            model = model.transform(InferShapes())
-            model = model.transform(InferDataTypes())
-        return (model, graph_modified)
-
-
-class InferVectorVectorActivation(Transformation):
-    """Convert MatMul layers with quantized inputs and weights to
-    VectorVectorActivation layers, if the sparsity annotation
-    of the weight matrix indicates that the MatMul layer belongs to
-    a depthwise convolution. Any immediately following MultiThreshold
-    layers will also be absorbed into the VVAU."""
-
-    def __init__(self):
-        super().__init__()
-
-    def apply(self, model):
-        graph = model.graph
-        node_ind = 0
-        graph_modified = False
-        for n in graph.node:
-            node_ind += 1
-            if n.op_type == "MatMul" and model.get_tensor_sparsity(n.input[1]) is not None:
-                sparsity = model.get_tensor_sparsity(n.input[1])
-                try:
-                    k_h, k_w = sparsity["dw"]["kernel_shape"]
-                except KeyError:
-                    raise Exception(
-                        n.name
-                        + """: sparsity annotation doesn't indicate that MatMul
-                        belongs to a depthwise convolution."""
-                    )
-
-                mm_input = n.input[0]
-                mm_weight = n.input[1]
-                mm_output = n.output[0]
-                mm_in_shape = model.get_tensor_shape(mm_input)
-                mm_out_shape = model.get_tensor_shape(mm_output)
-                idt = model.get_tensor_datatype(mm_input)
-                wdt = model.get_tensor_datatype(mm_weight)
-                if idt.is_integer() and wdt.is_integer():
-                    mm_output = n.output[0]
-                    W = model.get_initializer(mm_weight)
-                    # infer dense weight tensor from sparse weight matrix
-                    # kernel size (k_h, k_w) which was extracted above and the value of
-                    # the channels is used.
-                    # the weight matrix has a shape of (k_h * k_w * Channels, Channels)
-                    # we need to reverse the creation of the sparse weight matrix
-                    # to achieve a weight tensor of shape (Channels, 1, k_h, k_w)
-                    channels = int(W.shape[1])
-                    # transpose to achieve a shape of (k_h * k_w * Channels, Channels)
-                    W = W.T
-                    # reshape to (Channels, k_h, k_w, Channels) to transpose afterwards
-                    # to (Channels, Channels, k_h, k_w)
-                    W = W.reshape(channels, k_h, k_w, channels)
-                    W = W.transpose(0, 3, 1, 2)
-                    # now we can extract the values using a for loop over the channels
-                    # and fill a zero numpy array in the correct shape
-                    w_tensor = np.zeros((channels, 1, k_h, k_w), dtype=np.float32)
-                    for ch in range(channels):
-                        w_tensor[ch][0] = W[ch][ch]
-                    model.set_initializer(mm_weight, w_tensor)
-                    model.set_tensor_shape(mm_weight, (channels, 1, k_h, k_w))
-                    # create node with pe=channels as default
-                    pe = channels
-                    # see if we have any following thresholds
-                    consumer = model.find_consumer(mm_output)
-                    if consumer is not None and consumer.op_type == "MultiThreshold":
-                        # create VVAU (i.e. including activation)
-                        mt_output = consumer.output[0]
-                        mt_out_shape = model.get_tensor_shape(mt_output)
-                        mt_thres = consumer.input[1]
-                        T = model.get_initializer(mt_thres)
-                        assert T.shape[0] == 1 or T.shape[0] == channels, (
-                            consumer.name
-                            + """: First dimension of
-                        thresholds neither 1 nor Channels."""
-                        )
-                        odt = model.get_tensor_datatype(mt_output)
-                        scale = getCustomOp(consumer).get_nodeattr("out_scale")
-                        assert scale == 1.0, (
-                            consumer.name + ": out_scale must be equal to 1.0 for HW conversion."
-                        )
-                        actval = getCustomOp(consumer).get_nodeattr("out_bias")
-                        assert int(actval) == actval, (
-                            consumer.name + ": out_bias must be integer for HW conversion."
-                        )
-                        actval = int(actval)
-                        assert (not odt.signed()) or (actval < 0), (
-                            consumer.name + ": Signed output requires actval < 0"
-                        )
-                        model.set_tensor_shape(mm_input, mm_in_shape)
-                        model.set_tensor_shape(mt_output, mt_out_shape)
-                        # create and insert new VectorVectorActivation node
-                        new_node = helper.make_node(
-                            "VVAU",
-                            [mm_input, mm_weight, mt_thres],
-                            [mt_output],
-                            domain="finn.custom_op.fpgadataflow",
-                            backend="fpgadataflow",
-                            PE=pe,
-                            Dim=[mm_in_shape[1], mm_in_shape[2]],
-                            Channels=channels,
-                            Kernel=[k_h, k_w],
-                            inputDataType=idt.name,
-                            weightDataType=wdt.name,
-                            outputDataType=odt.name,
-                            ActVal=actval,
-                            noActivation=0,
-                            name="VVAU_" + n.name,
-                        )
-                        graph.node.insert(node_ind, new_node)
-                        # remove old nodes
-                        graph.node.remove(n)
-                        graph.node.remove(consumer)
-                        graph_modified = True
-                    else:
-                        # no activation, matmul only
-                        odt = model.get_tensor_datatype(mm_output)
-                        model.set_tensor_shape(mm_input, mm_in_shape)
-                        model.set_tensor_shape(mm_output, mm_out_shape)
-                        # create and insert new VVAU node
-                        new_node = helper.make_node(
-                            "VVAU",
-                            [mm_input, mm_weight],
-                            [mm_output],
-                            domain="finn.custom_op.fpgadataflow",
-                            backend="fpgadataflow",
-                            PE=pe,
-                            Dim=[mm_in_shape[1], mm_in_shape[2]],
-                            Channels=channels,
-                            Kernel=[k_h, k_w],
-                            inputDataType=idt.name,
-                            weightDataType=wdt.name,
-                            outputDataType=odt.name,
-                            ActVal=0,
-                            noActivation=1,
-                            name="VVAU_" + n.name,
-                        )
-                        graph.node.insert(node_ind, new_node)
-                        # remove old node
-                        graph.node.remove(n)
-                        graph_modified = True
-        if graph_modified:
-            model = model.transform(InferShapes())
-            model = model.transform(InferDataTypes())
-        return (model, graph_modified)
-
-
 class InferHWSoftmax(Transformation):
     """
     Infers a regular softmax node without merging the multithreshold
     and setting the softmax to perform the quantisation.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -2405,7 +1926,7 @@ class InferHWSoftmax(Transformation):
         return (model, graph_modified)
 
 
-def skip_first_node_transpose(model, node):
+def skip_first_node_transpose(model: ModelWrapper, node: NodeProto) -> bool:
     """Default filter for InferShuffle: skip Transpose if it's the first node in the graph.
     This is useful for image classification networks where the first transpose converts
     NCHW to NHWC layout for data preprocessing."""
@@ -2418,12 +1939,12 @@ class InferShuffle(Transformation):
     and convert them into a shuffle operator
     """
 
-    def __init__(self, _filter=skip_first_node_transpose):
+    def __init__(self, _filter: NodeFilter = skip_first_node_transpose) -> None:
         super().__init__()
         # Register the filter function as attribute
         self._filter = _filter
 
-    def _is_streaming_ptranspose(self, perm, shape):
+    def _is_streaming_ptranspose(self, perm: Sequence[int], shape: Sequence[int]) -> bool:
         """
         Check if the permutation represents a streaming InnerShuffle case.
         A streaming InnerShuffle works when the last two dimensions are swapped,
@@ -2436,7 +1957,7 @@ class InferShuffle(Transformation):
         expected_perm = list(range(len(perm) - 2)) + [len(perm) - 1, len(perm) - 2]
         return perm == expected_perm
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         graph_modified = False
         for node_ind, n in enumerate(graph.node, start=1):
@@ -2547,7 +2068,7 @@ class InferShuffle(Transformation):
 
 
 # Lifts scalar to rank-1 tensor
-def lift_to_rank1(name: str, model: ModelWrapper):
+def lift_to_rank1(name: str, model: ModelWrapper) -> None:
     # Scalars have a shape of lengths zero
     if len(model.get_tensor_shape(name)) == 0:
         # Lift shape to rank-1 tensor with single element
@@ -2565,7 +2086,7 @@ class InferElementwiseBinaryOperation(Transformation):
     # typically corresponding to output de-quantization, which should happen
     # off-chip
     @staticmethod
-    def reject_output_dequant(model: ModelWrapper, node: NodeProto):
+    def reject_output_dequant(model: ModelWrapper, node: NodeProto) -> bool:
         # The operator must be a Mul and have no successor nodes
         if node.op_type == "Mul" and not model.find_direct_successors(node):
             # If the output is a floating-point tensors, reject this
@@ -2576,14 +2097,14 @@ class InferElementwiseBinaryOperation(Transformation):
         return True
 
     # Initializes the transformation method with an optional filter function
-    def __init__(self, _filter=None):
+    def __init__(self, _filter: NodeFilter | None = None) -> None:
         # Initialize the base class Transformation object
         super().__init__()
         # Register the filter function as attribute
         self._filter = _filter if _filter is not None else lambda *_: True
 
     # Applies the transform to a whole model graph
-    def apply(self, model: ModelWrapper):  # noqa
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:  # noqa
         # Get the model graph out of the model wrapper object
         graph = model.graph
         # Keep track of whether the graph has been modified
@@ -2721,8 +2242,8 @@ class InferReLUAsElementwiseMax(Transformation):
     # Filter function to filter out any operation involving any floating-point
     # tensor
     @staticmethod
-    def reject_unsupported_dtypes(model: ModelWrapper, node: NodeProto):
-        def dtype_ok(tname):
+    def reject_unsupported_dtypes(model: ModelWrapper, node: NodeProto) -> bool:
+        def dtype_ok(tname: str) -> bool:
             dt = model.get_tensor_datatype(tname)
             if dt is None:
                 return False
@@ -2738,14 +2259,14 @@ class InferReLUAsElementwiseMax(Transformation):
         return all([dtype_ok(tname) for tname in list(node.input) + list(node.output)])
 
     # Initializes the transformation method with an optional filter function
-    def __init__(self, _filter=reject_unsupported_dtypes):
+    def __init__(self, _filter: NodeFilter = reject_unsupported_dtypes) -> None:
         # Initialize the base class Transformation object
         super().__init__()
         # Register the filter function as attribute
         self._filter = _filter if _filter is not None else lambda *_: True
 
     # Applies the transform to a whole model graph
-    def apply(self, model: ModelWrapper):  # noqa
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:  # noqa
         # Get the model graph out of the model wrapper object
         graph = model.graph
         # Keep track of whether the graph has been modified
@@ -2812,7 +2333,7 @@ class InferLayerNorm(Transformation):
     """Convert LayerNorm into HW, only norming over channel dim.
     This transform is adapted from Brainsmith InferLayerNorm."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -2887,17 +2408,17 @@ class InferLayerNorm(Transformation):
         return (model, graph_modified)
 
 
-def elements_are_consecutive(indices):
+def elements_are_consecutive(indices: np.ndarray) -> bool:
     if indices.size == 1:
         return True
     else:
-        return np.all(np.diff(np.sort(indices)) == 1)
+        return bool(np.all(np.diff(np.sort(indices)) == 1))
 
 
 class InferSelectTokenLayer(Transformation):
     """Convert a scalar Gather on the token axis into SelectToken."""
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         graph_modified = False
         for node_ind, node in enumerate(list(graph.node)):
@@ -2955,7 +2476,7 @@ class InferCrop(Transformation):
     and replace them with a Crop layer
     """
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         node_ind = 0
         graph_modified = False
@@ -3082,7 +2603,7 @@ class InferStreamingReshape(Transformation):
 
     SHAPE_OPS = ("Reshape", "Flatten", "Squeeze", "Unsqueeze")
 
-    def _is_static_shape_op(self, model, node):
+    def _is_static_shape_op(self, model: ModelWrapper, node: NodeProto | None) -> bool:
         if node is None or node.op_type not in self.SHAPE_OPS or node.domain not in ("", "ai.onnx"):
             return False
         # the shape (Reshape) or axes (Squeeze/Unsqueeze from opset 13) input
@@ -3094,11 +2615,11 @@ class InferStreamingReshape(Transformation):
             return False
         return np.prod(ishape) == np.prod(oshape)
 
-    def _single_consumer(self, model, tensor):
+    def _single_consumer(self, model: ModelWrapper, tensor: str) -> NodeProto | None:
         consumers = model.find_consumers(tensor)
         return consumers[0] if consumers is not None and len(consumers) == 1 else None
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
         graph_outputs = {x.name for x in graph.output}
         graph_modified = False

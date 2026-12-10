@@ -4,7 +4,12 @@
 """Tree models of the streaming operators: elementwise and other one-to-one
 maps, padding and cropping, pooling, width conversion, split and concat."""
 
+from __future__ import annotations
+
 import numpy as np
+import numpy.typing as npt
+from collections.abc import Sequence
+from typing import Any
 
 from finn.transformation.fpgadataflow.fifo_sizing.tav import (
     CharacteristicNode,
@@ -20,7 +25,7 @@ from finn.util.input_gen import pool_schedule
 
 @register("ElementwiseBinaryOperation")
 class ElementwiseBinaryModel(TreeModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """Token access vector model for every elementwise binary operation.
 
         The simplest shape a tree model takes: one flat phase of
@@ -47,7 +52,7 @@ class ElementwiseBinaryModel(TreeModel):
 
 @register("Requant")
 class RequantModel(TreeModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """One token in and one out per cycle, for as many tokens as a frame has.
 
         Requantization is a scale, a round and a clamp on the token in hand, so
@@ -74,7 +79,7 @@ class RequantModel(TreeModel):
 
 @register("Thresholding")
 class ThresholdingModel(TreeModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """One folded word in and one out every cycle, for the whole frame.
 
         Thresholding is a pure map: ``ImgDim * NumChannels/PE`` folded words per
@@ -102,7 +107,7 @@ class ThresholdingModel(TreeModel):
 
 @register("LayerNorm")
 class LayerNormModel(TreeModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """One beat in and one out per cycle.
 
         The layer streams: the statistics stage runs a beat behind the data and
@@ -150,7 +155,7 @@ class LayerNormHlsModel(LayerNormModel):
     #: stage feeds, in cycles a vector has to be at least as long as
     RSQRT_PATH = 40
 
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """``LayerNormModel``, declined for the two HLS regimes it does not
         describe: a floating-point input and a vector shorter than
         ``RSQRT_PATH`` beats."""
@@ -165,7 +170,7 @@ class LayerNormHlsModel(LayerNormModel):
 
 @register("HWSoftmax")
 class HWSoftmaxModel(TreeModel):
-    def input_window(self, op, ind=0):
+    def input_window(self, op: Any, ind: int = 0) -> tuple[int, int]:
         """A vector is normalized by its maximum and sum, none of its outputs
         leaves before all of it is in."""
         fold = op.get_folded_input_shape()[-2]
@@ -174,7 +179,7 @@ class HWSoftmaxModel(TreeModel):
 
 @register("HWSoftmax_hls")
 class HWSoftmaxHlsModel(HWSoftmaxModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """One beat in and one out per cycle, with a short stall between vectors.
 
         The HLS design is three dataflow stages -- maximum, exponentiate and
@@ -217,7 +222,7 @@ class HWSoftmaxHlsModel(HWSoftmaxModel):
 
 @register("Lookup_hls")
 class LookupHlsModel(TreeModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """An embedding lookup with the embedding dimension unfolded is a wire.
 
         With the embedding unfolded onto a single output word, one index in
@@ -240,7 +245,7 @@ class LookupHlsModel(TreeModel):
 
 @register("HWTopK_hls")
 class HWTopKHlsModel(TreeModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """The HLS ``topk`` schedule: read the frame, then write K.
 
         ``finn-hlslib/topk.hpp`` is a function-pipelined (``II=1``) two-state
@@ -293,7 +298,7 @@ class GlobalAccPoolHlsModel(TreeModel):
     #: fold's result (the synthesized latency of one ``pool_global`` call)
     WRITE_LATENCY = 3
 
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """Read every pixel, write each channel fold with its last pixel.
 
         The function-pipelined ``pool_global`` takes one input word per call,
@@ -322,7 +327,7 @@ class GlobalAccPoolHlsModel(TreeModel):
 
 @register("Pool_hls")
 class PoolHlsModel(TreeModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """The fused ``[pad<>] -> input_gen<> -> pool<F>`` kernel, see
         ``finn.util.input_gen.pool_schedule``.
 
@@ -369,7 +374,7 @@ class PoolHlsModel(TreeModel):
             rd, wr = np.tile(rd, batch), np.tile(wr, batch)
         return flat_characteristic_leaf(rd, wr, "Pool_hls schedule")
 
-    def lazy_pad_start_latency(self, padded_width, padding, cf):
+    def lazy_pad_start_latency(self, padded_width: int, padding: Sequence[int], cf: int) -> int:
         """Shift of the lazy ``pad<>`` inside ``Pool_hls`` against an eager one,
         with the node input always valid.
 
@@ -400,7 +405,7 @@ class PoolHlsModel(TreeModel):
 PAD_INPUT_LATENCY = 1
 
 
-def pad_schedule(fwd, eager):
+def pad_schedule(fwd: npt.ArrayLike, eager: bool) -> tuple[np.ndarray, np.ndarray] | None:
     """Steady-state token schedule of ``finn-rtllib/pad/hdl/pad.sv`` with the
     input always valid and the output always ready.
 
@@ -450,7 +455,7 @@ def pad_schedule(fwd, eager):
     return rd.astype(np.int8), wr
 
 
-def pad_input_need(fwd, eager):
+def pad_input_need(fwd: npt.ArrayLike, eager: bool) -> np.ndarray:
     """``input_need`` of ``pad.sv`` over one frame with position mask ``fwd``:
     an image position needs the input up to its own word, a padding position
     the input up to the last word before it. Leading padding needs no input
@@ -460,104 +465,11 @@ def pad_input_need(fwd, eager):
     return need if eager else np.maximum(need, 1)
 
 
-@register("FMPadding")
-class FMPaddingModel(TreeModel):
-    def position_mask(self, op):
-        """0/1 mask over the folded output words of one frame, 1 where a word
-        passes an input word through."""
-        h, w = op.get_nodeattr("ImgDim")
-        top, left = op.get_nodeattr("Padding")[:2]
-        ho, wo = op.get_padded_odim()
-        fold = op.get_nodeattr("NumChannels") // op.get_nodeattr("SIMD")
-        row, col = np.divmod(np.arange(ho * wo), wo)
-        inside = (row >= top) & (row < top + h) & (col >= left) & (col < left + w)
-        return np.repeat(inside, fold)
-
-    def input_need(self, op, ind=0):
-        """See ``pad_input_need``."""
-        return pad_input_need(self.position_mask(op), op.get_nodeattr("Eager"))
-
-
-@register("FMPadding_rtl")
-class FMPaddingRtlModel(FMPaddingModel):
-    def schedule(self, op):
-        """``pad_schedule`` of the padded frame, ``numInputVectors`` frames a
-        period.
-
-        FMPadding emits a full padded frame row by row, one folded word a cycle:
-        ``top`` rows of padding, ``h`` rows of ``left`` padding pixels, ``w``
-        image pixels and ``right`` padding pixels, then ``bottom`` rows of
-        padding. The reads are not aligned to the image pixels -- the first
-        word of each image row is read ahead, at the first padding position
-        after the previous one -- so the schedule is a flat leaf, not a tree
-        nested along the rows.
-
-        Checked against node rtlsim (symmetric, asymmetric and row-only
-        padding, folded and unfolded channels, both ``Eager`` settings): exact.
-        """
-        mask = np.tile(self.position_mask(op), op.get_nodeattr("numInputVectors"))
-        sched = pad_schedule(mask, op.get_nodeattr("Eager"))
-        if sched is None:
-            return None
-        return flat_characteristic_leaf(*sched, "FMPadding frame")
-
-
-@register("FMPadding_Pixel_hls")
-class FMPaddingPixelHlsModel(TreeModel):
-    def schedule(self, op):
-        """Writes the padded raster every cycle, reads only on the real pixels.
-
-        The layer inserts ``Stride - 1`` zero rows and columns between the
-        pixels it is given, so it emits one word of the padded image per cycle
-        and pulls an input word only on the cycles that carry a real pixel --
-        those whose row and column are both multiples of the stride. The period
-        is the padded frame, which is what ``get_exp_cycles`` returns.
-
-        The schedule separates, so it is written as the raster loop nest it
-        comes from: a pixel is ``SIMD``-folded words, a row is pixels with
-        inserted columns between them, and a frame is rows with inserted rows
-        between them. The last pixel of a row and the last row of a frame carry
-        no trailing gap, which is why each level ends with a bare repetition.
-
-        Both assume the HLS pipeline reaches II=1. Whether it does is a
-        synthesis outcome rather than a property of the node, so a design whose
-        pipeline schedules slower runs proportionally longer than this.
-        """
-        idim_h, idim_w = op.get_nodeattr("ImgDim")
-        stride_h, stride_w = op.get_nodeattr("Stride")
-        odim_h, odim_w = op.get_padded_odim()
-        simd = op.get_nodeattr("SIMD")
-        ch = op.get_nodeattr("NumChannels")
-        batch = op.get_nodeattr("numInputVectors")
-        fold = ch // simd
-        if min(odim_h, odim_w, fold, batch, stride_h, stride_w) < 1:
-            return None
-        if idim_h < 1 or idim_w < 1:
-            return None
-        real_px = CharacteristicNode("real pixel", [(fold, [1, 1])], True)
-        gap_px = CharacteristicNode("inserted columns", [((stride_w - 1) * fold, [0, 1])], True)
-        px_then_gap = CharacteristicNode(
-            "pixel + inserted columns", [(1, real_px), (1, gap_px)], False
-        )
-        # the last pixel of a row is not followed by inserted columns
-        real_row = CharacteristicNode(
-            "row carrying pixels", [(idim_w - 1, px_then_gap), (1, real_px)], False
-        )
-        pad_row = CharacteristicNode("inserted row", [(odim_w * fold, [0, 1])], True)
-        row_then_gap = CharacteristicNode(
-            "row + inserted rows", [(1, real_row), (stride_h - 1, pad_row)], False
-        )
-        frame = CharacteristicNode(
-            "padded frame", [(idim_h - 1, row_then_gap), (1, real_row)], False
-        )
-        return CharacteristicNode("FMPadding_Pixel FM", [(batch, frame)], False)
-
-
 class CropModel(TreeModel):
     #: cycles from reading a kept fold to writing it, per backend (see below)
     latency: int | None = None
 
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """Every input fold is read; the ones inside the crop are written on.
 
         The layer streams its input raster once at one fold per cycle and passes
@@ -630,7 +542,7 @@ class CropRtlModel(CropModel):
 
 @register("SelectToken_rtl")
 class SelectTokenRtlModel(TreeModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """Read all ``NumTokens`` tokens, write the selected one.
 
         The crop core on a ``1 x NumTokens`` feature map of
@@ -660,7 +572,7 @@ class SelectTokenRtlModel(TreeModel):
 
 @register("Pad1D")
 class Pad1DModel(TreeModel):
-    def position_mask(self, op):
+    def position_mask(self, op: Any) -> np.ndarray | None:
         """0/1 mask over the folded output words of one sequence, 1 where a word
         passes an input word through; None for an unsupported configuration."""
         simd = op.get_nodeattr("SIMD")
@@ -675,7 +587,7 @@ class Pad1DModel(TreeModel):
         tokens = np.repeat([0, 1, 0], [pad_left, num_tokens, pad_right])
         return np.repeat(tokens, num_channels // simd)
 
-    def input_need(self, op, ind=0):
+    def input_need(self, op: Any, ind: int = 0) -> np.ndarray | None:
         """See ``pad_input_need``; the pad inputs are constants."""
         mask = self.position_mask(op)
         if ind != 0 or mask is None:
@@ -685,7 +597,7 @@ class Pad1DModel(TreeModel):
 
 @register("Pad1D_rtl")
 class Pad1DRtlModel(Pad1DModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """``pad_schedule`` of the left pad, the input sequence and the right
         pad, each token ``NumChannels / SIMD`` folded words. The period is the
         output sequence, which is what ``get_exp_cycles`` returns.
@@ -707,7 +619,7 @@ class Pad1DRtlModel(Pad1DModel):
 
 @register("StreamingReshape")
 class StreamingReshapeModel(TreeModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """A word in and the same word out on every cycle, for the whole frame.
 
         The layer only re-interprets the shape of its stream. ``StreamingReshape_rtl``
@@ -723,7 +635,7 @@ class StreamingReshapeModel(TreeModel):
 
 @register("StreamingDataWidthConverter")
 class DataWidthConverterModel(TreeModel):
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """Three schedules, chosen by which side of the converter is wider.
 
         A DWC has no compute and no storage beyond one word, so its schedule is
@@ -820,7 +732,7 @@ class SplitHlsModel(TreeModel):
     #: at cycle 4 (node rtlsim of the dataflow top)
     II, FIRST_READ, FIRST_WRITE = 1, 1, 4
 
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """The schedule of the HLS splitter: one word per cycle.
 
         The generated top wraps finn-hlslib's ``StreamingSplit`` (``pipeline
@@ -868,7 +780,7 @@ class ConcatHlsModel(TreeModel):
     #: at cycle 4 (node rtlsim of the dataflow top)
     II, FIRST_READ, FIRST_WRITE = 1, 3, 4
 
-    def schedule(self, op):
+    def schedule(self, op: Any) -> CharacteristicNode | None:
         """The schedule of the HLS concatenator.
 
         The mirror image of ``StreamingSplit``: the same dataflow top, one word

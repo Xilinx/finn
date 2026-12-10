@@ -26,15 +26,18 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+from __future__ import annotations
+
 import math
 import numpy as np
 from onnx import NodeProto, TensorProto
 from onnx import helper as oh
 from qonnx.core.modelwrapper import ModelWrapper
-from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
 from qonnx.transformation.general import SortGraph
 from qonnx.util.basic import get_by_name
+
+from finn.util.fpgadataflow import get_hw_custom_op
 
 
 class InsertIODMA(Transformation):
@@ -48,11 +51,11 @@ class InsertIODMA(Transformation):
 
     def __init__(
         self,
-        max_intfwidth=32,
-        insert_input=True,
-        insert_output=True,
-        insert_extmemw=True,
-    ):
+        max_intfwidth: int = 32,
+        insert_input: bool = True,
+        insert_output: bool = True,
+        insert_extmemw: bool = True,
+    ) -> None:
         super().__init__()
         self.insert_input = insert_input
         self.insert_output = insert_output
@@ -60,7 +63,7 @@ class InsertIODMA(Transformation):
         assert 2 ** math.log2(max_intfwidth) == max_intfwidth, "max_intfwidth must be a power of 2"
         self.max_intfwidth = max_intfwidth
 
-    def get_mem_init(self, weights, pe, simd):
+    def get_mem_init(self, weights: np.ndarray, pe: int, simd: int) -> np.ndarray:
         """
         Returns matrix ready for pack_innermost_dim_as_hex_string with
         reverse=False (finn.util.data_packing) to return the memory init file
@@ -99,7 +102,7 @@ class InsertIODMA(Transformation):
         reshaped_w = np.flip(reshaped_w, axis=-1)
         return reshaped_w
 
-    def _insert_iodma_dwc(self, model, dma_node):
+    def _insert_iodma_dwc(self, model: ModelWrapper, dma_node: NodeProto) -> None:
         """Insert a StreamingDataWidthConverter between an IODMA and its
         neighbor when the DMA's AXI-MM interface width (intfWidth) differs
         from the stream-side width (streamWidth).
@@ -128,7 +131,7 @@ class InsertIODMA(Transformation):
         DMA and its DWC end up in the same kernel (as separate IPs: the DWC is
         the free-running RTL converter, the DMA an ap_ctrl_hs HLS function).
         """
-        dma_inst = getCustomOp(dma_node)
+        dma_inst = get_hw_custom_op(dma_node)
         intfw = dma_inst.get_nodeattr("intfWidth")
         strmw = dma_inst.get_nodeattr("streamWidth")
         if intfw == strmw:
@@ -238,7 +241,7 @@ class InsertIODMA(Transformation):
             )
         return producer
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         modified = False
         # only makes sense for a pure fpgadataflow graph -- so we check!
         all_nodes = list(model.graph.node)
@@ -258,7 +261,7 @@ class InsertIODMA(Transformation):
                     in_ind = list(first_node.input).index(graph_in_name)
                     in_shape = model.get_tensor_shape(graph_in_name)
                     in_dtype = model.get_tensor_datatype(graph_in_name)
-                    first_node_inst = getCustomOp(first_node)
+                    first_node_inst = get_hw_custom_op(first_node)
                     in_folded_shape = first_node_inst.get_folded_input_shape(in_ind)
                     # take advantage of AXI stream width padding for DMA alignment
                     # (AXI streams are always padded to 8 bits)
@@ -305,7 +308,7 @@ class InsertIODMA(Transformation):
                     out_ind = list(final_node.output).index(graph_out_name)
                     out_shape = model.get_tensor_shape(graph_out_name)
                     out_dtype = model.get_tensor_datatype(graph_out_name)
-                    final_node_inst = getCustomOp(final_node)
+                    final_node_inst = get_hw_custom_op(final_node)
                     out_folded_shape = final_node_inst.get_folded_output_shape(out_ind)
                     # take advantage of AXI stream width padding for DMA alignment
                     # (AXI streams are always padded to 8 bits)
@@ -342,18 +345,18 @@ class InsertIODMA(Transformation):
                     self._insert_iodma_dwc(model, model.graph.node[-1])
                     modified = True
         if self.insert_extmemw:
-            # parse matrixvectoractivation layers looking for external weights with no
+            # parse dot-product layers looking for external weights with no
             # attached IODMA
             fc_extw_nodes = list(
                 filter(
-                    lambda x: x.op_type in ["MVAU_hls", "MVAU_rtl", "VVAU_hls", "VVAU_rtl"]
-                    and getCustomOp(x).get_nodeattr("mem_mode") == "external"
+                    lambda x: x.op_type in ["DotProd_hls", "DotProd_rtl"]
+                    and get_hw_custom_op(x).get_nodeattr("mem_mode") == "external"
                     and model.find_producer(x.input[1]) is None,
                     all_nodes,
                 )
             )
             for fc_node in fc_extw_nodes:
-                fc_inst = getCustomOp(fc_node)
+                fc_inst = get_hw_custom_op(fc_node)
                 fc_w_name = fc_node.input[1]
                 w_shape = model.get_tensor_shape(fc_w_name)
                 w_dtype = model.get_tensor_datatype(fc_w_name)
@@ -367,7 +370,11 @@ class InsertIODMA(Transformation):
                 streamWidth = fc_inst.get_instream_width_padded(1)
                 # make new buffer
                 W = model.get_initializer(fc_w_name)
-                iodma_mem = self.get_mem_init(W, pe, simd)
+                if hasattr(fc_inst, "get_iodma_weight_image"):
+                    # one pass of the declared weight stream (DotProd)
+                    iodma_mem = fc_inst.get_iodma_weight_image(W)
+                else:
+                    iodma_mem = self.get_mem_init(W, pe, simd)
                 model.set_initializer(fc_w_name, iodma_mem)
 
                 fc_node_in = oh.make_tensor_value_info(
@@ -381,7 +388,7 @@ class InsertIODMA(Transformation):
                     [fc_w_name],
                     [fc_node_in.name],
                     numInputVectors=[iodma_mem.shape[0]],
-                    NumChannels=pe * simd,
+                    NumChannels=iodma_mem.shape[-1],
                     dataType=str(w_dtype.name),
                     intfWidth=intfwidth,
                     streamWidth=streamWidth,

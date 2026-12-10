@@ -25,19 +25,23 @@
 # CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+import numpy as np
 import warnings
-from qonnx.core.datatype import DataType
+from onnx import GraphProto, NodeProto
+from qonnx.core.datatype import BaseDataType, DataType
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 from finn.util.basic import is_versal
-from finn.util.resource_models import _fifo_cost, _resolve
+from finn.util.resource_models import FifoCost, _fifo_cost, _resolve
 
 
 class StreamingFIFO(HWCustomOp):
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = super().get_nodeattr_types()
         my_attrs.update(
             {
@@ -72,7 +76,7 @@ class StreamingFIFO(HWCustomOp):
 
         return my_attrs
 
-    def resolve_ram_style(self):
+    def resolve_ram_style(self) -> str:
         """Predicts which of srl/distributed/block/ultra fifo.sv will elaborate.
 
         generate_hdl() forwards ram_style to the RTL untouched, so this decides
@@ -103,7 +107,7 @@ class StreamingFIFO(HWCustomOp):
             )
         return style
 
-    def infer_node_datatype(self, model):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         node = self.onnx_node
         idt = model.get_tensor_datatype(node.input[0])
         if idt != self.get_input_datatype():
@@ -117,42 +121,42 @@ class StreamingFIFO(HWCustomOp):
         # data type stays the same
         model.set_tensor_datatype(node.output[0], idt)
 
-    def get_normal_input_shape(self, ind=0):
+    def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         assert self.get_nodeattr("depth") >= 1, """Depth is too low"""
         return tuple(self.get_nodeattr("normal_shape"))
 
-    def get_normal_output_shape(self, ind=0):
+    def get_normal_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         return self.get_normal_input_shape()
 
-    def get_folded_input_shape(self, ind=0):
+    def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         return tuple(self.get_nodeattr("folded_shape"))
 
-    def get_folded_output_shape(self, ind=0):
+    def get_folded_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         return tuple(self.get_nodeattr("folded_shape"))
 
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         dtype = DataType[self.get_nodeattr("dataType")]
         folded_shape = self.get_nodeattr("folded_shape")
         in_width = folded_shape[-1] * dtype.bitwidth()
         return in_width
 
-    def get_outstream_width(self, ind=0):
+    def get_outstream_width(self, ind: int = 0) -> int:
         dtype = DataType[self.get_nodeattr("dataType")]
         folded_shape = self.get_nodeattr("folded_shape")
         in_width = folded_shape[-1] * dtype.bitwidth()
         return in_width
 
-    def get_input_datatype(self, ind=0):
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         return DataType[self.get_nodeattr("dataType")]
 
-    def get_output_datatype(self, ind=0):
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         return DataType[self.get_nodeattr("dataType")]
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         node = self.onnx_node
         context[node.output[0]] = context[node.input[0]]
 
-    def get_ram_style(self):
+    def get_ram_style(self) -> str:
         """Returns the storage style this FIFO is built with.
 
         Derived on demand rather than stored: the style depends only on attributes this
@@ -160,7 +164,7 @@ class StreamingFIFO(HWCustomOp):
         would when set_fifo_depths changes the depth."""
         return self.resolve_ram_style()
 
-    def get_fifo_cost(self, fpgapart):
+    def get_fifo_cost(self, fpgapart: str) -> FifoCost:
         """Returns the FifoCost of this node as fifo.sv implements it.
 
         Needs the fpgapart because BRAM/URAM aspects differ on Versal."""
@@ -171,26 +175,26 @@ class StreamingFIFO(HWCustomOp):
             is_versal(fpgapart),
         )
 
-    def bram_estimation(self, fpgapart):
+    def bram_estimation(self, fpgapart: str) -> int:
         """Calculates resource estimation for BRAM"""
         return self.get_fifo_cost(fpgapart).bram
 
-    def uram_estimation(self, fpgapart):
+    def uram_estimation(self, fpgapart: str) -> int:
         """Calculates resource estimation for URAM"""
         return self.get_fifo_cost(fpgapart).uram
 
-    def lut_estimation(self, fpgapart):
+    def lut_estimation(self, fpgapart: str) -> int:
         """Calculates resource estimations for LUTs"""
         return self.get_fifo_cost(fpgapart).lut
 
-    def bram_efficiency_estimation(self, fpgapart):
+    def bram_efficiency_estimation(self, fpgapart: str) -> float:
         bram_est = self.bram_estimation(fpgapart)
         if bram_est == 0:
             return 1
         wbits = self.get_instream_width_padded() * self.get_nodeattr("depth")
         return wbits / (bram_est * 18 * 1024)
 
-    def uram_efficiency_estimation(self, fpgapart):
+    def uram_efficiency_estimation(self, fpgapart: str) -> float:
         # every URAM288 aspect holds 288 Kib, so this capacity is correct on the
         # Versal ladder too; narrow words show up as a smaller uram_estimation()
         uram_est = self.uram_estimation(fpgapart)

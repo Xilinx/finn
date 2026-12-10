@@ -56,47 +56,42 @@ further detailed below:
   your PRs have dependencies on each other please state in which order
   they should be reviewed and merged.
 
-Docker images
-===============
+Environment and container
+=========================
 
-If you want to add new dependencies (packages, repos) to FINN it is
-important to understand how we handle this in Docker.
+``pyproject.toml`` declares Python dependencies and groups; ``uv.lock`` records
+exact versions and Git selections. Use uv 0.10.0 for updates and commit both
+files. All groups resolve together. Run ``uv sync --locked`` for development
+(see :ref:`getting_started:Install from a checkout`).
 
-The finn.dev image is built and launched as follows:
+``docker buildx bake`` builds the image (``docker/Dockerfile``: Ubuntu 24.04,
+Python 3.12 and the locked dependencies; runtimes such as XRT on request; a
+release image from FINN's wheel). The container is defined in ``docker/container.py``;
+``docker/run`` sets its variables from the host, mounts the checkout, installs
+FINN editable without dependencies, and runs the requested command. AMD tools
+follow the shell: with ``XILINX_VIVADO`` set, the install root is mounted and the
+container sources that release's ``settings64.sh``, as a native shell does;
+``--no-tools`` leaves them out, and ``finn doctor`` shows what came in.
+``--runtime xrt`` selects accelerator userspace independently of host tools.
+Board kernel drivers remain host responsibilities.
 
-1. run-docker.sh launches fetch-repos.sh to checkout dependency git repos at correct commit hashes (unless ``FINN_SKIP_DEP_REPOS=1``)
+External source trees live in verified resource caches, declared in
+``src/finn/resources.toml``. Use ``scripts/update-resource.py NAME --ref REF`` to
+change a pin and its digest; use ``FINN_RESOURCES_<NAME>`` for local development.
+Persistent, content-keyed state (resources, XSim binding builds, golden references) lives
+in ``FINN_HOME`` (default ``~/.finn``); build output lives in the disposable
+``FINN_BUILD_DIR`` (default ``/tmp/finn_build_<uid>``). See ``docker/README.md``
+and ``ci/README.md`` for the full variable list, migration and validation contracts.
 
-2. run-docker.sh launches the build of the Docker image with `docker build` (unless ``FINN_DOCKER_PREBUILT=1``). Docker image is built from docker/Dockerfile.finn using the following steps:
+(Re-)launching generated builds
+================================
 
-  * Base: Ubuntu 22.04 LTS image
-  * Set up apt dependencies: apt-get install the system packages FINN needs
-  * Set up pip dependencies: Python packages FINN depends on are listed in requirements.txt, which is copied into the container and pip-installed. Some additional packages (such as Jupyter and Netron) are also installed.
-  * Install XRT deps, if needed: For Vitis builds we need to install the extra dependencies for XRT. This is only triggered if the image is built with the INSTALL_XRT_DEPS=1 argument.
-
-3. Docker image is ready, run-docker.sh can now launch a container from this image with `docker run`. It sets up certain environment variables and volume mounts:
-
-  * Vivado/Vitis is mounted from the host into the container (on the same path).
-  * The finn root folder is mounted into the container (on the same path). This allows modifying the source code on the host and testing inside the container.
-  * The build folder is mounted under /tmp/finn_dev_username (can be overridden by defining FINN_HOST_BUILD_DIR). This will be used for generated files. Mounting on the host allows easy examination of the generated files, and keeping the generated files after the container exits.
-  * Various environment variables are set up for use inside the container. See the run-docker.sh script for a complete list.
-
-4. Entrypoint script (docker/finn_entrypoint.sh) upon launching container performs the following:
-
-  * Source Vivado settings64.sh from specified path to make vivado and vitis_hls available.
-  * Download board files into the finn root directory, unless they already exist or ``FINN_SKIP_BOARD_FILES=1``.
-  * Source Vitis settings64.sh if Vitis is mounted.
-
-5. Depending on the arguments to run-docker.sh a different application is launched. run-docker.sh notebook launches a Jupyter server for the tutorials, whereas run-docker.sh build_custom and run-docker.sh build_dataflow trigger a dataflow build (see documentation). Running without arguments yields an interactive shell. See run-docker.sh for other options.
-
-(Re-)launching builds outside of Docker
-========================================
-
-It is possible to launch builds for FINN-generated HLS IP and stitched-IP folders outside of the Docker container.
-This may be necessary for visual inspection of the generated designs inside the Vivado GUI, if you run into licensing
-issues during synthesis, or other environmental problems.
-Simply set the ``FINN_ROOT`` environment variable to the location where the FINN compiler is installed on the host
-computer, and you should be able to launch the various .tcl scripts or .xpr project files without using the FINN
-Docker container as well.
+You can relaunch the generated scripts and projects for FINN's HLS IP and stitched-IP folders yourself,
+for instance to inspect the designs in the Vivado GUI.
+Generated scripts name FINN's sources (finn-rtllib, finn-hlslib and the other resources) by absolute path.
+Without Docker they run as they are, in a shell that sourced the same release; and since
+``docker/run`` mounts the checkout, ``FINN_HOME`` and the build directory at their host paths, the .tcl scripts and
+.xpr project files of a container build can be launched on the host as they are too.
 
 Linting
 =======
@@ -104,7 +99,8 @@ Linting
 We use a pre-commit hook to auto-format Python code and check for issues.
 See https://pre-commit.com/ for installation. Once you have pre-commit, you can install
 the hooks into your local clone of the FINN repo.
-It is recommended to do this **on the host** and not inside the Docker container:
+The locked environment (``uv sync``) includes pre-commit. Install the hooks
+**on the host**, rather than inside the container:
 
 ::
 
@@ -146,23 +142,23 @@ These tests can be roughly grouped into three categories:
 Additionally, qonnx, brevitas and finn-hlslib also include their own test suites.
 The full FINN compiler test suite
 (which will take several hours to run) can be executed
-by:
+in the activated locked environment, with the AMD tools sourced, by:
 
 ::
 
-  bash ./run-docker.sh test
+  python -m pytest
 
 There is a quicker variant of the test suite that skips the tests marked as
 requiring Vivado or as slow-running tests:
 
 ::
 
-  bash ./run-docker.sh quicktest
+  bash docker/quicktest.sh
 
+In the container, prefix either with ``./docker/run --``.
 When developing a new feature it is useful to be able to run just a single test,
 or a group of tests that e.g. share the same prefix.
-You can do this inside the Docker container
-from the FINN root directory as follows:
+You can do this from the FINN root directory as follows:
 
 ::
 
@@ -170,16 +166,13 @@ from the FINN root directory as follows:
 
 
 If you want to run tests in parallel (e.g. to take advantage of a multi-core CPU)
-you can use:
+you can use pytest-xdist with `--dist=loadgroup`, e.g. `pytest -k mytest -n auto --dist=loadgroup`. Tests that exchange checkpoints must share an `xdist_group` marker so they stay on one worker.
 
-* pytest-parallel for any rtlsim tests, e.g. `pytest -k rtlsim --workers auto`
-* pytest-xdist for anything else, using `--dist=loadgroup`. e.g. `pytest -k mytest -n auto --dist=loadgroup`. Tests that exchange checkpoints must share an `xdist_group` marker so they stay on one worker.
-
-Finally, the full test suite with appropriate parallelization can be run inside the container by:
+Finally, the full test suite with appropriate parallelization can be run by:
 
 ::
 
-  quicktest.sh full
+  bash docker/quicktest.sh full
 
 See more options on pytest at https://docs.pytest.org/en/stable/usage.html.
 

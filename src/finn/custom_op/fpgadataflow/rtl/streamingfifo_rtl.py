@@ -25,32 +25,37 @@
 # CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+import numpy as np
 import os
+from onnx import GraphProto, NodeProto
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
+from finn import resources
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
 from finn.custom_op.fpgadataflow.streamingfifo import StreamingFIFO
-from finn.util.basic import fifo_rtl_files
+from finn.util.basic import fifo_rtl_files, tcl_list
 
 
 class StreamingFIFO_rtl(StreamingFIFO, RTLBackend):
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {}
         my_attrs.update(StreamingFIFO.get_nodeattr_types(self))
         my_attrs.update(RTLBackend.get_nodeattr_types(self))
 
         return my_attrs
 
-    def get_verilog_top_module_intf_names(self):
+    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
         ret = super().get_verilog_top_module_intf_names()
         if self.get_nodeattr("depth_monitor") == 1:
             ret["ap_none"] = ["maxcount"]
         return ret
 
-    def generate_hdl(self, model, fpgapart, clk):
-        rtlsrc = os.environ["FINN_ROOT"] + "/finn-rtllib/fifo/hdl"
+    def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
+        rtlsrc = resources.join("rtllib", "fifo/hdl")
         template_path = rtlsrc + "/fifo_template.v"
 
         # save top module name so we can refer to it after this node has been renamed
@@ -95,15 +100,17 @@ class StreamingFIFO_rtl(StreamingFIFO, RTLBackend):
         self.set_nodeattr("ipgen_path", code_gen_dir)
         self.set_nodeattr("ip_path", code_gen_dir)
 
-    def code_generation_ipi(self):
-        cmd = ["add_files -norecurse %s" % f for f in self.get_rtl_file_list(abspath=True)]
+    def code_generation_ipi(self) -> list[str]:
+        cmd = [
+            "add_files -norecurse %s" % tcl_list(f) for f in self.get_rtl_file_list(abspath=True)
+        ]
         cmd += [
             "create_bd_cell -type module -reference %s %s"
             % (self.get_nodeattr("gen_top_module"), self.onnx_node.name)
         ]
         return cmd
 
-    def get_rtl_file_list(self, abspath=False):
+    def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
         """The shared FIFO sources plus the per-node wrapper generate_hdl() wrote."""
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen") + "/" if abspath else ""
         return [code_gen_dir + self.get_nodeattr("gen_top_module") + ".v"] + fifo_rtl_files(
@@ -112,7 +119,7 @@ class StreamingFIFO_rtl(StreamingFIFO, RTLBackend):
 
     node_simulation = False
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         # a FIFO only passes data through, so it is never simulated on its own:
         # pin the passthrough ahead of RTLBackend's rtlsim implementation
         StreamingFIFO.execute_node(self, context, graph)

@@ -12,7 +12,10 @@
 
 import numpy as np
 import warnings
-from qonnx.core.datatype import DataType
+from onnx import GraphProto
+from qonnx.core.datatype import BaseDataType, DataType
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
@@ -20,7 +23,7 @@ from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 class Crop(HWCustomOp):
     """Abstraction layer for Crop layers."""
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {
             "DataType": ("s", True, ""),
             "ImgDim": ("ints", True, []),  # [h, w]
@@ -35,7 +38,7 @@ class Crop(HWCustomOp):
         my_attrs.update(super().get_nodeattr_types())
         return my_attrs
 
-    def get_normal_input_shape(self, ind=0):
+    def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         num_vec = self.get_nodeattr("numInputVectors")
         h, w = self.get_nodeattr("ImgDim")
         if h == 0:
@@ -45,7 +48,7 @@ class Crop(HWCustomOp):
         ch = self.get_nodeattr("NumChannels")
         return tuple(num_vec + img_dim + [ch] if num_vec != [0] else img_dim + [ch])
 
-    def get_normal_output_shape(self, ind=0):
+    def get_normal_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         num_vec = self.get_nodeattr("numInputVectors")
         height, width = self.get_nodeattr("ImgDim")
         ch = self.get_nodeattr("NumChannels")
@@ -61,7 +64,7 @@ class Crop(HWCustomOp):
             o_img_dim = [oheight, owidth]
         return tuple(num_vec + o_img_dim + [ch] if num_vec != [0] else o_img_dim + [ch])
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         node = self.onnx_node
         h, w = self.get_nodeattr("ImgDim")
         crop_north = self.get_nodeattr("CropNorth")
@@ -80,10 +83,10 @@ class Crop(HWCustomOp):
         assert cropped_slice.shape == tuple(self.get_normal_output_shape())
         context[node.output[0]] = cropped_slice
 
-    def get_input_datatype(self, ind=0):
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         return DataType[self.get_nodeattr("DataType")]
 
-    def infer_node_datatype(self, model):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         node = self.onnx_node
         dt = model.get_tensor_datatype(node.input[0])
         if dt != self.get_input_datatype():
@@ -93,20 +96,20 @@ class Crop(HWCustomOp):
             warnings.warn(warn_str)
         self.set_nodeattr("DataType", dt.name)
 
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         ibits = self.get_input_datatype().bitwidth()
         simd = self.get_nodeattr("SIMD")
         return ibits * simd
 
-    def get_outstream_width(self, ind=0):
+    def get_outstream_width(self, ind: int = 0) -> int:
         obits = self.get_output_datatype().bitwidth()
         simd = self.get_nodeattr("SIMD")
         return obits * simd
 
-    def get_output_datatype(self, ind=0):
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         return DataType[self.get_nodeattr("DataType")]
 
-    def get_folded_output_shape(self, ind=0):
+    def get_folded_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         normal_oshape = list(self.get_normal_output_shape())
         simd = self.get_nodeattr("SIMD")
         assert normal_oshape[-1] % simd == 0, "Innermost dimension must be divisible by SIMD"
@@ -114,7 +117,7 @@ class Crop(HWCustomOp):
         folded_oshape = normal_oshape[:-1] + [fold, simd]
         return tuple(folded_oshape)
 
-    def get_folded_input_shape(self, ind=0):
+    def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         normal_ishape = list(self.get_normal_input_shape())
         simd = self.get_nodeattr("SIMD")
         assert normal_ishape[-1] % simd == 0, "Innermost dimension must be divisible by SIMD"
@@ -122,7 +125,7 @@ class Crop(HWCustomOp):
         folded_ishape = normal_ishape[:-1] + [fold, simd]
         return tuple(folded_ishape)
 
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         simd = self.get_nodeattr("SIMD")
         num_vec = self.get_nodeattr("numInputVectors")
         height, width = self.get_nodeattr("ImgDim")

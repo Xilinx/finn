@@ -4,10 +4,12 @@
 
 import os
 
+from finn import resources
+
 
 def pad_hdl_dir() -> str:
     """Directory of the pad core and its template."""
-    return os.path.join(os.environ["FINN_ROOT"], "finn-rtllib/pad/hdl")
+    return resources.join("rtllib", "pad/hdl")
 
 
 def pad_hdl(

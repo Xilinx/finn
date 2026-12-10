@@ -29,7 +29,7 @@
 
 import numpy as np
 from collections import defaultdict, deque
-from onnx import TensorProto, helper
+from onnx import NodeProto, TensorProto, helper
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.util.basic import (
@@ -37,11 +37,12 @@ from qonnx.util.basic import (
     gen_finn_dt_tensor,
     qonnx_make_model,
 )
-from typing import Any
+from typing import Any, Callable
 
 
 def hw_random_mlp_maker(layer_spec: list[dict[str, Any]]) -> ModelWrapper:
-    """Create an MLP of given specification using generic HWCustomOp (MVAU) instances.
+    """Create an MLP of given specification using generic HWCustomOp instances
+    (DotProd, followed by Thresholding for a layer with an activation).
     Generate random weights/thresholds of appropriate size."""
     ret: list[dict[str, Any]] = []
     for lyr in layer_spec:
@@ -83,7 +84,9 @@ def hw_random_mlp_maker(layer_spec: list[dict[str, Any]]) -> ModelWrapper:
 
 
 def hw_mlp_maker(layer_spec: list[dict[str, Any]]) -> ModelWrapper:
-    """Create an MLP of given specification using generic HWCustomOp (MVAU) instances."""
+    """Create an MLP of given specification using generic HWCustomOp instances: a
+    DotProd per layer, followed by a Thresholding layer of the same PE if the
+    layer has thresholds."""
 
     current_in_name = ""
     current_out_name = ""
@@ -118,36 +121,43 @@ def hw_mlp_maker(layer_spec: list[dict[str, Any]]) -> ModelWrapper:
             global_out = helper.make_tensor_value_info(current_out_name, TensorProto.FLOAT, [1, mh])
             model.graph.output.append(global_out)
 
-        if T is not None:
-            no_act = 0
-            node_inp_list = [current_in_name, current_W_name, current_T_name]
-            if odt == DataType["BIPOLAR"]:
-                actval = 0
-            else:
-                actval = odt.min()
-        else:
-            # no thresholds
-            node_inp_list = [current_in_name, current_W_name]
-            actval = 0
-            no_act = 1
+        xnor = wdt == DataType["BIPOLAR"] and idt == DataType["BIPOLAR"]
+        acc_dt = DataType["UINT32"] if xnor else DataType["INT32"]
+        dotp_out_name = current_out_name if T is None else "acc_%d" % i
         FCLayer_node = helper.make_node(
-            "MVAU",
-            node_inp_list,
-            [current_out_name],
+            "DotProd",
+            [current_in_name, current_W_name],
+            [dotp_out_name],
             domain="finn.custom_op.fpgadataflow",
             backend="fpgadataflow",
-            MW=mw,
-            MH=mh,
+            Kind="fc",
+            IFMChannels=mw,
+            OFMChannels=mh,
             SIMD=simd,
             PE=pe,
             inputDataType=idt.name,
             weightDataType=wdt.name,
-            outputDataType=odt.name,
-            ActVal=actval,
-            noActivation=no_act,
+            outputDataType=(acc_dt if T is not None else odt).name,
         )
-
         model.graph.node.append(FCLayer_node)
+        if T is not None:
+            model.set_tensor_datatype(dotp_out_name, acc_dt)
+            model.graph.node.append(
+                helper.make_node(
+                    "Thresholding",
+                    [dotp_out_name, current_T_name],
+                    [current_out_name],
+                    domain="finn.custom_op.fpgadataflow",
+                    backend="fpgadataflow",
+                    NumChannels=mh,
+                    PE=pe,
+                    numSteps=T.shape[1],
+                    inputDataType=acc_dt.name,
+                    weightDataType=tdt.name,
+                    outputDataType=odt.name,
+                    ActVal=0 if odt == DataType["BIPOLAR"] else int(odt.min()),
+                )
+            )
         model.set_tensor_datatype(current_in_name, idt)
         model.set_tensor_datatype(current_out_name, odt)
         model.set_tensor_datatype(current_W_name, wdt)
@@ -160,7 +170,9 @@ def hw_mlp_maker(layer_spec: list[dict[str, Any]]) -> ModelWrapper:
     return model
 
 
-def adjacency_list(model, filter_function):
+def adjacency_list(
+    model: ModelWrapper, filter_function: Callable[[NodeProto], bool]
+) -> dict[str, list[str]]:
     """Returns adjacency list of nodes based on filter function."""
     graph = model.graph
 

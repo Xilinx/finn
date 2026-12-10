@@ -12,15 +12,16 @@ import pytest
 
 import os
 
+from finn import resources
 from finn.util.basic import make_build_dir
-from finn.util.test import assert_memory_inferred
 from finn.util.vivado import synth_ooc_utilization
+from finn_test_helpers import assert_memory_inferred
 
 PART = "xczu7ev-ffvc1156-2-e"  # UltraScale+ with URAM
 
 
 def rtllib(*path):
-    return os.path.join(os.environ["FINN_ROOT"], "finn-rtllib", *path)
+    return resources.join("rtllib", *path)
 
 
 # input_gen takes array parameters, which synth_design cannot override: a
@@ -58,10 +59,10 @@ CASES = [
         1024 * 32,
     ),
     (
-        "elasticmem",
-        "elasticmem",
-        [rtllib("inner_shuffle", "elasticmem.sv"), rtllib("fifo", "hdl", "fifo.sv")],
-        {"WIDTH": 32, "DEPTH": 1024},
+        "delay",
+        "delay_line",
+        [rtllib("delay", "hdl", "delay_line.sv")],
+        {"DEPTH": 1024, "DATA_WIDTH": 32},
         ["auto", "block", "distributed"],
         1024 * 32,
     ),
@@ -114,7 +115,50 @@ CASES = [
         ["block", "distributed"],
         64 * 64 * 8,
     ),
+    (
+        # the output queue of the dot-product wrapper is an addressed shift
+        # register: (CORE_PIPELINE_DEPTH + 2 = 8) x PE x ACCU_WIDTH bits as SRLs
+        "dotp_axi",
+        "dotp_axi",
+        [
+            rtllib("dotp", "hdl", "dotp_pkg.sv"),
+            rtllib("dotp", "hdl", "dotp_add_multi.sv"),
+            rtllib("dotp", "hdl", "dotp.sv"),
+            rtllib("dotp", "hdl", "dotp_8sx9_dsp58.sv"),
+            rtllib("skid", "skid.sv"),
+            rtllib("dotp", "hdl", "dotp_weights_tile.sv"),
+            rtllib("dotp", "hdl", "dotp_axi.sv"),
+        ],
+        {
+            "VERSION": 2,
+            "ACTIVATION_BROADCASTING": 1,
+            "PE": 32,
+            "SIMD": 1,
+            "WEIGHT_WIDTH": 8,
+            "ACTIVATION_WIDTH": 8,
+            "ACCU_WIDTH": 32,
+        },
+        ["srl"],
+        8 * 32 * 32,
+    ),
+    (
+        "window",
+        "window",
+        [rtllib("delay", "hdl", "delay_line.sv"), rtllib("window", "hdl", "window.sv")],
+        # two row buffers of W*CF = 1024 words of SIMD*ELEM_WIDTH = 64 bits
+        {"SIMD": 8, "ELEM_WIDTH": 8, "H": 8, "W": 256, "CF": 4, "KH": 3, "KW": 3},
+        ["auto", "block", "distributed"],
+        2 * 1024 * 64,
+    ),
 ]
+
+# Tighter flip-flop limits where the read pipeline has to merge into the RAM
+# primitive: the 1024x32 BRAM delay keeps only its ring pointer in the fabric,
+# an unmerged output register would add 32 flip-flops.
+FF_LIMITS = {
+    ("delay", "auto"): 32,
+    ("delay", "block"): 32,
+}
 
 PARAMS = [(c, s) for c in CASES for s in c[4]]
 
@@ -132,10 +176,14 @@ def test_rtl_memory_inference(case, ram_style):
             f.write(INPUT_GEN_WRAPPER)
         sources.append(wrapper)
     generics = dict(generics)
-    if name == "thresholding":
-        # the depth trigger selects the storage; ram_style names what to expect
+    if name == "thresholding" or ram_style == "srl":
+        # the depth trigger selects the storage, or the queue has no choice;
+        # ram_style names what to expect
         pass
     else:
         generics["RAM_STYLE"] = ram_style
     util = synth_ooc_utilization(top, sources, PART, build_dir, generics)
     assert_memory_inferred(util, ram_style, bits)
+    ff_limit = FF_LIMITS.get((name, ram_style))
+    if ff_limit is not None:
+        assert util.get("FF", 0) <= ff_limit, f"read pipeline not merged into the RAM: {util}"

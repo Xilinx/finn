@@ -28,10 +28,10 @@
 
 import pytest
 
-import importlib_resources as importlib
 import numpy as np
 import torch
 from brevitas.export import export_qonnx
+from importlib import resources
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.fold_constants import FoldConstants
 from qonnx.transformation.general import (
@@ -65,7 +65,7 @@ def test_streamline_cnv(size, wbits, abits):
     export_onnx_path = make_build_dir("test_streamline_cnv_")
     finn_onnx = export_onnx_path + "/%s.onnx" % nname
     fc = get_test_model_trained(size, wbits, abits)
-    export_qonnx(fc, torch.randn(1, 3, 32, 32), finn_onnx)
+    export_qonnx(fc, torch.randn(1, 3, 32, 32), finn_onnx, dynamo=False)
     qonnx_cleanup(finn_onnx, out_file=finn_onnx)
     model = ModelWrapper(finn_onnx)
     model = model.transform(ConvertQONNXtoFINN())
@@ -76,8 +76,8 @@ def test_streamline_cnv(size, wbits, abits):
     model = model.transform(GiveReadableTensorNames())
     model = model.transform(RemoveStaticGraphInputs())
     # load one of the test vectors
-    ref = importlib.files("finn.qnn-data") / "cifar10/cifar10-test-data-class3.npz"
-    with importlib.as_file(ref) as fn:
+    ref = resources.files("finn.qnn-data") / "cifar10/cifar10-test-data-class3.npz"
+    with resources.as_file(ref) as fn:
         input_tensor = np.load(fn)["arr_0"].astype(np.float32)
     input_tensor = input_tensor / 255
     assert input_tensor.shape == (1, 3, 32, 32)

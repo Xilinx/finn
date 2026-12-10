@@ -26,18 +26,23 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+from __future__ import annotations
+
 import json
 import warnings
-from qonnx.custom_op.registry import getCustomOp
+from onnx import NodeProto
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.base import Transformation
 from qonnx.util.basic import get_by_name
+from typing import Any, cast
 
 from finn.analysis.fpgadataflow.floorplan_params import floorplan_params
 from finn.transformation.general import ApplyConfig
 from finn.util.basic import make_build_dir
+from finn.util.fpgadataflow import get_hw_custom_op
 
 
-def get_attached_iodma(model, node):
+def get_attached_iodma(model: ModelWrapper, node: NodeProto) -> NodeProto | None:
     """Return the IODMA node that a DWC inserted by InsertIODMA is attached to,
     i.e. the IODMA directly producing or consuming the DWC's stream. Returns
     None for all other nodes."""
@@ -56,23 +61,24 @@ class Floorplan(Transformation):
     """Perform Floorplanning of the dataflow design:
 
     floorplan: path to a JSON containing a dictionary with SLR assignments
-               for each node in the ONNX graph. Must be parse-able by
-               the ApplyConfig transform.
+      for each node in the ONNX graph. Must be parse-able by
+      the ApplyConfig transform.
 
     The transform applies the properties in the supplied JSON then:
-    -Separates DMAs into their own partitions IDs, together with the DWCs
-     attached to them by InsertIODMA,
-    -If not explicitly assigned, assigns DWCs to SLRs to minimize SLLs required
-     (DWCs attached to a DMA follow the SLR of the DMA)
-    -If not explicitly assigned, assigns FIFOs to the SLR of the upstream node
+
+    - Separates DMAs into their own partitions IDs, together with the DWCs
+      attached to them by InsertIODMA,
+    - If not explicitly assigned, assigns DWCs to SLRs to minimize SLLs required
+      (DWCs attached to a DMA follow the SLR of the DMA)
+    - If not explicitly assigned, assigns FIFOs to the SLR of the upstream node
 
     """
 
-    def __init__(self, floorplan=None):
+    def __init__(self, floorplan: str | None = None) -> None:
         super().__init__()
-        self.user_floorplan = floorplan
+        self.user_floorplan: str | dict[str, Any] | None = floorplan
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         # read in a user-specified floorplan or generate a default one
         if self.user_floorplan is None:
             self.user_floorplan = model.analysis(floorplan_params)
@@ -82,18 +88,19 @@ class Floorplan(Transformation):
             with open(json_file, "w") as f:
                 json.dump(self.user_floorplan, f, indent=4)
         else:
+            assert isinstance(self.user_floorplan, str)
             model.set_metadata_prop("floorplan_json", self.user_floorplan)
             model = model.transform(ApplyConfig(self.user_floorplan, apply_to_subgraphs=True))
 
         try:
-            default_slr = self.user_floorplan["Defaults"]["slr"][0]
+            default_slr = cast(Any, self.user_floorplan)["Defaults"]["slr"][0]
         except Exception:
             default_slr = -1
 
         # perform DWC and FIFO specific adjustments
         unassigned_nodes = 0
         for node in model.graph.node:
-            node_inst = getCustomOp(node)
+            node_inst = get_hw_custom_op(node)
             node_slr = node_inst.get_nodeattr("slr")
             if node_slr == -1:
                 unassigned_nodes += 1
@@ -105,7 +112,7 @@ class Floorplan(Transformation):
                 # DWCs attached to a DMA share its partition, hence its SLR
                 dma = get_attached_iodma(model, node)
                 if dma is not None:
-                    dma_slr = getCustomOp(dma).get_nodeattr("slr")
+                    dma_slr = get_hw_custom_op(dma).get_nodeattr("slr")
                     node_inst.set_nodeattr("slr", default_slr if dma_slr == -1 else dma_slr)
                     continue
                 # optimize for possible SLR crossing
@@ -116,14 +123,14 @@ class Floorplan(Transformation):
                     narrow_neighbour = model.find_consumer(node.output[0])
                 else:
                     narrow_neighbour = model.find_producer(node.input[0])
-                node_slr = getCustomOp(narrow_neighbour).get_nodeattr("slr")
+                node_slr = get_hw_custom_op(narrow_neighbour).get_nodeattr("slr")
                 node_inst.set_nodeattr("slr", node_slr)
             if node.op_type.startswith("StreamingFIFO"):
                 # if we have SLR assignment already. use that
                 if node_slr != -1:
                     continue
                 srcnode = model.find_producer(node.input[0])
-                node_slr = getCustomOp(srcnode).get_nodeattr("slr")
+                node_slr = get_hw_custom_op(srcnode).get_nodeattr("slr")
                 node_inst.set_nodeattr("slr", node_slr)
 
         if unassigned_nodes > 0:
@@ -149,19 +156,21 @@ class Floorplan(Transformation):
         )
 
         for node in dma_nodes:
-            node_inst = getCustomOp(node)
+            node_inst = get_hw_custom_op(node)
             node_inst.set_nodeattr("partition_id", partition_cnt)
             partition_cnt += 1
 
         # DWCs attached to a DMA go into the partition of that DMA, so that
         # compute partitions start and end with compute nodes
         for node in dma_dwc_nodes:
-            dma_inst = getCustomOp(get_attached_iodma(model, node))
-            getCustomOp(node).set_nodeattr("partition_id", dma_inst.get_nodeattr("partition_id"))
+            dma_inst = get_hw_custom_op(get_attached_iodma(model, node))
+            get_hw_custom_op(node).set_nodeattr(
+                "partition_id", dma_inst.get_nodeattr("partition_id")
+            )
 
         for node in non_dma_nodes:
             pre_node = model.find_producer(node.input[0])
-            node_inst = getCustomOp(node)
+            node_inst = get_hw_custom_op(node)
             if pre_node not in non_dma_nodes:
                 # input node
                 node_inst.set_nodeattr("partition_id", partition_cnt)
@@ -169,7 +178,7 @@ class Floorplan(Transformation):
                 continue
 
             elif not (
-                node.op_type.startswith("MVAU")
+                node.op_type.startswith("DotProd")
                 and node_inst.get_nodeattr("mem_mode") is not None
                 and node_inst.get_nodeattr("mem_mode") == "external"
             ):
@@ -179,7 +188,7 @@ class Floorplan(Transformation):
 
             node_slr = node_inst.get_nodeattr("slr")
             for pre_node in pre_nodes:
-                pre_inst = getCustomOp(pre_node)
+                pre_inst = get_hw_custom_op(pre_node)
                 pre_slr = pre_inst.get_nodeattr("slr")
                 if node_slr == pre_slr:
                     axilite_intf_name = pre_inst.get_verilog_top_module_intf_names()["axilite"]

@@ -26,6 +26,9 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+from __future__ import annotations
+
+from onnx import NodeProto
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
@@ -43,26 +46,27 @@ class CreateDataflowPartition(Transformation):
     that indicates the filename for the second graph that only contains
     dataflow nodes. No action is taken if there are no dataflow nodes."""
 
-    def __init__(self, partition_model_dir=None):
+    def __init__(self, partition_model_dir: str | None = None) -> None:
         super().__init__()
         if partition_model_dir is None:
             self.partition_model_dir = make_build_dir("dataflow_partition_")
         else:
             self.partition_model_dir = partition_model_dir
 
-    def apply(self, model):
-        def filter_fc_extw(x):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
+        def filter_fc_extw(x: NodeProto) -> bool | None:
             if x.op_type == "IODMA_hls":
                 burst_mode = get_by_name(x.attribute, "burstMode")
                 if burst_mode is not None:
                     burst_mode = burst_mode.s.decode("UTF-8")
                     return burst_mode == "wrap"
+            return None
 
         extw_dma_nodes = list(filter(filter_fc_extw, model.graph.node))
         if len(extw_dma_nodes) > 0:
             model = model.transform(ExternalizeParams())
 
-        def assign_partition_id(node):
+        def assign_partition_id(node: NodeProto) -> int:
             if node.op_type in ["GenericPartition", "StreamingDataflowPartition"]:
                 return -1
             else:

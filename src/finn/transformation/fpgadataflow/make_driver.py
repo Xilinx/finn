@@ -27,6 +27,8 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+from __future__ import annotations
+
 import inspect
 import json
 import logging
@@ -37,14 +39,17 @@ import qonnx.util.basic
 import shlex
 import shutil
 import warnings
+from collections.abc import Callable, Sequence
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
 from qonnx.util.basic import get_by_name, roundup_to_integer_multiple
 from string import Template
-from typing import Dict, Optional, Sequence, Tuple, Union
+from types import ModuleType
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, Union, cast
 
 import finn.util
+from finn import resources
 from finn.util.basic import get_driver_shapes, make_build_dir
 from finn.util.data_packing import to_external_tensor
 from finn.util.launcher import ToolFailed, run_tool
@@ -54,8 +59,11 @@ from . import template_driver
 
 log = logging.getLogger(__name__)
 
+if TYPE_CHECKING:
+    from finn.custom_op.fpgadataflow.rtl.finn_loop import FINNLoop
 
-def _extract_license_header(source_module):
+
+def _extract_license_header(source_module: ModuleType) -> str:
     """Return the leading comment/blank-line block from a module's source file.
 
     Used so that generated minimal copies of a source file keep the original
@@ -70,7 +78,26 @@ def _extract_license_header(source_module):
     return "\n".join(header).rstrip()
 
 
-def _generate_minimal_module(target_file, source_module, functions, import_block):
+# Import blocks of the trimmed qonnx.util.basic and finn.util.data_packing copies
+# in the generated PYNQ driver: the names their copied functions use at run time
+MINIMAL_BASIC_IMPORTS = (
+    "import numpy as np\n"
+    "from typing import cast\n\n"
+    "from qonnx.core.datatype import BaseDataType, DataType, FixedPointType"
+)
+MINIMAL_DATA_PACKING_IMPORTS = (
+    "import numpy as np\n\n"
+    "from qonnx.core.datatype import DataType, FixedPointType\n"
+    "from qonnx.util.basic import roundup_to_integer_multiple"
+)
+
+
+def _generate_minimal_module(
+    target_file: str,
+    source_module: ModuleType,
+    functions: Sequence[Callable[..., Any]],
+    import_block: str,
+) -> None:
     """Write a lightweight copy of source_module to target_file that contains
     only the given functions, the original license header and a minimal import
     block.
@@ -90,11 +117,13 @@ def _generate_minimal_module(target_file, source_module, functions, import_block
         "# {0} in the original source tree for the complete implementation."
     ).format(orig_module)
     bodies = "\n\n\n".join(inspect.getsource(fn) for fn in functions)
+    # annotations stay unevaluated: the trimmed import block does not import
+    # the typing-only names (NDArray, BaseDataType, ...) the functions use
     content = (
         license_header
         + "\n\n"
         + note
-        + "\n\n"
+        + "\n\nfrom __future__ import annotations\n\n"
         + import_block.strip()
         + "\n\n\n"
         + bodies.rstrip()
@@ -117,6 +146,7 @@ class MakeCPPDriver(Transformation):
     """
 
     # TODO: Enable multiple input types! Now only assumes the first one
+    @staticmethod
     def resolve_dt_name(s: str) -> str:
         s = s.replace("DataType[", "").replace("]", "")
         if s in ["BINARY", "TERNARY", "BIPOLAR"]:
@@ -136,7 +166,7 @@ class MakeCPPDriver(Transformation):
         self,
         platform: str,
         version: str | None,
-    ):
+    ) -> None:
         super().__init__()
         self.platform: str = platform
         assert platform in [
@@ -184,7 +214,7 @@ class MakeCPPDriver(Transformation):
             log.error(str(exc))
             raise
 
-    def _build_vitis_config(self, model: ModelWrapper):
+    def _build_vitis_config(self, model: ModelWrapper) -> list[dict[str, Any]]:
         """
         Build a configuration for the Vitis/XRT driver application
         """
@@ -209,7 +239,7 @@ class MakeCPPDriver(Transformation):
             ips = json.loads(f.read())["ip_layout"]["m_ip_data"]
 
         # Get only ips that are kernels
-        def is_io(x):
+        def is_io(x: dict[str, Any]) -> bool:
             return (
                 x["m_type"] == "IP_KERNEL"
                 and x["m_base_address"] != "not_used"
@@ -219,7 +249,7 @@ class MakeCPPDriver(Transformation):
         idmas = [x["m_name"] for x in ips if is_io(x) and "idma" in x["m_name"]]
         odmas = [x["m_name"] for x in ips if is_io(x) and "odma" in x["m_name"]]
 
-        def formatKernelName(kname: str):
+        def formatKernelName(kname: str) -> str:
             kparts = kname.split(":")
             return kparts[0] + ":{" + kparts[1] + "}"
 
@@ -265,7 +295,7 @@ class MakeCPPDriver(Transformation):
         )
         return data
 
-    def _build_slash_config(self, model: ModelWrapper):
+    def _build_slash_config(self, model: ModelWrapper) -> list[dict[str, Any]]:
         """
         Build a configuration for the Slash/VRT driver application
         """
@@ -392,7 +422,7 @@ class MakePYNQDriver(Transformation):
     no AXI-lite weight interface), so no .dat file is generated for them.
     """
 
-    def __init__(self, platform):
+    def __init__(self, platform: str) -> None:
         super().__init__()
         if platform == "zynq-iodma":
             warnings.warn(
@@ -404,15 +434,13 @@ class MakePYNQDriver(Transformation):
             platform = "pynq-iodma"
         self.platform = platform
 
-    def apply(self, model):
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         # create a temporary folder for the generated driver
         pynq_driver_dir = make_build_dir(prefix="pynq_driver_")
         model.set_metadata_prop("pynq_driver_dir", pynq_driver_dir)
 
         # create the base FINN driver -- same for all accels
-        driver_base_template = (
-            os.environ["FINN_ROOT"] + "/src/finn/qnn-data/templates/driver/driver_base.py"
-        )
+        driver_base_template = resources.join("qnn-data", "templates/driver/driver_base.py")
         driver_base_py = pynq_driver_dir + "/driver_base.py"
         shutil.copy(driver_base_template, driver_base_py)
         # driver depends on qonnx and finn packages
@@ -455,9 +483,7 @@ class MakePYNQDriver(Transformation):
                 qonnx.util.basic.roundup_to_integer_multiple,
                 qonnx.util.basic.gen_finn_dt_tensor,
             ],
-            "import numpy as np\n"
-            "from typing import cast\n\n"
-            "from qonnx.core.datatype import BaseDataType, DataType, FixedPointType",
+            MINIMAL_BASIC_IMPORTS,
         )
         dp = finn.util.data_packing
         _generate_minimal_module(
@@ -480,9 +506,7 @@ class MakePYNQDriver(Transformation):
                 dp.data_prepared_to_finnpy_int,
                 dp.packed_bytearray_to_finnpy_float,
             ],
-            "import numpy as np\n\n"
-            "from qonnx.core.datatype import DataType\n"
-            "from qonnx.util.basic import roundup_to_integer_multiple",
+            MINIMAL_DATA_PACKING_IMPORTS,
         )
 
         driver_shapes: Dict = get_driver_shapes(model)
@@ -546,21 +570,21 @@ class MakePYNQDriver(Transformation):
             for node in dataflow_model.graph.node:
                 if node.op_type != "FINNLoop":
                     continue
-                fl_inst = getCustomOp(node)
+                fl_inst = cast("FINNLoop", getCustomOp(node))
                 if get_by_name(node.attribute, "address_offset") is None:
                     continue
                 fl_code_gen_dir = fl_inst.get_nodeattr("code_gen_dir_ipgen")
                 fl_body = fl_inst.get_nodeattr("body")
                 for idx, lb_inp in enumerate(fl_body.graph.input):
                     consumer = fl_body.find_consumer(lb_inp.name)
-                    if consumer is None or not consumer.op_type.startswith("MVAU"):
+                    if consumer is None or not consumer.op_type.startswith("DotProd"):
                         continue
-                    dat_src = "%s/memblock_MVAU_rtl_id_%d.dat" % (fl_code_gen_dir, idx)
+                    dat_src = "%s/memblock_%s_id_%d.dat" % (fl_code_gen_dir, consumer.op_type, idx)
                     if not os.path.isfile(dat_src):
                         continue
                     address_offset = int(getCustomOp(consumer).get_nodeattr("address_offset"))
                     num_bytes = int(dat_file_to_numpy_array(dat_src).shape[0])
-                    dat_name = "%s_memblock_MVAU_rtl_id_%d.dat" % (node.name, idx)
+                    dat_name = "%s_memblock_%s_id_%d.dat" % (node.name, consumer.op_type, idx)
                     os.makedirs(mlo_weights_dir, exist_ok=True)
                     shutil.copy(dat_src, mlo_weights_dir + "/" + dat_name)
                     mlo_weight_entries.append(
@@ -614,9 +638,7 @@ class MakePYNQDriver(Transformation):
 
         # add validate.py to run full top-1 test (only for suitable networks)
         validate_py = pynq_driver_dir + "/validate.py"
-        validate_template = (
-            os.environ["FINN_ROOT"] + "/src/finn/qnn-data/templates/driver/validate.py"
-        )
+        validate_template = resources.join("qnn-data", "templates/driver/validate.py")
         shutil.copy(validate_template, validate_py)
 
         # generate weight files for runtime-writable layers
@@ -629,13 +651,13 @@ class MakePYNQDriver(Transformation):
             dataflow_model = ModelWrapper(dataflow_model_filename)
             rt_layer_ind = 0
             for node in dataflow_model.graph.node:
-                if node.op_type.startswith("MVAU") or node.op_type.startswith("Thresholding"):
+                if node.op_type.startswith(("DotProd", "Thresholding")):
                     node_inst = getCustomOp(node)
                     is_rt_weights = node_inst.get_nodeattr("runtime_writeable_weights")
                     # external weights were rewired to a weight IODMA by InsertIODMA and
                     # are delivered from runtime_weights/<idma>.npy (see above)
                     is_ext_weights = (
-                        node.op_type.startswith("MVAU")
+                        node.op_type.startswith("DotProd")
                         and node_inst.get_nodeattr("mem_mode") == "external"
                     )
                     if is_rt_weights == 1 and not is_ext_weights:
@@ -646,7 +668,10 @@ class MakePYNQDriver(Transformation):
                             rt_layer_ind,
                             node.name,
                         )
-                        node_inst.make_weight_file(fcl_w, "decoupled_runtime", w_filename)
+                        # the ops with runtime-writeable weights have make_weight_file
+                        cast(Any, node_inst).make_weight_file(
+                            fcl_w, "decoupled_runtime", w_filename
+                        )
                         rt_layer_ind += 1
                 elif node.op_type == "StreamingDataflowPartition":
                     warnings.warn(

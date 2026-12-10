@@ -28,12 +28,12 @@
 
 import pytest
 
-import importlib_resources as importlib
 import numpy as np
 import onnx
 import onnx.numpy_helper as nph
 import torch
 from brevitas.export import export_qonnx
+from importlib import resources
 from pkgutil import get_data
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.batchnorm_to_affine import BatchNormToAffine
@@ -53,14 +53,14 @@ def test_batchnorm_to_affine_cnv_w1a1():
     try:
         export_onnx_path = f"{build_dir}/test_output_bn2affine.onnx"
         lfc = get_test_model_trained("CNV", 1, 1)
-        export_qonnx(lfc, torch.randn(1, 3, 32, 32), export_onnx_path)
+        export_qonnx(lfc, torch.randn(1, 3, 32, 32), export_onnx_path, dynamo=False)
         qonnx_cleanup(export_onnx_path, out_file=export_onnx_path)
         model = ModelWrapper(export_onnx_path)
         model = model.transform(ConvertQONNXtoFINN())
         model = model.transform(InferShapes())
         model = model.transform(FoldConstants())
-        ref = importlib.files("finn.qnn-data") / "cifar10/cifar10-test-data-class3.npz"
-        with importlib.as_file(ref) as fn:
+        ref = resources.files("finn.qnn-data") / "cifar10/cifar10-test-data-class3.npz"
+        with resources.as_file(ref) as fn:
             input_tensor = np.load(fn)["arr_0"].astype(np.float32)
         input_tensor = input_tensor / 255
         assert input_tensor.shape == (1, 3, 32, 32)
@@ -85,7 +85,7 @@ def test_batchnorm_to_affine_lfc_w1a1():
     try:
         export_onnx_path = f"{build_dir}/test_output_bn2affine.onnx"
         lfc = get_test_model_trained("LFC", 1, 1)
-        export_qonnx(lfc, torch.randn(1, 1, 28, 28), export_onnx_path)
+        export_qonnx(lfc, torch.randn(1, 1, 28, 28), export_onnx_path, dynamo=False)
         qonnx_cleanup(export_onnx_path, out_file=export_onnx_path)
         model = ModelWrapper(export_onnx_path)
         model = model.transform(ConvertQONNXtoFINN())

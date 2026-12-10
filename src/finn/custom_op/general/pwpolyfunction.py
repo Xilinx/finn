@@ -8,10 +8,14 @@ This module provides the ONNX graph execution layer for PWPolyF, analogous to
 how qonnx.custom_op.general provides execution for Brevitas-exported ops.
 """
 
+import math
 import numpy as np
-from onnx import helper
+import numpy.typing as npt
+from onnx import GraphProto, NodeProto, helper
 from qonnx.core.datatype import DataType
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.base import CustomOp
+from typing import Any
 
 # Constants matching the SystemVerilog pwpolyf module
 NUM_OCTAVES = 5
@@ -30,7 +34,7 @@ CLAMP_CFG = {
 }
 
 
-def _segment_boundaries(K):
+def _segment_boundaries(K: int) -> list[tuple[float, float]]:
     """Return (lo, hi) bounds for every PWPolyF segment.
 
     Args:
@@ -66,7 +70,7 @@ def _segment_boundaries(K):
     return bounds
 
 
-def _reference_func_numpy(func_name, x):
+def _reference_func_numpy(func_name: str, x: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
     """Evaluate reference activation function using numpy.
 
     Args:
@@ -78,7 +82,7 @@ def _reference_func_numpy(func_name, x):
     """
     if func_name == "gelu":
         # GELU: x * 0.5 * (1 + erf(x / sqrt(2)))
-        return x * 0.5 * (1.0 + np.vectorize(np.math.erf)(x / np.sqrt(2.0)))
+        return x * 0.5 * (1.0 + np.vectorize(math.erf)(x / np.sqrt(2.0)))
     elif func_name == "silu":
         # SiLU: x * sigmoid(x)
         return x / (1.0 + np.exp(-x))
@@ -90,7 +94,9 @@ def _reference_func_numpy(func_name, x):
         raise ValueError(f"Unknown function: {func_name}")
 
 
-def _fit_coefficients(func_name, K, degree=2, num_samples=1000):
+def _fit_coefficients(
+    func_name: str, K: int, degree: int = 2, num_samples: int = 1000
+) -> npt.NDArray[np.float32]:
     """Fit degree-N polynomials per segment.
 
     Args:
@@ -115,7 +121,9 @@ def _fit_coefficients(func_name, K, degree=2, num_samples=1000):
     return coeffs.astype(np.float32)
 
 
-def _segment_index_numpy(x, K):
+def _segment_index_numpy(
+    x: npt.NDArray[np.float32], K: int
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.bool_], npt.NDArray[np.bool_]]:
     """Map each element to its polynomial segment using numpy.
 
     Args:
@@ -153,7 +161,13 @@ def _segment_index_numpy(x, K):
     return seg_idx, is_neg_clamp, is_pos_clamp
 
 
-def _horner_eval_numpy(x, coeffs, seg_idx, degree, func_name):
+def _horner_eval_numpy(
+    x: npt.NDArray[np.float32],
+    coeffs: npt.NDArray[np.float32],
+    seg_idx: npt.NDArray[np.int64],
+    degree: int,
+    func_name: str,
+) -> npt.NDArray[np.float32]:
     """Evaluate piecewise polynomial using Horner's method in numpy.
 
     Args:
@@ -184,14 +198,14 @@ class PWPolyFunction(CustomOp):
     Sigmoid, and Tanh using piecewise polynomials.
     """
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, tuple[Any, ...]]:
         return {
             "func": ("s", True, ""),
             "K": ("i", False, 3),
             "degree": ("i", False, 2),
         }
 
-    def make_shape_compatible_op(self, model):
+    def make_shape_compatible_op(self, model: ModelWrapper) -> NodeProto:
         """Return a standard op that produces the same output shape.
 
         PWPolyFunction is an element-wise activation, so output shape equals input shape.
@@ -200,12 +214,12 @@ class PWPolyFunction(CustomOp):
         node = self.onnx_node
         return helper.make_node("Identity", [node.input[0]], [node.output[0]])
 
-    def infer_node_datatype(self, model):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         """Infer and set output datatype (always FLOAT32)."""
         node = self.onnx_node
         model.set_tensor_datatype(node.output[0], DataType["FLOAT32"])
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, Any], graph: GraphProto) -> None:
         """Execute the PWPolyF operation using numpy."""
         node = self.onnx_node
         inp = context[node.input[0]]
@@ -238,9 +252,10 @@ class PWPolyFunction(CustomOp):
 
         context[node.output[0]] = y.reshape(orig_shape).astype(np.float32)
 
-    def verify_node(self):
+    # FINN ops report their checks as messages; qonnx's base declares None
+    def verify_node(self) -> list[str]:  # type: ignore[override]
         """Verify node attributes are valid."""
-        info_messages = []
+        info_messages: list[str] = []
 
         func = self.get_nodeattr("func")
         if func in SUPPORTED_FUNCS:

@@ -5,9 +5,9 @@
 The [Jenkinsfile](./Jenkinsfile) is a declarative pipeline of four stages, delegating most logic to the `finn_ci` Python package.
 
 1. **Validate**: computes the sharding plan once, prepares a timing snapshot from historical records, checks executor budget, and prunes the shared trees.
-2. **Build Docker Image**: builds the FINN image with `run-docker.sh` and publishes it to NFS (if `FINN_CI_NFS_ROOT` is set) so the test shards load it instead of rebuilding.
+2. **Build Docker Image**: builds the FINN image with `python3 -m finn_ci image build` (`docker buildx bake`, or BuildKit's `docker build` without Buildx, under a content-addressed tag) and publishes it to NFS (if `FINN_CI_NFS_ROOT` is set) so the test shards load it instead of rebuilding. Every container then starts through `docker/run`.
 3. **Run Tests**: fans out one parallel branch per shard. Each branch runs `python -m pytest -m <marker> --num-shards N --shard-id i` inside the container and stashes results/artifacts.
-4. **Check Stage Results** unstashes every shard's reports, aggregates one board zip per `(hwTestType, board)`, and refreshes the persistent timing master file.
+4. **Check Stage Results** unstashes every shard's reports, aggregates one board zip per `(hwTestType, board)` (a zip that fails to publish, e.g. on a duplicate deployment name, does not hold back the others), and refreshes the persistent timing master file.
 
 Terms used throughout:
 
@@ -29,7 +29,7 @@ For external contributors who would like to write or edit tests in FINN:
 You do not need Jenkins to run the same tests locally. From a checkout:
 
 ```bash
-./run-docker.sh python -m pytest -m sanity_bnn
+./ci/scripts/run.sh python -m pytest -m sanity_bnn
 ```
 
 substituting any marker from the `STAGES` table in [finn_ci/config.py](./finn_ci/config.py). The sharding flags are optional and change nothing when omitted. If running tests in parallel locally with `-n <N>` (i.e. multiple workers), add `--dist loadgroup` too, so the checkpoint-linked tests stay on one worker.
@@ -111,7 +111,7 @@ Optional CI-related overrides are listed below, with sensible defaults:
 
 | Env var                    | Defaults to                            | What it changes                                                                                                             |
 | -------------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `FINN_LOCAL_BUILD_LABEL`   | `finn-build`                           | Agent label for the optional non-Docker `setup-local.sh` stage, requires a host with dependencies in place.                 |
+| `FINN_LOCAL_BUILD_LABEL`   | `finn-build`                           | Agent label for the optional non-Docker stage (`uv sync`), requires a host with dependencies in place.                 |
 | `FINN_CI_LOCAL_CACHE_ROOT` | `${WORKSPACE_TMP:-/tmp}/finn-ci-cache` | Pip + XDG cache root for the same non-Docker stage.                                                                         |
 | `FINN_CI_MIN_FREE_GB`      | `120`                                  | Minimum free space (GB) on the agent scratch volume below which a shard refuses to start.                                   |
 | `FINN_LSF_NFS_STAGING`     | unset                                  | Staging area for LSF jobs, setting this variable enables a range of LSF functionality. Only needed if using an LSF cluster. |
@@ -156,7 +156,7 @@ choice quantization -> rows ['Quantization - Brevitas']
 
 ### Adding a new BNN board
 
-1. Add the marker `bnn_<board>` to `setup.cfg` under `[tool:pytest]`.
+1. Add the marker `bnn_<board>` to `pyproject.toml` under `[tool.pytest.ini_options]`.
 2. In [finn_ci/config.py](./finn_ci/config.py), add a `BOARDS` entry, plus a `STAGES` row that references the board in its `zipArtifacts.boards`. `tests/end2end/test_end2end_bnn_pynq.py` reads `BOARDS[board]["bnnMarker"]`, so the board's scenarios are parametrised automatically.
 3. Nothing else is needed. `validate_config()` sanity-checks each `STAGES`/`BOARDS` row, and `Jenkinsfile_HW` derives `HW_SHARDS`, the HW test types, and their labels from `BOARDS`/`STAGES` through a single `PYTHONPATH=ci python3 -m finn_ci hw-config-json` call.
 
@@ -171,7 +171,7 @@ A new `hwTestType` (today `bnn_build_sanity`, `bnn_build_full`, `mlo_build` or `
 
 ### Adding a board test outside the BNN matrix
 
-Any build test can hand its bitfile to the HW pipeline. Call `finn.util.test.stage_hw_deployment()` with the build's `deploy/` directory, the board, a model title, and a reference input and output. It writes `hw_deployment_*/<board>/<title>/`, which the shard picks up for every board in its row's `zipArtifacts`. On the board, [test_bnn_hw_pytest.py](./test_bnn_hw_pytest.py) runs the driver on the input, compares the result to the reference, and measures throughput. The MLO tests in `tests/fpgadataflow/test_fpgadataflow_finnloop.py` and the external-weights tests in `tests/end2end/test_ext_weights.py` work this way.
+Any build test can hand its bitfile to the HW pipeline. Call `stage_hw_deployment()` from `tests/finn_test_helpers.py` with the build's `deploy/` directory, the board, a model title, and a reference input and output. It writes `hw_deployment_*/<board>/<title>/`, which the shard picks up for every board in its row's `zipArtifacts`. On the board, [test_bnn_hw_pytest.py](./test_bnn_hw_pytest.py) runs the driver on the input, compares the result to the reference, and measures throughput. The MLO tests in `tests/fpgadataflow/test_fpgadataflow_finnloop.py` and the external-weights tests in `tests/end2end/test_ext_weights.py` work this way.
 
 Titles must be unique per board within a row, because a duplicate fails the zip aggregation. Only stage after the build's own checks have passed, so a known-bad bitfile never reaches a board.
 
@@ -181,7 +181,7 @@ Each shard runs safely as a parallel branch on whatever `finn-build` executor pi
 
 However, the intended long-term operational model for FINN CI is a single FINN build machine running several shards at once, delegating heavy tasks to a compute farm. `finn.util.launcher.xilinx_tool()` resolves AMD tool names through the `FINN_TOOL_DIR_OVERRIDE` shim directory, once per process. The agent still drives the FINN flow and pytest, while deployment-specific wrappers for `vivado`, `v++`, `vitis_hls` / `vitis-run`, `xelab` and `slashkit` can delegate their work. The directory override is generic and can be adapted for a variety of HPC models; `finn.util.basic.resolve_xilinx_tool()` remains a compatibility interface for generated scripts.
 
-On a shard failure, `archive_failure_logs.sh` includes launcher `*.stdout.log` and `*.stderr.log` transcripts from the known build-directory families, including compiler, simulator, SLASH and separate C++ driver Git-log directories. If `FINN_ROOT` is set, it also collects the standalone XSI setup diagnostics from `finn_xsi`, scoped by the shard start marker when supplied.
+On a shard failure, `archive_failure_logs.sh` includes launcher `*.stdout.log` and `*.stderr.log` transcripts from the known build-directory families, including compiler, simulator, SLASH and separate C++ driver Git-log directories. It also collects the standalone XSI setup diagnostics from the XSI cache (`FINN_XSI_PATH`, by default `$FINN_HOME/xsi`), scoped by the shard start marker when supplied.
 
 If using IBM's LSF, the pipeline cooperates with such a wrapper through one env var, `FINN_LSF_NFS_STAGING`. When it is set:
 
@@ -239,11 +239,13 @@ A `STAGES` row that produces these zips declares a `zipArtifacts` nested key:
 Set `FINN_CI_NFS_ROOT` once on the Jenkins controller (in the job DSL) and the build pipeline derives every shared subtree from it. There are no other CI storage env vars to set. Layout under `FINN_CI_NFS_ROOT`:
 
 ```
-agent_caches/<NODE>/{xrt,finn_cache,vivado_ip_cache}   per-agent caches
+agent_caches/<NODE>/{finn_cache,finn_home}             per-agent caches
 docker_images/<jobKey>/<BUILD>/                        shared docker image
 artifacts/ci_runs/<jobKey>/<BUILD>/                    build-to-HW handoff + BUILD_INFO
 _ci_state/<jobKey>/                                    timing master + snapshots
 ```
+
+`finn_cache` holds the container's torch, Hugging Face and uv downloads (the pipeline mounts it at `/finn_cache` with `docker/run`'s options); without `FINN_CI_NFS_ROOT` it is host-local, under `FINN_CI_LOCAL_CACHE_ROOT`. XRT's package is cached by BuildKit on each agent, so an `xrt` directory left from earlier builds can be removed. `finn_home` is the agents' `FINN_HOME`: content-keyed XSI builds, assembled board files and golden references, shared by every shard and build on the agent. Its size is logged whenever the caches are prepared; `finn resources clean --unused` in the container removes entries the current pins and tools do not use.
 
 Per-shard scratch lives at `${WORKSPACE_TMP}/finn_ci_runs/<BUILD>/<stash>` (falling back to `${WORKSPACE}/tmp/finn_ci_runs/...` only when `WORKSPACE_TMP` is unset). The workspace itself is per-agent and configured on the DSL side: NFS-mounted via `remote_fs` on the lab build hosts, local SSD elsewhere.
 
@@ -282,20 +284,106 @@ nodeid=<nodeid> stage=<stage> shard=<i>/<n> stash=<stash> group=<group> weight_s
 
 ### DSL environment variables
 
-These are the other env vars a job DSL typically sets for a build-pipeline job, on top of the CI-specific ones in "Infrastructure configuration" (`FINN_CI_NFS_ROOT` and the optional overrides). They are consumed by `run-docker.sh` and the FINN flow rather than by the pipeline itself, so the defaults and meanings match a normal local `run-docker.sh` run.
+These are the other env vars a job DSL typically sets for a build-pipeline job, on top of the CI-specific ones in "Infrastructure configuration" (`FINN_CI_NFS_ROOT` and the optional overrides). They are AMD's own variables and those `docker/run` reads, consumed by `docker/run` and the FINN flow rather than by the pipeline itself, so the meanings match a native shell that sourced `settings64.sh` and a local `docker/run` run.
+
+| Env var                | What it sets                                                                                                                                       |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `XILINX_VIVADO`        | The Vivado release, e.g. `/tools/Xilinx/2025.2/Vivado` (`<root>/Vivado/<release>` before 2025.1). `docker/run` mounts its install root read-only and the container sources its `settings64.sh`; compiler test shards (and `ci/scripts/run.sh`) require it, checked with `finn doctor --require-tools` before their tests. |
+| `XILINXD_LICENSE_FILE` | AMD's licence (`port@host` or a file, which `docker/run` mounts); `LM_LICENSE_FILE` works as well.                                                  |
+| `PLATFORM_REPO_PATHS`  | Vitis platform (DSA) files, required for Vitis-based Alveo cards.                                                                                  |
+| `FINN_SITE`            | The site file with the site's additions to the container: its mounts, variables, network and tool wrappers, such as a compute-farm kit's (`docker/README.md`, "Site settings"). A kit ships its own, so the job names it and nothing else. The pipeline's own additions, the agent's caches and the container's host name (the agent's: bsub fails on a generated one), are `docker/run` options (`agentDockerRunOptions` in [common.groovy](./common.groovy)), and come after the site's. Validate summarizes it without its values (`docker/run --explain-site`). |
+| `VERIFICATION_EN`, `VERIFICATION_IO`, `IMAGENET_VAL_PATH` | FINN's test inputs: the benchmark suite's verification switch and golden directory, and the ImageNet validation set. `docker/run` passes them on and mounts the two directories read-only. |
+| `FINN_BUILD_DIR`       | The build directory root for `Jenkinsfile_Brevitas` (the build pipeline sets one per shard).                                                       |
+| `NUM_DEFAULT_WORKERS`  | Default xdist worker count for ad-hoc runs. Per-shard worker counts come from `STAGES`, not this.                                                  |
+
+A job configured for upstream's `run-docker.sh` runs unchanged; `docker/run` reads its variables:
 
 | Env var               | What it sets                                                                                                                                                  |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `FINN_XILINX_PATH`    | Path to the Xilinx tools install. `run-docker.sh` warns when unset, and Vivado/Vitis/HLS steps need it.                                                       |
-| `FINN_XILINX_VERSION` | Xilinx tool version (for example `2022.2`).                                                                                                                   |
-| `PLATFORM_REPO_PATHS` | Vitis platform (DSA) files, required for Vitis-based Alveo cards.                                                                                             |
-| `FINN_DOCKER_EXTRA`   | Extra `docker run` arguments (bind mounts, licence, network, and any `-e` vars the tool-dispatch layer needs). The pipeline appends a per-agent `--hostname` and the NFS cache mounts to whatever the DSL sets. |
-| `NUM_DEFAULT_WORKERS` | Default xdist worker count for ad-hoc runs. Per-shard worker counts come from `STAGES`, not this.                                                             |
+| `FINN_XILINX_PATH`, `FINN_XILINX_VERSION` | The install root and release, in place of `XILINX_VIVADO`, which wins when set. `docker/run` mounts the root read-only and the container sources `settings64.sh` from `<path>/<version>/Vivado` or `<path>/Vivado/<version>`; it stops at start when neither has one. |
+| `FINN_DOCKER_EXTRA`   | Deprecated, read only while `FINN_SITE` is unset (and ignored, with a note, when it is set, so a job can carry both while `run-docker.sh` branches still run): extra `docker run` arguments, split as shell words, appended in `run-docker.sh`'s order: FINN's definition, then `FINN_DOCKER_EXTRA` as given, then the pipeline's host name and caches. FINN's network and mounts give way to ones the extra names. A `-e BASH_ENV=...` in it runs after the container's own, in every bash. |
 
-A site that offloads the heavy Xilinx tools to a compute farm (see "Running tools on LSF") needs no pipeline changes. The tool wrapper and its configuration ride into the container through `FINN_DOCKER_EXTRA`, and the only variable FINN itself reads is the shim-directory override below:
+`FINN_XRT_PATH` is no longer read; `FINN_HOST_BUILD_DIR` is read, deprecated, while `FINN_BUILD_DIR` is unset.
+
+A site that offloads the heavy Xilinx tools to a compute farm (see "Running tools on LSF") needs no pipeline changes. The kit's site file brings the wrapper and its configuration into the container, and its `[tools]` section names the shim directory, which the container puts first on `PATH`, and the filesystems the farm's hosts see, which `docker/run` checks `FINN_HOME` and the build directory against before it starts. The container gives the wrapper the release as `VIVADO_PATH`, `VITIS_PATH` and `HLS_PATH`, as `run-docker.sh` did. FINN itself reads one variable:
 
 | Env var                  | What it sets                                                                                                                                        |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `FINN_TOOL_DIR_OVERRIDE` | Shim directory. `finn.util.basic.resolve_xilinx_tool()` resolves `vivado`/`v++`/`vitis_hls`/`vitis-run`/`xelab`/`slashkit` to `<dir>/<tool>` when set.        |
 
 The wrapper's own variables are deployment-specific.
+
+
+## The CI image
+
+Compiler test shards run `docker/run` with the AMD tools, checked by `finn doctor --require-tools` (as `ci/scripts/run.sh` does), with
+`FINN_RUNTIMES` defaulting to `xrt`. Software report aggregation runs without a tool
+mount. The host's `finn_ci` CLI uses only the standard library; the boards keep their
+own PYNQ/XRT environments.
+
+The image is CI's own: `python3 -m finn_ci image tag` names it `finn:ci-<hash>-xrt`,
+the hash covering the image inputs listed in
+[finn_ci/image.py](./finn_ci/image.py) (Dockerfile, Bake file, entrypoint, lock and
+resource declarations), the archives the selected runtime manifests supply,
+`FINN_RUNTIMES` and `UBUNTU_TAG`; FINN's own sources are not inputs, since containers
+install the mounted checkout. `image build` runs `docker buildx bake finn` under that
+tag, or on an agent without Docker Buildx BuildKit's `docker build` of the same target,
+tag and build args (Docker 18.09 to 22.x; Docker 23 needs Buildx for BuildKit)
+(`--if-missing` reuses an image already there), and `image build` and `image load`
+print the image ID, which every container runs as `FINN_IMAGE` with
+`docker/run --no-build`. Without `FINN_CI_NFS_ROOT`, an agent builds the image when it
+lacks it.
+
+The image build archives `image-metadata/*` in the Jenkins workspace even in
+local fallback mode. A shared publication is
+`${FINN_CI_NFS_ROOT}/docker_images/<jobKey>/<BUILD>/`:
+
+- `finn-docker-image.tar.gz` and `finn-docker-tag.txt` hold the image and its transport tag.
+- `finn-image-digest.txt` records the actual Docker image ID.
+- `finn-image-provenance.json` records source/dirty state, lock and resource
+  declaration SHA256s, the input hash, runtimes and archive SHA256.
+
+Publication renames a complete directory into place. Retries verify an existing
+publication; they cannot replace another image or source. Consumers verify metadata
+and the actual image ID. A loaded matching image ID is reused without reading the
+archive; a matching tag alone is insufficient. Cache misses take a host-local lock,
+recheck identity, and stream the archive into `docker load` once, verifying its
+checksum on the way (one read of the archive). Loading tags the image with its
+`finn:ci-...` name as well. Publication gzips with `pigz` on all cores where it is
+installed, else with Python's gzip. Thus corrupt archive bytes fail when loading is
+necessary, while existing verified image bytes remain usable. Missing archives,
+invalid metadata or a publication of other inputs always fail the shard; there is no
+local fallback once an image is published. A publication of another metadata
+schema is rejected, so producers and consumers deploy together. The pipeline pins
+the source checkout separately from the source-independent image.
+
+SIGTERM unwinds publication staging and stops its Docker save process. Image
+retention also removes `.finn-image-*` staging directories with no writes for
+24 hours, covering hard kills and host crashes. Recent publication writes survive.
+XRT's pinned package is downloaded once per agent into a BuildKit cache mount and
+checked against the manifest's SHA256. A supplied runtime (slashkit, SLASH) is
+selected with `FINN_RUNTIMES` and its archive placed in `docker/packages/`
+beforehand; the archive is an image input, so its bytes are part of the tag. An
+absent package is an error, rather than silently selecting XRT only. Unused archives
+left in `docker/packages/` do not affect other runtime profiles.
+
+Cold image loads use `/tmp/finn-docker-load.lock`, owned by its first creator.
+For agents with multiple users, provision a common writable host-local lock file
+and set `FINN_DOCKER_LOAD_LOCK` to that same path for all consumers of one daemon.
+
+The dedicated Brevitas job accepts a full `BREVITAS_COMMIT`. It uses
+`uv run --locked --with "brevitas @ git+...@COMMIT"` without changing the manifest
+or lock. A uv-generated export excluding Brevitas retains the other base package
+versions, preventing an unrelated Torch/torchvision mismatch. Candidate-only new
+transitive requirements still resolve per invocation. `finn_ci.brevitas_candidate`
+checks VCS identity in the parent, Python subprocesses and every xdist worker,
+and records the effective distribution metadata in `brevitas-provenance/`.
+These artifacts, XML/HTML and coverage are archived even on failure. Do not nest
+another `uv run` inside that test command: it may restore the default environment.
+
+A site deploying this pipeline validates its Job DSL and required status checks,
+node labels, credentials, LSF wrappers, tool versions and boards. The native stage
+needs `pyproject.toml`'s uv on `PATH`; the GitHub workflows install it themselves.
+`.travis.yml` runs the software tests for deployments that use Travis. Licensed
+tools, LSF cancellation and physical boards need the actual site; local software
+checks do not stand in for them.

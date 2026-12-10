@@ -68,7 +68,6 @@ def configure_build(board, output_dir, **overrides):
         specialize_layers_config_file=specialize,
         synth_clk_period_ns=4.0,
         steps=build_steps,
-        standalone_thresholds=True,
         verify_steps=get_verify_steps(verif_steps),
         verify_input_npy=verify_input_npy,
         verify_expected_output_npy=verify_expected_output_npy,

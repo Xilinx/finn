@@ -29,15 +29,20 @@
 import math
 import numpy as np
 import warnings
+from collections.abc import Callable, Sequence
+from onnx import GraphProto, NodeProto
 from onnx import helper as oh
-from qonnx.core.datatype import DataType
+from qonnx.core.datatype import BaseDataType, DataType, FixedPointType
 from qonnx.core.modelwrapper import ModelWrapper
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from finn.custom_op.fpgadataflow import register_custom_op
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 from finn.transformation.fpgadataflow.loop_rolling import LoopBodyInputType
 from finn.util.data_packing import hls_datatype_str
+
+# The elementwise operation in numpy: a ufunc or an equivalent callable
+NpyOp = Callable[[np.ndarray, np.ndarray], np.ndarray]
 
 
 # Generic implementation for elementwise binary operations
@@ -50,7 +55,7 @@ class ElementwiseBinaryOperation(HWCustomOp):
 
     # Numpy operation available as property
     @property
-    def npy_op(self) -> np.ufunc:
+    def npy_op(self) -> NpyOp:
         return self._operation[1]
 
     # C++ operation template available as property
@@ -64,12 +69,12 @@ class ElementwiseBinaryOperation(HWCustomOp):
         return self._operation[3]
 
     # Initializes the operator given an onnx graph node
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         # Just forward all arguments to the init method of the CustomOp base
         super().__init__(onnx_node, **kwargs)
 
     # Defines attributes which must be present on this node
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         # Start from parent operator class attributes
         attrs = HWCustomOp.get_nodeattr_types(self)
         # Update attributes dictionary for new custom operator
@@ -118,48 +123,48 @@ class ElementwiseBinaryOperation(HWCustomOp):
 
     # Datatype attribute as property for convenience
     @property
-    def lhs_dtype(self):
+    def lhs_dtype(self) -> BaseDataType:
         # Note: Converts from string to QONNX data type
         return DataType[self.get_nodeattr("lhs_dtype")]
 
     # Datatype attribute as property for convenience
     @property
-    def rhs_dtype(self):
+    def rhs_dtype(self) -> BaseDataType:
         # Note: Converts from string to QONNX data type
         return DataType[self.get_nodeattr("rhs_dtype")]
 
     # Datatype attribute as property for convenience
     @property
-    def out_dtype(self):
+    def out_dtype(self) -> BaseDataType:
         # Note: Converts from string to QONNX data type
         return DataType[self.get_nodeattr("out_dtype")]
 
     # Shape attribute as property for convenience
     @property
-    def lhs_shape(self):
+    def lhs_shape(self) -> list[int]:
         return self.get_nodeattr("lhs_shape")
 
     # Shape attribute as property for convenience
     @property
-    def rhs_shape(self):
+    def rhs_shape(self) -> list[int]:
         return self.get_nodeattr("rhs_shape")
 
     # Shape attribute as property for convenience
     @property
-    def out_shape(self):
+    def out_shape(self) -> list[int]:
         return self.get_nodeattr("out_shape")
 
     # Style attribute as property for convenience
     @property
-    def lhs_style(self):
+    def lhs_style(self) -> str:
         return self.get_nodeattr("lhs_style")
 
     # Style attribute as property for convenience
     @property
-    def rhs_style(self):
+    def rhs_style(self) -> str:
         return self.get_nodeattr("rhs_style")
 
-    def adapt_for_loop_body(self, input_types):
+    def adapt_for_loop_body(self, input_types: Sequence[LoopBodyInputType]) -> None:
         """
         Adapt elementwise binary operator for loop body execution.
 
@@ -181,18 +186,18 @@ class ElementwiseBinaryOperation(HWCustomOp):
 
     # Number of parallel processed elements as property for convenience
     @property
-    def pe(self):
+    def pe(self) -> int:
         return self.get_nodeattr("PE")
 
     # Checks whether the last axis is broadcast
     @property
-    def broadcast_last_axis(self):
+    def broadcast_last_axis(self) -> bool:
         return (self.lhs_shape[-1] == 1) != (self.rhs_shape[-1] == 1)
 
     # Makes an operation compatible with the output shape for shape inference
     #   Note: Propagates shape forward, i.e., never asks for the shape of the
     #   output, even if it seems easier.
-    def make_shape_compatible_op(self, model: ModelWrapper):
+    def make_shape_compatible_op(self, model: ModelWrapper) -> NodeProto:
         # Get the node wrapped by this custom op
         node = self.onnx_node
         # There must be exactly two inputs to the binary operation
@@ -212,7 +217,7 @@ class ElementwiseBinaryOperation(HWCustomOp):
         return oh.make_node("Add", node.input, node.output)
 
     # Infers the datatype of the node output
-    def infer_node_datatype(self, model: ModelWrapper):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         # Get the node wrapped by this custom op
         node = self.onnx_node
         # Test for changing left-hand-side input datatype
@@ -234,7 +239,7 @@ class ElementwiseBinaryOperation(HWCustomOp):
         # Force the output data type stored as a node attribute
         model.set_tensor_datatype(node.output[0], self.out_dtype)
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         # Get the node wrapped by this custom op
         node = self.onnx_node
         # Get the inputs out of the execution context
@@ -259,27 +264,27 @@ class ElementwiseBinaryOperation(HWCustomOp):
     # Note: End of QONNX CustomOp region, below is FINN HWCustomOp stuff
 
     # Gets the datatype of input at index ind
-    def get_input_datatype(self, ind=0):
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         # Get input data type by index, order inputs from left to right
         return [self.lhs_dtype, self.rhs_dtype][ind]
 
     # Gets the datatype of the output at index ind
-    def get_output_datatype(self, ind=0):
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         # There is only one output, the type is set as an attribute
         return self.out_dtype
 
     # Gets the shape of the input at index ind without folding
-    def get_normal_input_shape(self, ind=0):
+    def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         # Input shapes are stored as a node attributes
         return tuple([self.lhs_shape, self.rhs_shape][ind])
 
     # Gets the shape of the output at index ind without folding
-    def get_normal_output_shape(self, ind=0):
+    def get_normal_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         # The output shape is stored as a node attribute
         return tuple(self.out_shape)
 
     # Gets the shape of the input at index ind with folding
-    def get_folded_input_shape(self, ind=0):
+    def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         # Get the normal shape before applying folding
         *num_inputs, num_elems = self.get_normal_input_shape(ind=ind)
         # Folding only applies if the folded axis is not broadcast
@@ -293,7 +298,7 @@ class ElementwiseBinaryOperation(HWCustomOp):
         return *num_inputs, 1, num_elems
 
     # Gets the shape of the output at index ind with folding
-    def get_folded_output_shape(self, ind=0):
+    def get_folded_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         # Get the normal shape before applying folding
         *num_inputs, num_elems = self.get_normal_output_shape(ind=ind)
         # Valid folding requires the PE to divide the number of elements
@@ -301,13 +306,13 @@ class ElementwiseBinaryOperation(HWCustomOp):
         # Folding along the last dimension
         return *num_inputs, num_elems // self.pe, self.pe
 
-    def calc_wmem(self):
+    def calc_wmem(self) -> int:
         """Calculates and returns WMEM."""
         folded_shape = self.get_folded_input_shape(ind=1)
         return np.prod(folded_shape[:-1])
 
     # Widths of the input data stream of the input at index ind
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         # Get the number of bits used to represent the input
         i_bits = self.get_input_datatype(ind).bitwidth()
         # Parallelism is the number of elements in the last dimension of the
@@ -320,7 +325,7 @@ class ElementwiseBinaryOperation(HWCustomOp):
         return elems * i_bits
 
     # Widths of the output data stream of the output at index ind
-    def get_outstream_width(self, ind=0):
+    def get_outstream_width(self, ind: int = 0) -> int:
         # Get the number of bits used to represent the output
         o_bits = self.get_output_datatype(ind).bitwidth()
         # Parallelism is the number of elements in the last dimension of the
@@ -331,7 +336,9 @@ class ElementwiseBinaryOperation(HWCustomOp):
 
     # Minimizes the width of the accumulator data type, 'accumulator width' here
     # due to convention, it is actually the output data type
-    def minimize_accumulator_width(self, model: ModelWrapper, datatype_only=False):
+    def minimize_accumulator_width(
+        self, model: ModelWrapper, datatype_only: bool = False
+    ) -> BaseDataType:
         """Minimize the output data type width."""
         # If any of the inputs is not an integer, the bit-width cannot be
         # minimized
@@ -355,7 +362,7 @@ class ElementwiseBinaryOperation(HWCustomOp):
         return out_dtype
 
     # Derives the optimal width of the output data type
-    def _derive_out_dtype(self, model: ModelWrapper):
+    def _derive_out_dtype(self, model: ModelWrapper) -> BaseDataType:
         # Depends on the actual operation performed and must be specialized by
         # the concrete implementations
         raise NotImplementedError(
@@ -364,7 +371,7 @@ class ElementwiseBinaryOperation(HWCustomOp):
 
     # Minimizes the width of the weight data type, 'weight' here due to
     # convention, it actually applies to any constant initializer input
-    def minimize_weight_bit_width(self, model: ModelWrapper, datatype_only=False):
+    def minimize_weight_bit_width(self, model: ModelWrapper, datatype_only: bool = False) -> None:
         """Minimize the constant input data type width."""
         if datatype_only:
             return
@@ -396,7 +403,7 @@ class ElementwiseBinaryOperation(HWCustomOp):
                     # with elementwise binary constant handling; use BINARY
                     if lhs_dtype == DataType["BIPOLAR"]:
                         lhs_dtype = DataType["BINARY"]
-                elif lhs_dtype.is_fixed_point():
+                elif isinstance(lhs_dtype, FixedPointType):
                     # Convert the fixed-point array to corresponding integers and get
                     # smallest integer representation
                     lhs = lhs / lhs_dtype.scale_factor()
@@ -438,7 +445,7 @@ class ElementwiseBinaryOperation(HWCustomOp):
                     rhs_dtype = DataType.get_smallest_possible(_mag)
                     if rhs_dtype == DataType["BIPOLAR"]:
                         rhs_dtype = DataType["BINARY"]
-                elif rhs_dtype.is_fixed_point():
+                elif isinstance(rhs_dtype, FixedPointType):
                     # Convert the fixed-point array to corresponding integers and get
                     # smallest integer representation
                     rhs = rhs / rhs_dtype.scale_factor()
@@ -455,19 +462,19 @@ class ElementwiseBinaryOperation(HWCustomOp):
             # Annotate the tensor with the new data type
             model.set_tensor_datatype(self.onnx_node.input[1], rhs_dtype)
 
-        # TODO: MVAU returns the data type here, which does not make sense for
+        # TODO: DotProd returns the data type here, which does not make sense for
         #  potentially two data types changing and apparently, the
         #  MinimizeWeightBitWidth transformations does not even use the returned
         #  value.
 
     # Derives the expected cycles for the elementwise binary operation given the
     # folding configuration
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         # Number of iterations required to process the whole folded input stream
         #   Note: This is all but the PE (last, parallelized) dimension
         return np.prod(self.get_folded_output_shape()[:-1])
 
-    def _parameter_memory_specs(self):
+    def _parameter_memory_specs(self) -> list[tuple[int, int]]:
         """Return (width, depth) specs for constant/loop parameter memories."""
         mem_mode = self.get_nodeattr("mem_mode")
         mlo = self.get_nodeattr("mlo_max_iter")
@@ -489,7 +496,7 @@ class ElementwiseBinaryOperation(HWCustomOp):
         return [(width, depth) for width, depth in specs if width > 0 and depth > 0]
 
     @staticmethod
-    def _bram18_estimation(width, depth):
+    def _bram18_estimation(width: int, depth: int) -> int:
         if width == 1:
             return math.ceil(depth / 16384)
         elif width == 2:
@@ -503,7 +510,7 @@ class ElementwiseBinaryOperation(HWCustomOp):
         else:
             return math.ceil(depth / 512) * math.ceil(width / 36)
 
-    def bram_estimation(self, fpgapart):
+    def bram_estimation(self, fpgapart: str) -> int:
         ram_style = self.get_nodeattr("ram_style")
         if ram_style not in ["auto", "block"]:
             return 0
@@ -514,7 +521,7 @@ class ElementwiseBinaryOperation(HWCustomOp):
             )
         )
 
-    def uram_estimation(self, fpgapart):
+    def uram_estimation(self, fpgapart: str) -> int:
         ram_style = self.get_nodeattr("ram_style")
         if ram_style != "ultra":
             return 0
@@ -525,7 +532,7 @@ class ElementwiseBinaryOperation(HWCustomOp):
             )
         )
 
-    def bram_efficiency_estimation(self, fpgapart):
+    def bram_efficiency_estimation(self, fpgapart: str) -> float:
         bram18_est = self.bram_estimation(fpgapart)
         if bram18_est == 0:
             return 1
@@ -533,7 +540,7 @@ class ElementwiseBinaryOperation(HWCustomOp):
         bram18_est_capacity = bram18_est * 36 * 512
         return used_bits / bram18_est_capacity
 
-    def uram_efficiency_estimation(self, fpgapart):
+    def uram_efficiency_estimation(self, fpgapart: str) -> float:
         # TODO: Versal URAM supports flexible bit widths (9/18/36/72) unlike
         # UltraScale+ which only supports 72-bit. This could improve efficiency
         # for narrow data types on Versal devices.
@@ -544,7 +551,7 @@ class ElementwiseBinaryOperation(HWCustomOp):
         uram_est_capacity = uram_est * 72 * 4096
         return used_bits / uram_est_capacity
 
-    def lut_estimation(self, fpgapart):
+    def lut_estimation(self, fpgapart: str) -> int:
         ram_style = self.get_nodeattr("ram_style")
         if ram_style != "distributed":
             return 0
@@ -561,7 +568,7 @@ class ElementwiseAdd(ElementwiseBinaryOperation):
     _operation = "Add", np.add, "({0} + {1})", '"ADD"'
 
     # Derives the output data type according to UG1399
-    def _derive_out_dtype(self, model: ModelWrapper):
+    def _derive_out_dtype(self, model: ModelWrapper) -> BaseDataType:
         # Get the width of the data types of the inputs and the larger of the
         # two widths
         lhs_width = self.lhs_dtype.bitwidth()
@@ -601,7 +608,7 @@ class ElementwiseSub(ElementwiseBinaryOperation):
     _operation = "Sub", np.subtract, "({0} - {1})", '"SUB"'
 
     # Derives the output data type according to UG1399
-    def _derive_out_dtype(self, model: ModelWrapper):
+    def _derive_out_dtype(self, model: ModelWrapper) -> BaseDataType:
         # Get the width of the data types of the inputs and the larger of the
         # two widths
         lhs_width = self.lhs_dtype.bitwidth()
@@ -635,7 +642,7 @@ class ElementwiseAbsDiff(ElementwiseBinaryOperation):
     # Specialize to implement the absolute difference operation of left hand side
     # and right hand side input
     @property
-    def npy_op(self):
+    def npy_op(self) -> NpyOp:
         # NumPy doesn't have a built-in absdiff, so we use a lambda
         return lambda a, b: np.abs(a - b)
 
@@ -650,7 +657,7 @@ class ElementwiseAbsDiff(ElementwiseBinaryOperation):
         return None
 
     # Derives the output data type - AbsDiff result is always unsigned for integers
-    def _derive_out_dtype(self, model: ModelWrapper):
+    def _derive_out_dtype(self, model: ModelWrapper) -> BaseDataType:
         # If either input is floating-point, output is the same float type
         if self.lhs_dtype in [DataType["FLOAT32"], DataType["FLOAT16"]]:
             return self.lhs_dtype
@@ -675,7 +682,7 @@ class ElementwiseMul(ElementwiseBinaryOperation):
     _operation = "Mul", np.multiply, "({0} * {1})", '"MUL"'
 
     # Derives the output data type according to UG1399
-    def _derive_out_dtype(self, model: ModelWrapper):
+    def _derive_out_dtype(self, model: ModelWrapper) -> BaseDataType:
         # Get the width of the data types of the inputs
         lhs_width = self.lhs_dtype.bitwidth()
         rhs_width = self.rhs_dtype.bitwidth()
@@ -697,7 +704,7 @@ class ElementwiseDiv(ElementwiseBinaryOperation):
     _operation = "Div", np.divide, "({0} / {1})", None
 
     # Derives the output data type according to UG1399
-    def _derive_out_dtype(self, model: ModelWrapper):
+    def _derive_out_dtype(self, model: ModelWrapper) -> BaseDataType:
         # Get the width of the data types of the inputs
         lhs_width = self.lhs_dtype.bitwidth()
         # Check whether the addition operation is a signed addition
@@ -722,7 +729,7 @@ class ElementwiseAnd(ElementwiseBinaryOperation):
     _operation = "And", np.logical_and, "({0} && {1})", None
 
     # Derives the output data type
-    def _derive_out_dtype(self, model: ModelWrapper):
+    def _derive_out_dtype(self, model: ModelWrapper) -> BaseDataType:
         # Treat the boolean output of a logical operation as unsigned integer of
         # width 1, i.e., a single bit True/False
         return DataType["BINARY"]
@@ -736,7 +743,7 @@ class ElementwiseOr(ElementwiseBinaryOperation):
     _operation = "Or", np.logical_or, "({0} || {1})", None
 
     # Derives the output data type
-    def _derive_out_dtype(self, model: ModelWrapper):
+    def _derive_out_dtype(self, model: ModelWrapper) -> BaseDataType:
         # Treat the boolean output of a logical operation as unsigned integer of
         # width 1, i.e., a single bit True/False
         return DataType["BINARY"]
@@ -750,7 +757,7 @@ class ElementwiseXor(ElementwiseBinaryOperation):
     _operation = "Xor", np.logical_xor, "(bool({0}) != bool({1}))", None
 
     # Derives the output data type
-    def _derive_out_dtype(self, model: ModelWrapper):
+    def _derive_out_dtype(self, model: ModelWrapper) -> BaseDataType:
         # Treat the boolean output of a logical operation as unsigned integer of
         # width 1, i.e., a single bit True/False
         return DataType["BINARY"]
@@ -764,7 +771,7 @@ class ElementwiseEqual(ElementwiseBinaryOperation):
     _operation = "Equal", np.equal, "({0} == {1})", None
 
     # Derives the output data type
-    def _derive_out_dtype(self, model: ModelWrapper):
+    def _derive_out_dtype(self, model: ModelWrapper) -> BaseDataType:
         # Treat the boolean output of a logical operation as unsigned integer of
         # width 1, i.e., a single bit True/False
         return DataType["BINARY"]
@@ -778,7 +785,7 @@ class ElementwiseLess(ElementwiseBinaryOperation):
     _operation = "Less", np.less, "({0} < {1})", None
 
     # Derives the output data type
-    def _derive_out_dtype(self, model: ModelWrapper):
+    def _derive_out_dtype(self, model: ModelWrapper) -> BaseDataType:
         # Treat the boolean output of a logical operation as unsigned integer of
         # width 1, i.e., a single bit True/False
         return DataType["BINARY"]
@@ -792,7 +799,7 @@ class ElementwiseLessOrEqual(ElementwiseBinaryOperation):
     _operation = "LessOrEqual", np.less_equal, "({0} <= {1})", None
 
     # Derives the output data type
-    def _derive_out_dtype(self, model: ModelWrapper):
+    def _derive_out_dtype(self, model: ModelWrapper) -> BaseDataType:
         # Treat the boolean output of a logical operation as unsigned integer of
         # width 1, i.e., a single bit True/False
         return DataType["BINARY"]
@@ -806,7 +813,7 @@ class ElementwiseGreater(ElementwiseBinaryOperation):
     _operation = "Greater", np.greater, "({0} > {1})", None
 
     # Derives the output data type
-    def _derive_out_dtype(self, model: ModelWrapper):
+    def _derive_out_dtype(self, model: ModelWrapper) -> BaseDataType:
         # Treat the boolean output of a logical operation as unsigned integer of
         # width 1, i.e., a single bit True/False
         return DataType["BINARY"]
@@ -821,7 +828,7 @@ class ElementwiseGreaterOrEqual(ElementwiseBinaryOperation):
     _operation = "GreaterOrEqual", np.greater_equal, "({0} >= {1})", None
 
     # Derives the output data type
-    def _derive_out_dtype(self, model: ModelWrapper):
+    def _derive_out_dtype(self, model: ModelWrapper) -> BaseDataType:
         # Treat the boolean output of a logical operation as unsigned integer of
         # width 1, i.e., a single bit True/False
         return DataType["BINARY"]
@@ -835,7 +842,7 @@ class ElementwiseBitwiseAnd(ElementwiseBinaryOperation):
     _operation = "BitwiseAnd", np.bitwise_and, "({0} & {1})", None
 
     # Derives the output data type according to UG1399
-    def _derive_out_dtype(self, model: ModelWrapper):
+    def _derive_out_dtype(self, model: ModelWrapper) -> BaseDataType:
         # Get the width of the data types of the inputs
         lhs_width = self.lhs_dtype.bitwidth()
         rhs_width = self.rhs_dtype.bitwidth()
@@ -857,7 +864,7 @@ class ElementwiseBitwiseOr(ElementwiseBinaryOperation):
     _operation = "BitwiseOr", np.bitwise_or, "({0} | {1})", None
 
     # Derives the output data type according to UG1399
-    def _derive_out_dtype(self, model: ModelWrapper):
+    def _derive_out_dtype(self, model: ModelWrapper) -> BaseDataType:
         # Get the width of the data types of the inputs
         lhs_width = self.lhs_dtype.bitwidth()
         rhs_width = self.rhs_dtype.bitwidth()
@@ -879,7 +886,7 @@ class ElementwiseBitwiseXor(ElementwiseBinaryOperation):
     _operation = "BitwiseXor", np.bitwise_xor, "({0} ^ {1})", None
 
     # Derives the output data type according to UG1399
-    def _derive_out_dtype(self, model: ModelWrapper):
+    def _derive_out_dtype(self, model: ModelWrapper) -> BaseDataType:
         # Get the width of the data types of the inputs
         lhs_width = self.lhs_dtype.bitwidth()
         rhs_width = self.rhs_dtype.bitwidth()
@@ -897,7 +904,7 @@ class ElementwiseBitwiseXor(ElementwiseBinaryOperation):
 @register_custom_op
 class ElementwiseBitShift(ElementwiseBinaryOperation):
     # Defines attributes which must be present on this node
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         # Start from parent operator class attributes
         attrs = ElementwiseBinaryOperation.get_nodeattr_types(self)
         # Update attributes dictionary for new custom operator
@@ -911,7 +918,7 @@ class ElementwiseBitShift(ElementwiseBinaryOperation):
         return attrs
 
     @property
-    def npy_op(self):
+    def npy_op(self) -> NpyOp:
         return {"LEFT": np.left_shift, "RIGHT": np.right_shift}[self.get_nodeattr("direction")]
 
     # C++ operation template available as property
@@ -925,7 +932,7 @@ class ElementwiseBitShift(ElementwiseBinaryOperation):
         return None
 
     # Derives the output data type just as annotated...
-    def _derive_out_dtype(self, model: ModelWrapper):
+    def _derive_out_dtype(self, model: ModelWrapper) -> BaseDataType:
         # The attributes decide the output datatype
         return DataType[self.get_nodeattr("out_dtype")]
 
@@ -959,7 +966,7 @@ class ElementwiseMax(ElementwiseBinaryOperation):
         return None
 
     # Override minimize_weight_bit_width to prevent type incompatibility
-    def minimize_weight_bit_width(self, model: ModelWrapper, datatype_only=False):
+    def minimize_weight_bit_width(self, model: ModelWrapper, datatype_only: bool = False) -> None:
         """Minimize the constant input data type width."""
         if datatype_only:
             return
@@ -981,7 +988,7 @@ class ElementwiseMax(ElementwiseBinaryOperation):
         # Otherwise, use the parent class minimization
         super().minimize_weight_bit_width(model)
 
-    def _derive_out_dtype(self, model: ModelWrapper):
+    def _derive_out_dtype(self, model: ModelWrapper) -> BaseDataType:
         if self.lhs_dtype.get_canonical_name().startswith(
             "FLOAT"
         ) or self.rhs_dtype.get_canonical_name().startswith("FLOAT"):
@@ -1002,14 +1009,18 @@ class ElementwiseMax(ElementwiseBinaryOperation):
             else:
                 # use fixed point with max of intbits and fracbits from both sides
                 # to make sure an output coming from either input is representable
-                lhs_fracbits = self.lhs_dtype.frac_bits() if self.lhs_dtype.is_fixed_point() else 0
-                rhs_fracbits = self.rhs_dtype.frac_bits() if self.rhs_dtype.is_fixed_point() else 0
+                lhs_fracbits = (
+                    self.lhs_dtype.frac_bits() if isinstance(self.lhs_dtype, FixedPointType) else 0
+                )
+                rhs_fracbits = (
+                    self.rhs_dtype.frac_bits() if isinstance(self.rhs_dtype, FixedPointType) else 0
+                )
                 out_fracbits = max(lhs_fracbits, rhs_fracbits)
-                if self.lhs_dtype.is_fixed_point():
+                if isinstance(self.lhs_dtype, FixedPointType):
                     lhs_intbits = self.lhs_dtype.int_bits()
                 else:
                     lhs_intbits = self.lhs_dtype.bitwidth()
-                if self.rhs_dtype.is_fixed_point():
+                if isinstance(self.rhs_dtype, FixedPointType):
                     rhs_intbits = self.rhs_dtype.int_bits()
                 else:
                     rhs_intbits = self.rhs_dtype.bitwidth()

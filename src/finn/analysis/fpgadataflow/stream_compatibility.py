@@ -5,11 +5,10 @@
 
 from onnx import NodeProto
 from qonnx.core.modelwrapper import ModelWrapper
-from qonnx.custom_op.registry import getCustomOp
 from typing import Optional
 
 from finn.transformation.fpgadataflow.floorplan import get_attached_iodma
-from finn.util.fpgadataflow import is_fpgadataflow_node
+from finn.util.fpgadataflow import get_hw_custom_op, is_fpgadataflow_node
 
 
 def _is_untyped_stream_node(model: ModelWrapper, node: NodeProto) -> bool:
@@ -22,9 +21,9 @@ def _is_untyped_stream_node(model: ModelWrapper, node: NodeProto) -> bool:
     )
 
 
-# BIPOLAR streams carry -1 as bit 0 and +1 as bit 1, the encoding of BINARY. Binary
-# MVAUs take BIPOLAR inputs while the layout ops before them stay BINARY (see
-# InferBinaryMatrixVectorActivation), so the two meet on purpose.
+# BIPOLAR streams carry -1 as bit 0 and +1 as bit 1, the encoding of BINARY. XNOR
+# DotProd layers take BIPOLAR inputs while the layout ops before them stay BINARY
+# (see InferDotProd), so the two meet on purpose.
 _ONE_BIT_ENCODING = {"BINARY", "BIPOLAR"}
 
 
@@ -56,8 +55,8 @@ def stream_compatibility(model: ModelWrapper) -> dict:
             if producer is None or not is_fpgadataflow_node(producer):
                 continue
             out_ind = list(producer.output).index(tensor)
-            producer_inst = getCustomOp(producer)
-            consumer_inst = getCustomOp(consumer)
+            producer_inst = get_hw_custom_op(producer)
+            consumer_inst = get_hw_custom_op(consumer)
             out_width = producer_inst.get_outstream_width_padded(out_ind)
             in_width = consumer_inst.get_instream_width_padded(in_ind)
             if out_width == 0 or in_width == 0:

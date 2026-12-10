@@ -6,9 +6,13 @@ and the sidecar files TAVs are stored in."""
 
 import gzip
 import numpy as np
+import numpy.typing as npt
 import os
 import re
+from collections.abc import Sequence
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.util.basic import get_by_name
+from typing import Any
 
 from finn.util.basic import make_build_dir
 
@@ -18,13 +22,13 @@ class CharacteristicNode:
     ``(count, child)``, where for a ``leaf`` each child is a ``[read, write]``
     pair of per-cycle token counts and otherwise another ``CharacteristicNode``."""
 
-    def __init__(self, name, sub_phases, leaf):
+    def __init__(self, name: str, sub_phases: Sequence[tuple[int, Any]], leaf: bool) -> None:
         self.name = name
         self.sub_phases = sub_phases
         self.leaf = leaf
-        self._deltas = None
+        self._deltas: npt.NDArray[np.int64] | None = None
 
-    def deltas(self):
+    def deltas(self) -> npt.NDArray[np.int64]:
         """One period's per-cycle (input, output) token deltas, as an (n, 2) array.
 
         Vectorised: ``np.repeat`` over the run lengths rather than one Python loop
@@ -55,7 +59,7 @@ class CharacteristicNode:
         self._deltas = out
         return out
 
-    def cumulative(self, periods=2):
+    def cumulative(self, periods: int = 2) -> npt.NDArray[np.int64]:
         """Cumulative token counts over ``periods`` back-to-back periods."""
         d = self.deltas()
         if d.shape[0] == 0:
@@ -67,7 +71,7 @@ class CharacteristicNode:
         return np.concatenate([one + i * total for i in range(periods)])
 
 
-def rle_encode(d):
+def rle_encode(d: npt.NDArray[Any]) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]]:
     """Run-length encode a 1D array. Returns (values, lengths) as int64 arrays
     with sum(lengths) == len(d)."""
     if d.size == 0:
@@ -78,7 +82,7 @@ def rle_encode(d):
     return d[starts].astype(np.int64), (ends - starts).astype(np.int64)
 
 
-def save_gaps_npy(arr, path):
+def save_gaps_npy(arr: npt.ArrayLike, path: str) -> None:
     """Save a Token Access Vector array to ``path`` as a gzip-compressed .npy file
     holding the run-length encoding of its per-cycle deltas (the gaps form). One
     flat int64 array is written with layout::
@@ -113,7 +117,7 @@ def save_gaps_npy(arr, path):
         np.save(f, flat)
 
 
-def load_tav_npy(path):
+def load_tav_npy(path: str) -> npt.NDArray[np.int32]:
     """Load and unroll a Token Access Vector stored by save_gaps_npy(), returning
     the full per-cycle cumulative array of shape (k, n), dtype int32. Handles both
     gzip-compressed and plain .npy sidecars (autodetected by the gzip magic)."""
@@ -143,7 +147,7 @@ def load_tav_npy(path):
     return rows
 
 
-def save_tav_npy(inst, attr_name, arr):
+def save_tav_npy(inst: Any, attr_name: str, arr: npt.ArrayLike) -> str:
     """Persist a Token Access Vector as a gzip-compressed .npy sidecar
     (``.npy.gz``) in the node's generated build folder and return the file path
     (to be stored in the ``attr_name`` node attribute instead of the inline
@@ -165,7 +169,7 @@ def save_tav_npy(inst, attr_name, arr):
     return path
 
 
-def cleanup_characterization(model):
+def cleanup_characterization(model: ModelWrapper) -> None:
     """Drop the characterization attributes once FIFO sizing is done.
 
     The token access vectors are offloaded to sidecar .npy.gz files whose paths are
@@ -199,12 +203,14 @@ def cleanup_characterization(model):
             node.attribute.remove(attr)
 
 
-def flat_characteristic_leaf(rd, wr, label):
+def flat_characteristic_leaf(
+    rd: npt.ArrayLike, wr: npt.ArrayLike, label: str
+) -> CharacteristicNode:
     """One run-length encoded leaf from two per-cycle 0/1 schedules.
 
     A nested tree is the natural way to write a schedule down when its phases
-    nest. Some do not: the MVAU's reads are aligned to the feature map and its
-    writes are not, and its last write wraps to cycle 0 of the next period,
+    nest. Some do not: a layer's reads may be aligned to the feature map and its
+    writes not, with its last write wrapping to cycle 0 of the next period,
     which no nesting can express. For those, building the two arrays and
     run-length encoding them once is both clearer and cheaper to traverse than a
     tree contorted to carry the interleaving structurally.
@@ -222,7 +228,7 @@ def flat_characteristic_leaf(rd, wr, label):
     return CharacteristicNode(label, phases, True)
 
 
-def passthrough_characteristic(num_words, label):
+def passthrough_characteristic(num_words: int, label: str) -> CharacteristicNode:
     """The characteristic tree of a node that moves one word per cycle, forever.
 
     Several operators reduce to exactly one loop over the folded word count,

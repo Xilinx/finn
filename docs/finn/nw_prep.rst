@@ -30,12 +30,16 @@ Streamlining Transformations
 
 The idea behind streamlining is to eliminate floating point operations in a model by moving them around, collapsing them into one operation and transforming them into multithresholding nodes. Several transformations are involved in this step. For details have a look at the module :py:mod:`finn.transformation.streamline` and for more information on the theoretical background of this, see `this paper <https://arxiv.org/pdf/1709.04060.pdf>`_.
 
+The builder's streamlining step also converts the matrix multiplications and convolutions into dot-product layers (``DotProd``, see :ref:`dotprod`) with :py:mod:`finn.transformation.fpgadataflow.infer_dotprod.InferDotProd`. Convolutions are not lowered to matrix multiplications: the padding and the sliding window are part of the ``DotProd`` layer.
+
 After this transformation the ONNX model is streamlined and contains now custom nodes in addition to the standard nodes. At this point we can use the :ref:`verification` to simulate the model using Python and in the next step some of the nodes can be converted into HLS layers that correspond to finn_hlslib functions.
 
 Convert to HW Layers
 =====================
 
 In this step standard or custom layers are converted to HW layers. HW abstraction layers are abstract (placeholder) layers that can be either implemented in HLS or as an RTL module using FINN. These layers are abstraction layers that do not directly correspond to an HLS or Verilog implementation but they will be converted in either one later in the flow.
+
+Activations are always layers of their own: each ``MultiThreshold`` after a ``DotProd`` becomes a ``Thresholding`` (or, for wide outputs, a ``Requant``) layer.
 
 The result is a model consisting of a mixture of HW and non-HW layers. For more details, see :py:mod:`finn.transformation.fpgadataflow.convert_to_hw_layers`.
 
@@ -47,7 +51,7 @@ In the next step the graph is split and the part consisting of HW layers is furt
 Specialize Layers
 =====================
 
-After converting to HW abstraction layers and excluding non-HW layers, the next step is backend selection. HW abstraction layers are base classes (e.g., ``LayerNorm``, ``MatrixVectorActivation``) that can be implemented in either HLS or RTL.
+After converting to HW abstraction layers and excluding non-HW layers, the next step is backend selection. HW abstraction layers are base classes (e.g., ``LayerNorm``, ``DotProd``) that can be implemented in either HLS or RTL.
 
 The ``SpecializeLayers`` transformation converts each base layer to a backend-specific variant (e.g., ``LayerNorm_hls`` or ``LayerNorm_rtl``). This transformation is implemented in :py:mod:`finn.transformation.fpgadataflow.specialize_layers.SpecializeLayers`.
 
@@ -64,8 +68,7 @@ The backend selection follows this logic:
 
 - **LayerNorm**: Versal only, FLOAT32 only
 - **ElementwiseBinary**: Versal only, FLOAT32 only
-- **MVAU**: 2-8 bit signed weights/activations, no embedded threshold
-- **VVAU**: Versal only, ≤8 bit signed weights
+- **DotProd**: signed integer weights and integer activations that fit the DSP datapath of the part, weights streamed (not ``internal_embedded``); automatically on the fabric (``dotpImpl = "fabric"``) for operands of w * a <= 16 bits, on the DSP slices for wider operands of at least 4 bits, from 2 bits with ``preferred_impl_style = "rtl"``; see :ref:`specialization_rules`
 
 Setting Backend Preference
 ---------------------------
@@ -80,7 +83,7 @@ Edit this template to set your preferences:
         "LayerNorm_0": {
             "preferred_impl_style": "rtl"
         },
-        "MatrixVectorActivation_1": {
+        "DotProd_1": {
             "preferred_impl_style": "hls"
         }
     }

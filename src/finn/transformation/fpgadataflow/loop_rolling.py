@@ -10,12 +10,15 @@
 #
 ###################################################################################
 
+from __future__ import annotations
+
 import copy
 import logging
 import numpy as np
 import onnx
 import onnxscript
 import os
+from collections.abc import Sequence
 from enum import Enum
 from onnxscript import ir
 from onnxscript.rewriter import pattern, rewrite
@@ -23,19 +26,20 @@ from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp, is_custom_op
 from qonnx.transformation.base import Transformation
 from qonnx.transformation.fold_constants import FoldConstants
-from typing import List, Tuple
+from typing import Any, List, Tuple
 
 from finn.util import onnxscript_helpers as osh
 from finn.util.basic import make_build_dir
+from finn.util.fpgadataflow import get_hw_custom_op
 
 log = logging.getLogger(__name__)
 
 
-def make_upstream_lazy(model_wrapper, loop_node):
+def make_upstream_lazy(model_wrapper: ModelWrapper, loop_node: onnx.NodeProto) -> None:
     """Set Eager=0 on every op that has the Eager attribute and is upstream of
     the given loop node, i.e. every op from which a dataflow path leads into
     the loop. Ops declare the attribute if they can emit output before their
-    input arrives (today FMPadding, Pad1D and Pool, with their backends).
+    input arrives (today Pad1D and Pool, with their backends).
 
     Why: an eager padding op emits its leading padding without waiting for any
     input. The FINNLoop selects between its external input (first iteration)
@@ -48,7 +52,7 @@ def make_upstream_lazy(model_wrapper, loop_node):
     Only ops upstream of the loop are affected. Ops on side branches that never
     reach the loop, and ops behind the loop, keep their configured Eager value.
     """
-    seen = set()
+    seen: set[str] = set()
     todo = list(loop_node.input)
     while todo:
         producer = model_wrapper.find_producer(todo.pop())
@@ -62,7 +66,7 @@ def make_upstream_lazy(model_wrapper, loop_node):
         todo.extend(producer.input)
 
 
-def get_constant_from_value(value):
+def get_constant_from_value(value: ir.Value) -> np.ndarray | None:
     """
     Get the constant value of a tensor.
     """
@@ -71,9 +75,10 @@ def get_constant_from_value(value):
         return value.const_value.numpy()
     elif value.producer().op_type == "Constant":
         return value.producer().attributes["value"].value.numpy()
+    return None
 
 
-def same_values(inputs):
+def same_values(inputs: Sequence[ir.Value]) -> bool:
     """
     Check if all inputs have the same constant value.
     """
@@ -89,7 +94,9 @@ def same_values(inputs):
     return True
 
 
-def build_loop_replace_pattern(graph, LoopBody):
+def build_loop_replace_pattern(
+    graph: ir.Graph, LoopBody: LoopBodyTemplate
+) -> osh.ReplacementPatternGraph:
     nodes = osh.find_nodes_of_optype(graph, LoopBody.function.name)
     iterations = len(nodes)
 
@@ -243,7 +250,11 @@ def build_loop_replace_pattern(graph, LoopBody):
 
 
 class LoopExtraction(Transformation):
-    def __init__(self, hierarchy_list: List[List[str]], loop_body_template_path=None):
+    def __init__(
+        self,
+        hierarchy_list: List[List[str]],
+        loop_body_template_path: str | os.PathLike[str] | None = None,
+    ) -> None:
         super().__init__()
 
         assert isinstance(hierarchy_list, list), "Hierarchy list must be a list of strings"
@@ -332,7 +343,7 @@ class LoopExtraction(Transformation):
         return (model, False)
 
 
-def add_finn_datatype_if_needed(tensor):
+def add_finn_datatype_if_needed(tensor: ir.Value) -> None:
     if not tensor_has_finn_datatype(tensor):
         if "quant_parameter_tensor_names" not in tensor.meta:
             tensor.meta["quant_parameter_tensor_names"] = {}
@@ -341,11 +352,11 @@ def add_finn_datatype_if_needed(tensor):
         ] = osh.tensor_type_to_finn_datatype_string(tensor.type)
 
 
-def validate_loop_type(loop_node: ir.Node):
+def validate_loop_type(loop_node: ir.Node) -> None:
     assert loop_node.op_type == "FINNLoop", "Node is not a FINNLoop"
 
 
-def validate_loop_attributes(loop_node: ir.Node):
+def validate_loop_attributes(loop_node: ir.Node) -> None:
     required_attrs = ["body", "backend", "iteration", "inputDataType", "outputDataType"]
     for attr in required_attrs:
         assert attr in loop_node.attributes, f"FINNLoop node missing required attribute: {attr}"
@@ -361,26 +372,26 @@ def validate_loop_attributes(loop_node: ir.Node):
     assert idt == odt, "FINNLoop inputDataType and outputDataType must be the same"
 
 
-def tensor_has_finn_datatype(tensor):
+def tensor_has_finn_datatype(tensor: ir.Value) -> bool:
     return (
         "quant_parameter_tensor_names" in tensor.meta
         and "finn_datatype" in tensor.meta["quant_parameter_tensor_names"]
     )
 
 
-def finn_datatypes_match(datatype_a, datatype_b):
+def finn_datatypes_match(datatype_a: str, datatype_b: str) -> bool:
     return datatype_a == datatype_b
 
 
-def tensor_types_match(value_a, value_b):
+def tensor_types_match(value_a: ir.Value, value_b: ir.Value) -> bool:
     return value_a.type == value_b.type
 
 
-def tensor_shapes_match(value_a, value_b):
+def tensor_shapes_match(value_a: ir.Value, value_b: ir.Value) -> bool:
     return value_a.shape == value_b.shape
 
 
-def validate_loop_io_tensor_pair(tensor_a, tensor_b):
+def validate_loop_io_tensor_pair(tensor_a: ir.Value, tensor_b: ir.Value) -> None:
     assert tensor_types_match(
         tensor_a, tensor_b
     ), f"FINNLoop body activation input/output type mismatch {tensor_a.type} != {tensor_b.type}"
@@ -399,7 +410,7 @@ def validate_loop_io_tensor_pair(tensor_a, tensor_b):
        {tensor_b.meta['quant_parameter_tensor_names']['finn_datatype']}"""
 
 
-def validate_loop_io_tensors(loop_node: ir.Node):
+def validate_loop_io_tensors(loop_node: ir.Node) -> None:
     # Validate that loop body activation input and output types and shapes match
     body_graph = loop_node.attributes["body"].value
     for i in range(len(body_graph.outputs)):
@@ -408,7 +419,7 @@ def validate_loop_io_tensors(loop_node: ir.Node):
         validate_loop_io_tensor_pair(body_graph.inputs[i], body_graph.outputs[i])
 
 
-def validate_loop_node(loop_node: ir.Node):
+def validate_loop_node(loop_node: ir.Node) -> None:
     validate_loop_type(loop_node)
     validate_loop_attributes(loop_node)
     validate_loop_io_tensors(loop_node)
@@ -422,12 +433,12 @@ class LoopBodyInputType(Enum):
     ITERATOR = 4
     CONDITION = 5
 
-    def __str__(self):
+    def __str__(self) -> str:
         return self.name
 
 
 class LoopBodyTemplate:
-    def __init__(self, filename):
+    def __init__(self, filename: str | os.PathLike[str]) -> None:
         self.load(filename)
         self._ir_graph.sort()
         self.pattern = osh.direct_convert_ir_graph_to_pattern(self._ir_graph)
@@ -435,12 +446,12 @@ class LoopBodyTemplate:
         self.function_replace = self._build_function_replace_pattern()
         self.signature = [LoopBodyInputType.UNDEFINED] * len(self._ir_graph.inputs)
 
-    def _build_ir_function(self):
+    def _build_ir_function(self) -> ir.Function:
         return ir.Function(
             domain="loop", name="fn_" + self._ir_graph.name, graph=self._ir_graph, attributes=[]
         )
 
-    def _build_function_replace_pattern(self):
+    def _build_function_replace_pattern(self) -> osh.ReplacementPatternGraph:
         inputs = [osh.vdisconnect(copy.copy(x)) for x in self._ir_graph.inputs]
         outputs = [osh.vdisconnect(copy.copy(x)) for x in self._ir_graph.outputs]
 
@@ -456,7 +467,9 @@ class LoopBodyTemplate:
 
         return osh.ReplacementPatternGraph(g)
 
-    def build_function_match_pattern(self, graph, use_iteration_ext=True):
+    def build_function_match_pattern(
+        self, graph: ir.Graph, use_iteration_ext: bool = True
+    ) -> tuple[Any, list[ir.Node]]:
         graph.sort()
         nodes = osh.find_nodes_of_optype(graph, self.function.name)
         if use_iteration_ext:
@@ -472,24 +485,24 @@ class LoopBodyTemplate:
 
         return (pattern, nodes)
 
-    def load(self, filename):
+    def load(self, filename: str | os.PathLike[str]) -> None:
         self._model_proto = onnx.load(filename)
         self._ir_model = ir.serde.deserialize_model(self._model_proto)
         self._ir_graph = self._ir_model.graph
 
-    def update(self):
+    def update(self) -> None:
         self._ir_model = ir.Model(self._ir_graph, ir_version=self._model_proto.ir_version)
         self._model_proto = ir.serde.serialize_model(self._ir_model)
 
-    def save(self, filename):
+    def save(self, filename: str | os.PathLike[str]) -> None:
         self.update()
         onnx.save(self._model_proto, filename)
 
-    def set_signature_index(self, index, stype):
+    def set_signature_index(self, index: int, stype: LoopBodyInputType) -> None:
         self.signature[index] = stype
 
     @property
-    def output_signature(self):
+    def output_signature(self) -> list[LoopBodyInputType]:
         # The output signature is the same as the input signature but without the iteration input
         return self.signature[1:]
 
@@ -497,7 +510,7 @@ class LoopBodyTemplate:
 class LoopRolling(Transformation):
     """Boilerplate Transformation for loop rolling in fpgadataflow."""
 
-    def __init__(self, loop_body_template):
+    def __init__(self, loop_body_template: LoopBodyTemplate) -> None:
         super().__init__()
         self.loop_body_template = loop_body_template
 
@@ -622,7 +635,7 @@ class LoopRolling(Transformation):
                 if not is_custom_op(node.domain):
                     continue
                 try:
-                    inst = getCustomOp(node)
+                    inst = get_hw_custom_op(node)
                     inst.adapt_for_loop_body(LoopBody.signature)
                 except (KeyError, AttributeError):
                     # Operator doesn't need adaptation or doesn't support it

@@ -45,7 +45,7 @@ def custom_step_add_preproc(model, cfg):
     global_inp_name = model.get_first_global_in()
     ishape = model.get_tensor_shape(global_inp_name)
     preproc_file = os.path.join(make_build_dir("bnn_preproc_"), "preproc.onnx")
-    export_qonnx(ToTensor(), torch.randn(ishape), preproc_file, opset_version=13)
+    export_qonnx(ToTensor(), torch.randn(ishape), preproc_file, opset_version=13, dynamo=False)
     qonnx_cleanup(preproc_file, out_file=preproc_file)
     pre_model = ModelWrapper(preproc_file)
     pre_model = pre_model.transform(ConvertQONNXtoFINN())
@@ -111,7 +111,6 @@ def configure_build(board, model, output_dir, **overrides):
         verify_steps=get_verify_steps(verif_steps, board_enabled=(board == BASELINE_BOARD)),
         verify_input_npy=get_verify_input_npy(model),
         verify_expected_output_npy=get_verify_output_npy(model),
-        default_swg_exception=True,
     )
     cfg.update(overrides)
     return make_benchmark_cfg(board, output_dir, **cfg)

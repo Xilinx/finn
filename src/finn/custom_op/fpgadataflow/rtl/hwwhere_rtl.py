@@ -1,42 +1,49 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
+import numpy as np
 import os
+from collections.abc import Sequence
+from onnx import GraphProto, NodeProto
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
+from finn import resources
 from finn.custom_op.fpgadataflow.hwwhere import HWWhere
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
+from finn.util.basic import tcl_list
 
 
-def _rtlsrc_dir():
-    return os.environ["FINN_ROOT"] + "/finn-rtllib/where/hdl"
+def _rtlsrc_dir() -> str:
+    return resources.join("rtllib", "where/hdl")
 
 
-def _input_gen_dir():
-    return os.environ["FINN_ROOT"] + "/finn-rtllib/input_gen/hdl"
+def _input_gen_dir() -> str:
+    return resources.join("rtllib", "input_gen/hdl")
 
 
 class HWWhere_rtl(HWWhere, RTLBackend):
     """RTL implementation of the ONNX Where operator with multidirectional broadcasting."""
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {}
         my_attrs.update(HWWhere.get_nodeattr_types(self))
         my_attrs.update(RTLBackend.get_nodeattr_types(self))
         return my_attrs
 
-    def _shape_literal(self, shape):
+    def _shape_literal(self, shape: Sequence[int]) -> str:
         rtl_shape = self._rtl_shape(shape)
         return "'{ " + ", ".join(str(int(x)) for x in rtl_shape) + " }"
 
-    def _pad_shape_to_rank(self, shape, rank):
+    def _pad_shape_to_rank(self, shape: Sequence[int], rank: int) -> tuple[int, ...]:
         rtl_shape = self._rtl_shape(shape)
         assert len(rtl_shape) <= rank, "Input rank must not exceed output rank"
         return (1,) * (rank - len(rtl_shape)) + rtl_shape
 
-    def generate_hdl(self, model, fpgapart, clk):
+    def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
         pe = self._output_stream_pe()
         out_shape = self.get_normal_output_shape()
         cond_shape = self.get_normal_input_shape(0)
@@ -97,7 +104,7 @@ class HWWhere_rtl(HWWhere, RTLBackend):
         self.set_nodeattr("ipgen_path", code_gen_dir)
         self.set_nodeattr("ip_path", code_gen_dir)
 
-    def get_rtl_file_list(self, abspath=False):
+    def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
         if abspath:
             code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen") + "/"
             rtllib_dir = _rtlsrc_dir() + "/"
@@ -114,17 +121,17 @@ class HWWhere_rtl(HWWhere, RTLBackend):
             code_gen_dir + self.get_nodeattr("gen_top_module") + ".v",
         ]
 
-    def code_generation_ipi(self):
+    def code_generation_ipi(self) -> list[str]:
         cmd = []
         for f in self.get_rtl_file_list(abspath=True):
-            cmd.append("add_files -norecurse %s" % f)
+            cmd.append("add_files -norecurse %s" % tcl_list(f))
         cmd.append(
             "create_bd_cell -type module -reference %s %s"
             % (self.get_nodeattr("gen_top_module"), self.onnx_node.name)
         )
         return cmd
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         mode = self.get_nodeattr("exec_mode")
         if mode == "cppsim":
             HWWhere.execute_node(self, context, graph)

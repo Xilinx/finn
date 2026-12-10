@@ -20,7 +20,11 @@ import qonnx.util.basic
 import sys
 
 import finn.util.data_packing
-from finn.transformation.fpgadataflow.make_driver import _generate_minimal_module
+from finn.transformation.fpgadataflow.make_driver import (
+    MINIMAL_BASIC_IMPORTS,
+    MINIMAL_DATA_PACKING_IMPORTS,
+    _generate_minimal_module,
+)
 
 pytestmark = pytest.mark.fpgadataflow
 
@@ -28,11 +32,6 @@ BASIC_FUNCS = [
     "roundup_to_integer_multiple",
     "gen_finn_dt_tensor",
 ]
-BASIC_IMPORTS = (
-    "import numpy as np\n"
-    "from typing import cast\n\n"
-    "from qonnx.core.datatype import BaseDataType, DataType, FixedPointType"
-)
 DATA_PACKING_FUNCS = [
     "finnpy_to_packed_bytearray",
     "_pack_whole_byte_container",
@@ -50,11 +49,6 @@ DATA_PACKING_FUNCS = [
     "data_prepared_to_finnpy_int",
     "packed_bytearray_to_finnpy_float",
 ]
-DATA_PACKING_IMPORTS = (
-    "import numpy as np\n\n"
-    "from qonnx.core.datatype import DataType\n"
-    "from qonnx.util.basic import roundup_to_integer_multiple"
-)
 
 
 def _write_minimal_tree(root):
@@ -66,13 +60,13 @@ def _write_minimal_tree(root):
         str(basic_py),
         qonnx.util.basic,
         [getattr(qonnx.util.basic, n) for n in BASIC_FUNCS],
-        BASIC_IMPORTS,
+        MINIMAL_BASIC_IMPORTS,
     )
     _generate_minimal_module(
         str(data_packing_py),
         finn.util.data_packing,
         [getattr(finn.util.data_packing, n) for n in DATA_PACKING_FUNCS],
-        DATA_PACKING_IMPORTS,
+        MINIMAL_DATA_PACKING_IMPORTS,
     )
     return basic_py, data_packing_py
 

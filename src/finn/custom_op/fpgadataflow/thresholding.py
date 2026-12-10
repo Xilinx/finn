@@ -29,12 +29,15 @@
 import math
 import numpy as np
 import warnings
-from qonnx.core.datatype import DataType
+from onnx import GraphProto, NodeProto
+from qonnx.core.datatype import BaseDataType, DataType
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.general.multithreshold import multithreshold
 from qonnx.util.basic import (
     interleave_matrix_outer_dim_from_partitions,
     roundup_to_integer_multiple,
 )
+from typing import Any
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 from finn.util.basic import get_memutil_alternatives, mem_primitives_versal
@@ -45,10 +48,10 @@ from finn.util.mlo import mlo_set_select_bits
 class Thresholding(HWCustomOp):
     """Abstraction layer for HW implementation of Thresholding."""
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {
             # whether weights (thresholds) will be
             # writable through an AXI-lite interface during runtime
@@ -85,7 +88,7 @@ class Thresholding(HWCustomOp):
         my_attrs.update(super().get_nodeattr_types())
         return my_attrs
 
-    def infer_node_datatype(self, model):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         node = self.onnx_node
         idt = model.get_tensor_datatype(node.input[0])
         if idt != self.get_input_datatype(0):
@@ -100,7 +103,7 @@ class Thresholding(HWCustomOp):
         odt = self.get_output_datatype()
         model.set_tensor_datatype(node.output[0], odt)
 
-    def verify_node(self):
+    def verify_node(self) -> list[str]:
         info_messages = []
         # verify that "backend" is set to "fpgadataflow"
         backend_value = self.get_nodeattr("backend")
@@ -124,7 +127,7 @@ class Thresholding(HWCustomOp):
 
         return info_messages
 
-    def get_input_datatype(self, ind=0):
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         """Returns FINN DataType of input."""
         if ind == 0:
             dt = DataType[self.get_nodeattr("inputDataType")]
@@ -134,14 +137,17 @@ class Thresholding(HWCustomOp):
             raise Exception("Index out of range")
         return dt
 
-    def get_output_datatype(self, ind=0):
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         """Returns FINN DataType of output."""
         return DataType[self.get_nodeattr("outputDataType")]
 
-    def minimize_weight_bit_width(self, model, datatype_only=False):
+    def minimize_weight_bit_width(
+        self, model: ModelWrapper, datatype_only: bool = False
+    ) -> BaseDataType:
         """Minimize threshold datatype bitwidth based on actual threshold values.
-        This function should not round or clip the threshold values,
-        that is done in RoundAndClipThresholds.
+        This function does not round or clip the threshold values, that is
+        done in RoundAndClipThresholds; for an integer input, the datatype
+        covers the thresholds as clipped to the input range there.
 
         Parameters
         ----------
@@ -154,9 +160,24 @@ class Thresholding(HWCustomOp):
         thresholds = model.get_initializer(self.onnx_node.input[1])
         if self.get_nodeattr("runtime_writeable_weights") or self.get_nodeattr("mlo_max_iter"):
             return DataType[self.get_nodeattr("weightDataType")]
-        threshold_tensor = self.get_hw_compatible_threshold_tensor(thresholds)
+        idt = self.get_input_datatype(0)
+        if idt.is_integer():
+            # A threshold below the input range is always met, one above
+            # max + 1 never: they act as the range bounds RoundAndClipThresholds
+            # clips them to later. Unclipped, a stand-alone Thresholding after
+            # an XNOR popcount (unsigned input) may hold negative thresholds of
+            # always-on channels, which an unsigned type cannot express.
+            # The clipped thresholds are stored as well: the datatype sized
+            # from them below cannot express the unclipped ones when
+            # RoundAndClipThresholds does not run. For an integer input x,
+            # x >= t is unchanged by clipping t to [min, max + 1].
+            clipped = np.clip(thresholds, idt.min(), idt.max() + 1)
+            if not np.array_equal(clipped, thresholds):
+                model.set_initializer(self.onnx_node.input[1], clipped.astype(thresholds.dtype))
+            thresholds = clipped
+        threshold_tensor = thresholds
         # TODO: extend this for fixed point
-        if self.get_input_datatype(0).is_integer() and self.get_input_datatype(1).is_integer():
+        if idt.is_integer() and self.get_input_datatype(1).is_integer():
             # minimize threshold width only if input and thresholds are integer
             # Use double precision for intermediate calculations to prevent overflow
             min_threshold = np.float64(thresholds.min())
@@ -192,7 +213,7 @@ class Thresholding(HWCustomOp):
         model.set_tensor_datatype(self.onnx_node.input[1], tdt)
         return DataType[self.get_nodeattr("weightDataType")]
 
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         if ind == 0:
             i_bits = self.get_input_datatype(0).bitwidth()
             width = i_bits * self.get_nodeattr("PE")
@@ -203,36 +224,36 @@ class Thresholding(HWCustomOp):
             raise Exception("Index out of range")
         return width
 
-    def get_outstream_width(self, ind=0):
+    def get_outstream_width(self, ind: int = 0) -> int:
         o_bits = self.get_output_datatype().bitwidth()
         return o_bits * self.get_nodeattr("PE")
 
-    def get_folded_input_shape(self, ind=0):
+    def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         pe = self.get_nodeattr("PE")
         fold = self.calc_tmem()
         vecs = list(self.get_nodeattr("numInputVectors"))
         folded_input_shape = tuple(vecs + [fold, pe])
         return folded_input_shape
 
-    def get_folded_output_shape(self, ind=0):
+    def get_folded_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         # same shape as input
         return self.get_folded_input_shape()
 
-    def get_normal_input_shape(self, ind=0):
+    def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         ich = self.get_nodeattr("NumChannels")
         vecs = list(self.get_nodeattr("numInputVectors"))
         normal_input_shape = tuple(vecs + [ich])
         return normal_input_shape
 
-    def get_normal_output_shape(self, ind=0):
+    def get_normal_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         # same shape as input
         return self.get_normal_input_shape()
 
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         # Channels/PE * batch size * fmdim * fmdim
         return np.prod(self.get_folded_output_shape()[:-1])
 
-    def get_hw_compatible_threshold_tensor(self, orig_thres_matrix):
+    def get_hw_compatible_threshold_tensor(self, orig_thres_matrix: np.ndarray) -> np.ndarray:
         """Convert the original numpy weight matrix orig_weight_matrix into
         a form suitable for passing to the hlslib call:
         * ensure MH % PE == 0
@@ -274,7 +295,7 @@ class Thresholding(HWCustomOp):
         rows between PEs is not as expected (n_thres_steps)"""
         return ret.reshape(1, pe, tmem, n_thres_steps)
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         node = self.onnx_node
         inp_values = context[node.input[0]]
         th_val = context[node.input[1]]
@@ -290,15 +311,15 @@ class Thresholding(HWCustomOp):
             y = 2 * y - 1
         context[node.output[0]] = y.astype(np.float32)
 
-    def calc_tmem(self):
+    def calc_tmem(self) -> int:
         """Calculates and returns TMEM."""
         num_channels = self.get_nodeattr("NumChannels")
         pe = self.get_nodeattr("PE")
         return num_channels // pe
 
-    def get_verilog_top_module_intf_names(self):
+    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
         """Return dict of names of input and output interfaces for MLO support."""
-        intf_names = {}
+        intf_names: dict[str, list] = {}
         intf_names["clk"] = ["ap_clk"]
         intf_names["rst"] = ["ap_rst_n"]
         intf_names["s_axis"] = []
@@ -315,12 +336,12 @@ class Thresholding(HWCustomOp):
             intf_names["axilite"] = ["s_axilite"]
         return intf_names
 
-    def get_search_stages(self):
+    def get_search_stages(self) -> int:
         """Return the number of binary search stages, $clog2(numSteps+1), each of
         which owns one threshold memory per PE."""
         return math.ceil(math.log2(self.get_nodeattr("numSteps") + 1))
 
-    def get_min_output_bits(self):
+    def get_min_output_bits(self) -> int:
         """Return the narrowest output width the RTL accepts for the biased result
         (O_BITS default of thresholding.sv)."""
         n = self.get_nodeattr("numSteps")
@@ -329,7 +350,7 @@ class Thresholding(HWCustomOp):
             return math.ceil(math.log2(n + bias + 1))
         return 1 + math.ceil(math.log2(-bias if -bias >= n + bias + 1 else n + bias + 1))
 
-    def get_pe_mem_geometries(self):
+    def get_pe_mem_geometries(self) -> list[tuple[int, int]]:
         """return a list of (bitwidth, depth) for PE memory configurations to be used
         in resource estimation
 
@@ -349,7 +370,7 @@ class Thresholding(HWCustomOp):
         cf = self.get_mem_rows()
         return [(wdt_bits, cf * (2**x)) for x in range(self.get_search_stages())]
 
-    def get_mem_rows(self):
+    def get_mem_rows(self) -> int:
         """Return the rows of a stage memory per searched threshold: the channel
         fold, or for MLO the sets stacked over a power-of-two channel fold (as
         DEPTH in thresholding.sv and ROWS in finn-hlslib thresholding.hpp)."""
@@ -359,11 +380,13 @@ class Thresholding(HWCustomOp):
             cf = mlo_sets * (1 << (cf - 1).bit_length())
         return cf
 
-    def _get_memory_estimate_details(self):
+    def _get_memory_estimate_details(
+        self,
+    ) -> tuple[dict[str, int], dict[str, int], dict[str, int]]:
         """return resource count, used bits and allocated capacity by memory type"""
-        res_dict = {}
-        used_bits = {}
-        capacity_bits = {}
+        res_dict: dict[str, int] = {}
+        used_bits: dict[str, int] = {}
+        capacity_bits: dict[str, int] = {}
         depth_trigger_bram = self.get_nodeattr("depth_trigger_bram")
         depth_trigger_uram = self.get_nodeattr("depth_trigger_uram")
         pe = self.get_nodeattr("PE")
@@ -396,22 +419,22 @@ class Thresholding(HWCustomOp):
             )
         return res_dict, used_bits, capacity_bits
 
-    def get_memory_estimate(self):
+    def get_memory_estimate(self) -> dict[str, int]:
         """return the memory estimate for this node"""
         res_dict, _, _ = self._get_memory_estimate_details()
         return res_dict
 
-    def bram_estimation(self, fpgapart):
+    def bram_estimation(self, fpgapart: str) -> int:
         """return the number of BRAMs required for this node"""
         res_dict = self.get_memory_estimate()
         return res_dict.get("BRAM", 0)
 
-    def uram_estimation(self, fpgapart):
+    def uram_estimation(self, fpgapart: str) -> int:
         """return the number of URAMs required for this node"""
         res_dict = self.get_memory_estimate()
         return res_dict.get("URAM", 0)
 
-    def lut_estimation(self, fpgapart):
+    def lut_estimation(self, fpgapart: str) -> int:
         """return the number of LUTs required for this node"""
         res_dict = self.get_memory_estimate()
         # comparison and pipeline logic, about half a LUT per threshold bit, stage
@@ -425,14 +448,14 @@ class Thresholding(HWCustomOp):
         )
         return res_dict.get("LUTRAM", 0) + logic
 
-    def bram_efficiency_estimation(self, fpgapart):
+    def bram_efficiency_estimation(self, fpgapart: str) -> float:
         """return BRAM parameter storage efficiency for this node"""
         _, used_bits, capacity_bits = self._get_memory_estimate_details()
         if capacity_bits.get("BRAM", 0) == 0:
             return 1
         return used_bits["BRAM"] / capacity_bits["BRAM"]
 
-    def uram_efficiency_estimation(self, fpgapart):
+    def uram_efficiency_estimation(self, fpgapart: str) -> float:
         """return URAM parameter storage efficiency for this node."""
         # TODO: Versal URAM supports flexible bit widths (9/18/36/72) unlike
         # UltraScale+ which only supports 72-bit. This could improve efficiency
@@ -442,7 +465,7 @@ class Thresholding(HWCustomOp):
             return 1
         return used_bits["URAM"] / capacity_bits["URAM"]
 
-    def get_stage_thresholds(self, thresholds):
+    def get_stage_thresholds(self, thresholds: np.ndarray) -> list[np.ndarray]:
         """Split the thresholds into the per-stage memories of the binary search:
         stage s holds for each PE, at row*2^s + k, the separator (2k+1)*2^(M-1-s)-1
         of the channel in that row; separators beyond numSteps are zero. Returns
@@ -466,7 +489,7 @@ class Thresholding(HWCustomOp):
             ret.append(sel.reshape(pe, cf * 2**s))
         return ret
 
-    def make_runtime_weight_file(self, thresholds, weight_file_name):
+    def make_runtime_weight_file(self, thresholds: np.ndarray, weight_file_name: str) -> None:
         """Write the thresholds in the AXI-lite word layout of runtime-writeable
         thresholds, which the driver writes as is: threshold n of channel
         cf*PE + pe at word ((cf << clog2(PE)) + pe) << clog2(numSteps) | n, one
