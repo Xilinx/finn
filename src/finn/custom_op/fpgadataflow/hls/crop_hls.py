@@ -59,9 +59,11 @@ class Crop_hls(Crop, HLSBackend):
             #pragma HLS stream variable=dst0 depth=2
 
             move(in0_V, src0);
-            crop< H, W,	CF, CROP_N, CROP_E, CROP_S, CROP_W, TV>(src0, dst0);
-            move(dst0, out0_V);
-            """
+            """,
+            *self.kernel_object(
+                "finn::Crop<TV, H, W, CF, CROP_N, CROP_E, CROP_S, CROP_W>", "crop", ["src0", "dst0"]
+            ),
+            "move(dst0, out0_V);",
         ]
 
     def blackboxfunction(self) -> None:

@@ -3,13 +3,13 @@
 """HLS implementation of the DotProd layer: a dataflow composition of the
 finn-hlslib kernels
 
-    [crop<>] -> [pad<>] -> finn::InputGen -> finn::Dotp -> [finn::InputGen -> crop<>]
+    [finn::Crop] -> [finn::Pad] -> finn::InputGen -> finn::Dotp -> [finn::InputGen -> finn::Crop]
 
 configured by the layer's lowering: the input crop and pad stage, the read
 nest, the dot products with embedded or streamed weights, and the output
 reorder and crop of a transposed convolution. With several kernel positions
-per beat (DotProd.uses_window), window<>() serves the dot products instead
-of the read nest, and frame_window<>() cuts its beats into dot-product beats
+per beat (DotProd.uses_window), finn::Window serves the dot products instead
+of the read nest, and FrameWindow cuts its beats into dot-product beats
 (the width split) and marks the last beat of each dot product."""
 
 import math
@@ -30,30 +30,36 @@ from finn.util.window import Window
 
 _RESOURCE = {"auto": "ap_resource_dflt", "lut": "ap_resource_lut", "dsp": "ap_resource_dsp"}
 
-#: Frames the beats of window<>() for dotp(): a beat of KH x G kernel
+#: Frames the beats of finn::Window for finn::Dotp: a beat of KH x G kernel
 #: positions has the bit image of R dot-product beats, lowest first (the
 #: width split); every (S*R)-th dot-product beat completes a dot product.
 #: The beat waits in a register shifted by a dot-product beat per cycle.
 _FRAME_WINDOW = """
 template<unsigned  S, unsigned  R, typename  TO, typename  TI>
-void frame_window(hls::stream<TI> &src, hls::stream<flit_t<TO>> &dst) {
-#pragma HLS pipeline II=1 style=flp
+class FrameWindow {
 	static_assert(TI::width == R*TO::width, "A window beat must hold R dot-product beats.");
-	static ap_uint<TI::width>  beat;
-	static unsigned  r = 0;	// dot-product beat of the window beat
-	static unsigned  j = 0;	// window beat of the dot product
-#pragma HLS reset variable=r
-#pragma HLS reset variable=j
-	if(r != 0 || !src.empty()) {
-		if(r == 0)  beat = ap_uint<TI::width>(src.read());
-		bool const  next = r == R-1;
-		bool const  last = next && j == S-1;
-		dst.write(flit_t<TO>(last, TO(ap_uint<TO::width>(beat))));
-		if(R > 1)  beat >>= TO::width;
-		r = next? 0 : r+1;
-		if(next)  j = last? 0 : j+1;
+	ap_uint<TI::width>  beat;	// no reset: loaded at r = 0
+
+public:
+	struct {
+		unsigned  r = 0;	// dot-product beat of the window beat
+		unsigned  j = 0;	// window beat of the dot product
+	}  rst;
+
+	void execute(hls::stream<TI> &src, hls::stream<flit_t<TO>> &dst) {
+#pragma HLS pipeline II=1 style=flp
+#pragma HLS reset variable=rst
+		if(rst.r != 0 || !src.empty()) {
+			if(rst.r == 0)  beat = ap_uint<TI::width>(src.read());
+			bool const  next = rst.r == R-1;
+			bool const  last = next && rst.j == S-1;
+			dst.write(flit_t<TO>(last, TO(ap_uint<TO::width>(beat))));
+			if(R > 1)  beat >>= TO::width;
+			rst.r = next? 0 : rst.r+1;
+			if(next)  rst.j = last? 0 : rst.j+1;
+		}
 	}
-}
+};
 """
 
 
@@ -64,216 +70,209 @@ _COLBUF_WINDOW = """
 // sub-beats of G columns, (g*KH + kh)*SIMD + s as by window(). A column is
 // written into a free entry only; the end of a window frees the entries
 // before the next window, the end of a band the rest of the band. An II = 1
-// pipeline that stalls as a whole with the consumer, as window().
+// pipeline that stalls as a whole with the consumer, as finn::Window. The
+// buffers, the row buffers and the output register need no reset; the
+// sampling and serving state does (rst), and the entry pointers of the
+// buffers restart from rst.Init.
 template<
 	unsigned  H, unsigned  W, unsigned  KH, unsigned  KW, unsigned  SH, unsigned  SW,
 	unsigned  G, unsigned  NF, typename  TO, typename  TI
 >
-void colbuf_window(hls::stream<TI> &src, hls::stream<flit_t<TO>> &dst) {
-#pragma HLS pipeline II=1 style=flp
-	// a column written in one cycle is read in the next: no pipeline registers
-#pragma HLS latency max=1
-	constexpr unsigned  S = KW / G;
-	constexpr unsigned  OW = (W - KW)/SW + 1;
-	constexpr unsigned  D = S + (SW+G-1)/G;
-	constexpr unsigned  PIX = TI::width;
-	constexpr unsigned  COL = KH * PIX;
+class ColbufWindow {
+	static constexpr unsigned  S = KW / G;
+	static constexpr unsigned  OW = (W - KW)/SW + 1;
+	static constexpr unsigned  D = S + (SW+G-1)/G;
+	static constexpr unsigned  PIX = TI::width;
+	static constexpr unsigned  COL = KH * PIX;
 	static_assert(TO::width == G*COL, "A sub-beat must be a dot-product beat.");
 	static_assert((KW % G == 0) && (W >= KW) && (H >= KH), "Unsupported geometry.");
 	using  ptr_t = ap_uint<clog2(D+1)+1>;
 	using  wide_t = ap_uint<clog2(W+KW+G)+1>;
-	struct tag_t {};
 
 	// band columns of buffer r (W/G + (r < W%G)): as distances and ring steps
-	auto const  band_cols = [](unsigned  r) -> unsigned { return  W/G + (r < W%G); };
+	static constexpr unsigned  band_cols(unsigned  r) { return  W/G + (r < W%G); }
 
 	//=== Sampling: the incoming beat
-	constexpr unsigned  ROW_FIRST = KH-1;
-	constexpr unsigned  ROW_LAST = (H-1 - ROW_FIRST) % SH == 0? 0 : SH - (H-1 - ROW_FIRST) % SH;
-	constexpr unsigned  ROW_MAX = ROW_FIRST > SH-1? ROW_FIRST : SH-1;
-	static ap_int<1+clog2(W-1)>  X = W-2;
-	static ap_int<1+clog2(H-1)>  Y = H-2;
-	static ap_int<1+clog2(ROW_MAX)>  RowGrid = int(ROW_FIRST)-1;
-	static ap_uint<clog2(G)+1>  R = 0;
-#pragma HLS reset variable=X
-#pragma HLS reset variable=Y
-#pragma HLS reset variable=RowGrid
-#pragma HLS reset variable=R
+	static constexpr unsigned  ROW_FIRST = KH-1;
+	static constexpr unsigned  ROW_REM = (H-1 - ROW_FIRST) % SH;
+	static constexpr unsigned  ROW_LAST = ROW_REM == 0? 0 : SH - ROW_REM;
+	static constexpr unsigned  ROW_MAX = ROW_FIRST > SH-1? ROW_FIRST : SH-1;
+	static constexpr unsigned  LINES_PAD = KH > 1? KH-1 : 1;	// no arrays of size 0
+	static constexpr window_ram_e  ROWS = window_detail::ram_style(window_ram_e::AUTO, W, PIX);
+	window_detail::RowBuffers<ROWS, ap_uint<PIX>, LINES_PAD, W>  rows;
 
-	//=== Column buffers
-	static ap_uint<COL>  Mem[G][D];
+	//=== Column buffers, their entry pointers set from rst.Init
+	ap_uint<COL>  Mem[G][D];
+	ptr_t  WrPtr[G];
+	ptr_t  Free[G];
+	ptr_t  RdBand[G];
+	ptr_t  Ptr[G];
+	ptr_t  Cur[G];
+
+	ap_uint<TO::width>  ODat;
+	bool  OLast;	// with ODat, valid by rst.OVld
+
+public:
+	struct {
+		ap_int<1+clog2(W-1)>  X = W-2;
+		ap_int<1+clog2(H-1)>  Y = H-2;
+		ap_int<1+clog2(ROW_MAX)>  RowGrid = int(ROW_FIRST)-1;
+		ap_uint<clog2(G)+1>  R = 0;
+		ap_uint<clog2(W)>  RowPtr = 0;	// ring pointer of the row buffers
+		bool  Init = true;
+		wide_t  WCnt = 0;	// columns written of the write band
+		bool  WPar = false;
+		// ... as of the iteration before: a column is read no earlier than
+		// two iterations after its write, which the pipeline may complete late
+		wide_t  WCntD = 0;
+		bool  WParD = false;
+		//=== Serving
+		ap_uint<clog2(OW)+1>  Ow = 0;
+		wide_t  W0 = 0;
+		wide_t  Q = 0;
+		ap_uint<clog2(G)+1>  M = 0;
+		ap_uint<clog2(NF)+1>  N = 0;
+		ap_uint<clog2(S)+1>  J = 0;
+		bool  RPar = false;
+		bool  OVld = false;
+	}  rst;
+
+	void execute(hls::stream<TI> &src, hls::stream<flit_t<TO>> &dst) {
+#pragma HLS pipeline II=1 style=flp
+		// a column written in one cycle is read in the next: no pipeline registers
+#pragma HLS latency max=1
+#pragma HLS reset variable=rst
 #pragma HLS array_partition variable=Mem complete dim=1
 #pragma HLS bind_storage variable=Mem type=ram_s2p impl=lutram
 #pragma HLS dependence variable=Mem inter false
 #pragma HLS dependence variable=Mem intra false
-#pragma HLS reset variable=Mem off
-	static ptr_t  WrPtr[G];
-	static ptr_t  Free[G];
-	static ptr_t  RdBand[G];
-	static ptr_t  Ptr[G];
-	static ptr_t  Cur[G];
-	static bool  Init = true;
 #pragma HLS array_partition variable=WrPtr complete
 #pragma HLS array_partition variable=Free complete
 #pragma HLS array_partition variable=RdBand complete
 #pragma HLS array_partition variable=Ptr complete
 #pragma HLS array_partition variable=Cur complete
-#pragma HLS reset variable=Init
-	static wide_t  WCnt = 0;	// columns written of the write band
-	static bool  WPar = false;
-	// ... as of the iteration before: a column is read no earlier than two
-	// iterations after its write, which the pipeline may complete late
-	static wide_t  WCntD = 0;
-	static bool  WParD = false;
-#pragma HLS reset variable=WCnt
-#pragma HLS reset variable=WPar
-#pragma HLS reset variable=WCntD
-#pragma HLS reset variable=WParD
-
-	//=== Serving
-	static ap_uint<clog2(OW)+1>  Ow = 0;
-	static wide_t  W0 = 0;
-	static wide_t  Q = 0;
-	static ap_uint<clog2(G)+1>  M = 0;
-	static ap_uint<clog2(NF)+1>  N = 0;
-	static ap_uint<clog2(S)+1>  J = 0;
-	static bool  RPar = false;
-	static bool  OVld = false;
-	static bool  OLast = false;
-	static ap_uint<TO::width>  ODat;
-#pragma HLS reset variable=Ow
-#pragma HLS reset variable=W0
-#pragma HLS reset variable=Q
-#pragma HLS reset variable=M
-#pragma HLS reset variable=N
-#pragma HLS reset variable=J
-#pragma HLS reset variable=RPar
-#pragma HLS reset variable=OVld
-#pragma HLS reset variable=ODat off
-
-	if(Init) {
-		for(unsigned  r = 0; r < G; r++) {
-#pragma HLS unroll
-			WrPtr[r] = 0;  Free[r] = D;  RdBand[r] = 0;  Ptr[r] = 0;  Cur[r] = 0;
-		}
-		Init = false;
-	}
-
-	// Blocking: the pipeline stalls with the consumer.
-	if(OVld)  dst.write(flit_t<TO>(OLast, TO(ODat)));
-
-	// Load the next sub-beat once its G columns are written.
-	bool const  last_j = J == S-1;
-	bool const  last_n = N == NF-1;
-	bool const  last_w = Ow == OW-1;
-	bool const  load = (WParD != RPar) || (W0 + (J+1)*G <= WCntD);
-	WCntD = WCnt;
-	WParD = WPar;
-	ap_uint<clog2(G)+2> const  m_sum = M + SW%G;
-	bool const  m_carry = m_sum >= G;
-	using  res_t = ap_uint<clog2(G)+1>;	// a column mod G
-	res_t const  m_nxt = m_carry? res_t(m_sum - G) : res_t(m_sum);
-	wide_t const  q_nxt = Q + SW/G + m_carry;
-	ptr_t  freed[G];
-#pragma HLS array_partition variable=freed complete
-	ap_uint<COL>  rd[G];
-#pragma HLS array_partition variable=rd complete
-	for(unsigned  r = 0; r < G; r++) {
-#pragma HLS unroll
-		rd[r] = Mem[r][Cur[r]];
-		ptr_t const  base = ptr_t(Q + (r < M));
-		ptr_t const  delta = ptr_t(q_nxt + (r < m_nxt)) - base;
-		ptr_t const  rest = ptr_t(band_cols(r)) - base;
-		bool const  win_end = load && last_j && last_n;
-		freed[r] = !win_end? ptr_t(0) : last_w? rest : delta;
-		if(load) {
-			if(!last_j)  Cur[r] = Cur[r] == D-1? ptr_t(0) : ptr_t(Cur[r] + 1);
-			else if(!last_n)  Cur[r] = Ptr[r];
-			else {
-				ptr_t const  step = last_w? ptr_t(band_cols(r) % D) : delta;
-				ptr_t const  from = last_w? RdBand[r] : Ptr[r];
-				ptr_t const  p = from + step >= D? ptr_t(from + step - D) : ptr_t(from + step);
-				if(last_w)  RdBand[r] = p;
-				Ptr[r] = p;
-				Cur[r] = p;
-			}
-		}
-	}
-	if(load) {
-		for(unsigned  g = 0; g < G; g++) {
-#pragma HLS unroll
-			unsigned const  sum = unsigned(M) + g;
-			unsigned const  sel = sum >= G? sum - G : sum;
-			ODat(g*COL + COL-1, g*COL) = rd[sel];
-		}
-		OLast = last_j;
-		if(!last_j)  J++;
-		else {
-			J = 0;
-			if(!last_n)  N++;
-			else {
-				N = 0;
-				if(!last_w) {
-					Ow++;
-					W0 += SW;
-					Q = q_nxt;
-					M = m_nxt;
-				}
-				else {
-					Ow = 0;
-					W0 = 0;
-					Q = 0;
-					M = 0;
-					RPar = !RPar;
-				}
-			}
-		}
-	}
-	OVld = load;
-
-	// Take an input beat, a column of a band only into a free entry.
-	bool const  in_row = RowGrid < 0;
-	ap_uint<clog2(G)+1> const  r_in = R;
-	bool  take = false;
-	TI  x;
-	if((!in_row || (Free[R] != 0)) && src.read_nb(x)) {
-		bool const  last_x = X < 0;
-		bool const  last_y = Y < 0;
-		constexpr unsigned  LINES_PAD = KH > 1? KH-1 : 1;	// no arrays of size 0
-		ap_uint<PIX>  v[LINES_PAD+1];
-		v[0] = ap_uint<PIX>(x);
-		constexpr window_ram_e  ROWS = window_detail::ram_style(window_ram_e::AUTO, W, PIX);
-		using  rows_t = window_detail::row_buffers<ROWS>;
-		if(KH > 1)  rows_t::template step<tag_t, ap_uint<PIX>, LINES_PAD, W>(v);
-		ap_uint<COL>  c;
-		for(unsigned  kh = 0; kh < KH; kh++) {
-#pragma HLS unroll
-			c(kh*PIX + PIX-1, kh*PIX) = v[KH-1-kh];
-		}
-		if(in_row) {
+		if(rst.Init) {
 			for(unsigned  r = 0; r < G; r++) {
 #pragma HLS unroll
-				if(R == r) {
-					Mem[r][WrPtr[r]] = c;
-					WrPtr[r] = WrPtr[r] == D-1? ptr_t(0) : ptr_t(WrPtr[r] + 1);
+				WrPtr[r] = 0;  Free[r] = D;  RdBand[r] = 0;  Ptr[r] = 0;  Cur[r] = 0;
+			}
+			rst.Init = false;
+		}
+
+		// Blocking: the pipeline stalls with the consumer.
+		if(rst.OVld)  dst.write(flit_t<TO>(OLast, TO(ODat)));
+
+		// Load the next sub-beat once its G columns are written.
+		bool const  last_j = rst.J == S-1;
+		bool const  last_n = rst.N == NF-1;
+		bool const  last_w = rst.Ow == OW-1;
+		bool const  load = (rst.WParD != rst.RPar) || (rst.W0 + (rst.J+1)*G <= rst.WCntD);
+		rst.WCntD = rst.WCnt;
+		rst.WParD = rst.WPar;
+		ap_uint<clog2(G)+2> const  m_sum = rst.M + SW%G;
+		bool const  m_carry = m_sum >= G;
+		using  res_t = ap_uint<clog2(G)+1>;	// a column mod G
+		res_t const  m_nxt = m_carry? res_t(m_sum - G) : res_t(m_sum);
+		wide_t const  q_nxt = rst.Q + SW/G + m_carry;
+		ptr_t  freed[G];
+#pragma HLS array_partition variable=freed complete
+		ap_uint<COL>  rd[G];
+#pragma HLS array_partition variable=rd complete
+		for(unsigned  r = 0; r < G; r++) {
+#pragma HLS unroll
+			rd[r] = Mem[r][Cur[r]];
+			ptr_t const  base = ptr_t(rst.Q + (r < rst.M));
+			ptr_t const  delta = ptr_t(q_nxt + (r < m_nxt)) - base;
+			ptr_t const  rest = ptr_t(band_cols(r)) - base;
+			bool const  win_end = load && last_j && last_n;
+			freed[r] = !win_end? ptr_t(0) : last_w? rest : delta;
+			if(load) {
+				if(!last_j)  Cur[r] = Cur[r] == D-1? ptr_t(0) : ptr_t(Cur[r] + 1);
+				else if(!last_n)  Cur[r] = Ptr[r];
+				else {
+					ptr_t const  step = last_w? ptr_t(band_cols(r) % D) : delta;
+					ptr_t const  from = last_w? RdBand[r] : Ptr[r];
+					ptr_t const  p = from + step >= D? ptr_t(from + step - D) : ptr_t(from + step);
+					if(last_w)  RdBand[r] = p;
+					Ptr[r] = p;
+					Cur[r] = p;
 				}
 			}
-			take = true;
-			WCnt = last_x? wide_t(0) : wide_t(WCnt + 1);
-			if(last_x)  WPar = !WPar;
 		}
-		X += last_x? int(W)-1 : -1;
-		R = (last_x || (R == G-1))? ap_uint<clog2(G)+1>(0) : ap_uint<clog2(G)+1>(R + 1);
-		if(last_x) {
-			Y += last_y? int(H)-1 : -1;
-			RowGrid += last_y? int(ROW_FIRST) - int(ROW_LAST) : in_row? int(SH)-1 : -1;
-		}
-	}
-	for(unsigned  r = 0; r < G; r++) {
+		if(load) {
+			for(unsigned  g = 0; g < G; g++) {
 #pragma HLS unroll
-		Free[r] = Free[r] - (take && (r_in == r)) + freed[r];
+				unsigned const  sum = unsigned(rst.M) + g;
+				unsigned const  sel = sum >= G? sum - G : sum;
+				ODat(g*COL + COL-1, g*COL) = rd[sel];
+			}
+			OLast = last_j;
+			if(!last_j)  rst.J++;
+			else {
+				rst.J = 0;
+				if(!last_n)  rst.N++;
+				else {
+					rst.N = 0;
+					if(!last_w) {
+						rst.Ow++;
+						rst.W0 += SW;
+						rst.Q = q_nxt;
+						rst.M = m_nxt;
+					}
+					else {
+						rst.Ow = 0;
+						rst.W0 = 0;
+						rst.Q = 0;
+						rst.M = 0;
+						rst.RPar = !rst.RPar;
+					}
+				}
+			}
+		}
+		rst.OVld = load;
+
+		// Take an input beat, a column of a band only into a free entry.
+		bool const  in_row = rst.RowGrid < 0;
+		ap_uint<clog2(G)+1> const  r_in = rst.R;
+		bool  take = false;
+		TI  x;
+		if((!in_row || (Free[rst.R] != 0)) && src.read_nb(x)) {
+			bool const  last_x = rst.X < 0;
+			bool const  last_y = rst.Y < 0;
+			ap_uint<PIX>  v[LINES_PAD+1];
+			v[0] = ap_uint<PIX>(x);
+			if(KH > 1)  rows.step(rst.RowPtr, v);
+			ap_uint<COL>  c;
+			for(unsigned  kh = 0; kh < KH; kh++) {
+#pragma HLS unroll
+				c(kh*PIX + PIX-1, kh*PIX) = v[KH-1-kh];
+			}
+			if(in_row) {
+				for(unsigned  r = 0; r < G; r++) {
+#pragma HLS unroll
+					if(rst.R == r) {
+						Mem[r][WrPtr[r]] = c;
+						WrPtr[r] = WrPtr[r] == D-1? ptr_t(0) : ptr_t(WrPtr[r] + 1);
+					}
+				}
+				take = true;
+				rst.WCnt = last_x? wide_t(0) : wide_t(rst.WCnt + 1);
+				if(last_x)  rst.WPar = !rst.WPar;
+			}
+			rst.X += last_x? int(W)-1 : -1;
+			using  r_t = ap_uint<clog2(G)+1>;
+			rst.R = (last_x || (rst.R == G-1))? r_t(0) : r_t(rst.R + 1);
+			if(last_x) {
+				rst.Y += last_y? int(H)-1 : -1;
+				rst.RowGrid += last_y? int(ROW_FIRST) - int(ROW_LAST) : in_row? int(SH)-1 : -1;
+			}
+		}
+		for(unsigned  r = 0; r < G; r++) {
+#pragma HLS unroll
+			Free[r] = Free[r] - (take && (r_in == r)) + freed[r];
+		}
 	}
-}
+};
 """
 
 
@@ -399,7 +398,7 @@ class DotProd_hls(DotProd, HLSBackend):
         return bits if bits > AGGREGATE_MAX_W else 0
 
     def _pad_value(self, tin: str) -> str:
-        """The pad element as a constructor argument, empty for zeros."""
+        """The pad element as an argument of finn::Pad::execute(), empty for zeros."""
         value = int(self.get_nodeattr("PadValue"))
         if value == 0:
             return ""
@@ -408,7 +407,7 @@ class DotProd_hls(DotProd, HLSBackend):
         word = 0
         for i in range(e):
             word |= (value & ((1 << bits) - 1)) << (i * bits)
-        return ', %s(ap_uint<%d>("0x%s", 16))' % (tin, e * bits, to_hex([word], e * bits)[0])
+        return '%s(ap_uint<%d>("0x%s", 16))' % (tin, e * bits, to_hex([word], e * bits)[0])
 
     @staticmethod
     def _nest_args(nest: Nest) -> str:
@@ -472,50 +471,51 @@ class DotProd_hls(DotProd, HLSBackend):
         crop, pad = _split_border(lw.pad)
         if crop.any():
             dst = stream(t["in"], "cropped")
-            lines.append(
-                "crop<%d, %d, %d, %d, %d, %d, %d>(%s, %s);"
-                % (h, w, cf, crop.top, crop.right, crop.bottom, crop.left, src, dst)
+            cls = "finn::Crop<%s, %d, %d, %d, %d, %d, %d, %d>" % (
+                t["in"],
+                h,
+                w,
+                cf,
+                crop.top,
+                crop.right,
+                crop.bottom,
+                crop.left,
             )
+            lines += self.kernel_object(cls, "in_crop", [src, dst])
             h, w, src = h - crop.top - crop.bottom, w - crop.left - crop.right, dst
         if pad.any():
             dst = stream(t["in"], "padded")
-            lines.append(
-                "pad<%d, %d, %d, %d, %d, %d, %d, 1, 1, true>(%s, %s%s);"
-                % (
-                    h,
-                    w,
-                    cf,
-                    pad.top,
-                    pad.right,
-                    pad.bottom,
-                    pad.left,
-                    src,
-                    dst,
-                    self._pad_value(t["in"]),
-                )
+            cls = "finn::Pad<%s, %d, %d, %d, %d, %d, %d, %d, 1, 1, true>" % (
+                t["in"],
+                h,
+                w,
+                cf,
+                pad.top,
+                pad.right,
+                pad.bottom,
+                pad.left,
             )
+            value = self._pad_value(t["in"])
+            lines += self.kernel_object(cls, "pad", [src, dst] + ([value] if value else []))
             src = dst
 
         # read nest, or window and framing
         feed = stream("flit_t<%s>" % t["feed"], "feed")
         if self.uses_window() and self.get_window().colbuf:
             win = self.get_window()
-            lines.append(
-                "colbuf_window<%d, %d, %d, %d, %d, %d, %d, %d, %s>(%s, %s);"
-                % (
-                    win.h,
-                    win.w,
-                    win.kh,
-                    win.kw,
-                    win.sh,
-                    win.sw,
-                    win.cols,
-                    win.nf,
-                    t["feed"],
-                    src,
-                    feed,
-                )
+            cls = "ColbufWindow<%d, %d, %d, %d, %d, %d, %d, %d, %s, %s>" % (
+                win.h,
+                win.w,
+                win.kh,
+                win.kw,
+                win.sh,
+                win.sw,
+                win.cols,
+                win.nf,
+                t["feed"],
+                t["in"],
             )
+            lines += self.kernel_object(cls, "colbuf", [src, feed])
         elif self.uses_window():
             win = self.get_window()
             beat = "tensor<%s, %d, %d, %d, %d>" % (
@@ -526,29 +526,25 @@ class DotProd_hls(DotProd, HLSBackend):
                 self.get_elem_channels(),
             )
             dst = stream(beat, "windows")
-            lines.append(
-                "window<%d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d>(%s, %s);"
-                % (
-                    win.h,
-                    win.w,
-                    win.cf,
-                    win.kh,
-                    win.kw,
-                    win.sh,
-                    win.sw,
-                    win.dh,
-                    win.dw,
-                    win.lanes,
-                    win.cols,
-                    win.nf,
-                    src,
-                    dst,
-                )
+            cls = "finn::Window<%s, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d>" % (
+                t["TI"],
+                self.get_elem_channels(),
+                win.h,
+                win.w,
+                win.cf,
+                win.kh,
+                win.kw,
+                win.sh,
+                win.sw,
+                win.dh,
+                win.dw,
+                win.lanes,
+                win.cols,
+                win.nf,
             )
-            lines.append(
-                "frame_window<%d, %d, %s>(%s, %s);"
-                % (win.subbeats, win.split, t["feed"], dst, feed)
-            )
+            lines += self.kernel_object(cls, "win", [src, dst])
+            cls = "FrameWindow<%d, %d, %s, %s>" % (win.subbeats, win.split, t["feed"], beat)
+            lines += self.kernel_object(cls, "framing", [dst, feed])
         else:
             nest = self._nest_args(lw.read_nest(simd, pe))
             cls = "finn::InputGen<%s, %s>" % (t["feed"], nest)
@@ -579,10 +575,17 @@ class DotProd_hls(DotProd, HLSBackend):
         if lw.crop.any():
             oh, ow, mh = lw.out_full_shape
             c = lw.crop
-            lines.append(
-                "crop<%d, %d, %d, %d, %d, %d, %d>(%s, out0_V);"
-                % (oh, ow, mh // pe, c.top, c.right, c.bottom, c.left, src)
+            cls = "finn::Crop<%s, %d, %d, %d, %d, %d, %d, %d>" % (
+                t["out"],
+                oh,
+                ow,
+                mh // pe,
+                c.top,
+                c.right,
+                c.bottom,
+                c.left,
             )
+            lines += self.kernel_object(cls, "out_crop", [src, "out0_V"])
         self.code_gen_dict["$DOCOMPUTE$"] = lines
 
     def blackboxfunction(self) -> None:

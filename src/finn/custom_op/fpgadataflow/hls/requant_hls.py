@@ -26,7 +26,7 @@ class Requant_hls(Requant, HLSBackend):
 
     Computes: clip(round(x * scale + bias), min, max)
 
-    Delegates to Requant_Batch from finn-hlslib (function-pipelined).
+    Runs finn::Requant of finn-hlslib (function-pipelined).
     Scale and bias are embedded as RequantParams in a generated header file.
     """
 
@@ -116,9 +116,10 @@ class Requant_hls(Requant, HLSBackend):
         ]
 
     def docompute(self) -> None:
-        self.code_gen_dict["$DOCOMPUTE$"] = [
-            "Requant_Batch<NumChannels1, PE1, MIN_VAL, MAX_VAL>" "(in0_V, out0_V, rq_params);"
-        ]
+        cls = "finn::Requant<NumChannels1, PE1, MIN_VAL, MAX_VAL, TI, TO>"
+        self.code_gen_dict["$DOCOMPUTE$"] = self.kernel_object(
+            cls, "requant", ["in0_V", "out0_V", "rq_params"]
+        )
 
     def blackboxfunction(self) -> None:
         pe = self.get_nodeattr("PE")

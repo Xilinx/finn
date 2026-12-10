@@ -51,7 +51,8 @@ class LayerNorm_hls(LayerNorm, HLSBackend):
         ]
 
     def docompute(self) -> None:
-        self.code_gen_dict["$DOCOMPUTE$"] = ["layernorm<N>(in0_V, out0_V);"]
+        cls = "finn::LayerNorm<N, TI, TO, SIMD>"
+        self.code_gen_dict["$DOCOMPUTE$"] = self.kernel_object(cls, "ln", ["in0_V", "out0_V"])
 
     def blackboxfunction(self) -> None:
         self.code_gen_dict["$BLACKBOXFUNCTION$"] = [

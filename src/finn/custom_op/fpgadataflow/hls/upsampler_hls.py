@@ -71,9 +71,13 @@ class UpsampleNearestNeighbour_hls(UpsampleNearestNeighbour, HLSBackend):
         ]
 
     def docompute(self) -> None:
-        self.code_gen_dict["$DOCOMPUTE$"] = [
-            """upsample_nn<HI, HO, WI, WO, CF, CF>(in0_V, out0_V);"""
-        ]
+        # the stream type of blackboxfunction
+        t = "tensor<%s,%d>" % (
+            hls_datatype_str(self.get_input_datatype()),
+            self.get_folded_input_shape()[-1],
+        )
+        cls = "finn::UpsampleNN<%s, HI, HO, WI, WO, CF, CF>" % t
+        self.code_gen_dict["$DOCOMPUTE$"] = self.kernel_object(cls, "upsample", ["in0_V", "out0_V"])
 
     def blackboxfunction(self) -> None:
         input_elem_hls_type = hls_datatype_str(self.get_input_datatype())

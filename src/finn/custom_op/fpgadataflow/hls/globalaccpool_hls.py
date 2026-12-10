@@ -94,9 +94,8 @@ class GlobalAccPool_hls(GlobalAccPool, HLSBackend):
         pe = self.get_nodeattr("PE")
         odt = self.get_output_datatype()
         o_tensor_dt = "tensor<%s, %d>" % (hls_datatype_str(odt), pe)
-        self.code_gen_dict["$DOCOMPUTE$"] = [
-            "pool_global<SumPool<%s>, CF, PIXELS>(in0_V, out0_V);" % (o_tensor_dt)
-        ]
+        cls = "finn::PoolGlobal<SumPool<%s>, CF, PIXELS>" % o_tensor_dt
+        self.code_gen_dict["$DOCOMPUTE$"] = self.kernel_object(cls, "pool", ["in0_V", "out0_V"])
 
     def timeout_value(self) -> None:
         """pool_global is function-pipelined and processes one input per call.

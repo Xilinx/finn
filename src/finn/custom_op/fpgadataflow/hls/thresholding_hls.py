@@ -53,7 +53,7 @@ from finn.util.data_packing import (
 
 
 class Thresholding_hls(Thresholding, HLSBackend):
-    """Thresholding by the pipelined binary search of finn-hlslib (thresholding<>
+    """Thresholding by the pipelined binary search of finn-hlslib (finn::Thresholding
     in thresholding.hpp), the HLS counterpart of Thresholding_rtl: per-stage
     threshold memories inside the kernel, optionally runtime-writeable through
     AXI-lite in the address layout of Thresholding_rtl."""
@@ -318,12 +318,11 @@ class Thresholding_hls(Thresholding, HLSBackend):
             ]
 
     def docompute(self) -> None:
-        streams = "in0_V, out0_V"
+        streams = ["in0_V", "out0_V"]
         if self.get_nodeattr("runtime_writeable_weights"):
-            streams += ", cfg_V, rsp_V"
-        self.code_gen_dict["$DOCOMPUTE$"] = [
-            "thresholding<N1, C1, TT1, thresh_init, BIAS1, 1, DEPTH_TRIGGER_BRAM1>(%s);" % streams
-        ]
+            streams += ["cfg_V", "rsp_V"]
+        cls = "finn::Thresholding<N1, C1, PE1, TT1, thresh_init, BIAS1, 1, DEPTH_TRIGGER_BRAM1>"
+        self.code_gen_dict["$DOCOMPUTE$"] = self.kernel_object(cls, "thresh", streams)
 
     def dataoutstrm(self) -> None:
         code_gen_dir = self.get_nodeattr("code_gen_dir_cppsim")

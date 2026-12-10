@@ -94,14 +94,15 @@ class HWTopK_hls(HWTopK, HLSBackend):
         self.code_gen_dict["$DEFINES$"] = []
 
     def docompute(self) -> None:
-        # PE and the input/output element types are inferred from the stream
-        # types tensor<TI, PE> / tensor<TO, 1> declared by strm_decl/blackboxfunction
-        self.code_gen_dict["$DOCOMPUTE$"] = [
-            "topk<{}, {}>(in0_V, out0_V);".format(
-                self.get_nodeattr("Labels"),
-                self.get_nodeattr("K"),
-            )
-        ]
+        # the stream types tensor<TI, PE> / tensor<TO, 1> of strm_decl/blackboxfunction
+        cls = "finn::TopK<%d, %d, %s, %d, %s>" % (
+            self.get_nodeattr("Labels"),
+            self.get_nodeattr("K"),
+            hls_datatype_str(self.get_input_datatype()),
+            self.get_nodeattr("PE"),
+            hls_datatype_str(self.get_output_datatype()),
+        )
+        self.code_gen_dict["$DOCOMPUTE$"] = self.kernel_object(cls, "topk", ["in0_V", "out0_V"])
 
     def timeout_value(self) -> None:
         """topk is function-pipelined and processes one input per call.
