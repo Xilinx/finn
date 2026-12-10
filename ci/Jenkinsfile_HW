@@ -85,6 +85,11 @@ static final int HW_TEST_INACTIVITY_MINUTES = 15
 @Field
 static final int HW_CLEANUP_INACTIVITY_MINUTES = 5
 
+// Room a shard needs beyond its unpacked zip: every sh step writes its script
+// under the workspace's @tmp, so a full disk fails steps that write nothing else.
+@Field
+static final int HW_UNPACK_HEADROOM_MB = 100
+
 // Post-reboot agent readiness. `shutdown -r +1` leaves the agent up for about a
 // minute, so the wait must see it drop before trusting it being back.
 @Field
@@ -733,6 +738,7 @@ void runHwTest(Map row, String testType) {
     cleanBoardWorkdir(row.board as String)
     String zipName = "${row.board}.zip"
     unstash name: hwZipStashName(testType, row.board as String)
+    makeRoomToUnpack(row.board as String, testType, zipName)
     sh "unzip -o ${shellQuote(zipName)}"
     dir("${row.board}") {
       unstash name: 'bnn_test_files'
@@ -744,6 +750,76 @@ void runHwTest(Map row, String testType) {
       }
     }
   }
+}
+
+// Runs in the test type's directory. A board keeps each test type's unpacked zip
+// for debugging until that type runs again, which a small SD card cannot hold, so
+// the others are removed only when this zip would not fit beside them.
+// HW_TEST_TYPE_LABELS names every test type, also those TEST_TYPE_FILTER leaves out.
+// Each removal is one rm of ../<type>/<board> and its zip from here, not a dir()
+// into the other type's directory, which would follow a link.
+void makeRoomToUnpack(String board, String testType, String zipName) {
+  int status = unpackRoomStatus(board, zipName)
+  if (status == 0) { return }
+  if (status != 3) {
+    echo "[hw] ${board}: could not measure the room ${zipName} needs (exit ${status}), " +
+         "unpacking anyway"
+    return
+  }
+  List<String> removed = []
+  (HW_TEST_TYPE_LABELS.keySet() as List).each { other ->
+    if (other != testType && siblingRemovalStatus(board, other as String) == 0) {
+      cleanBoardWorkdir("../${other}/${board}")
+      removed << (other as String)
+    }
+  }
+  String why = "[hw] ${board}: too little free space to unpack ${testType}"
+  if (!removed) {
+    echo "${why}, and no other test type's files to remove"
+    return
+  }
+  echo "${why}, removed the unpacked ${removed.join(', ')} left by earlier runs"
+  if (unpackRoomStatus(board, zipName) == 3) {
+    echo "${why}, even without the other test types' files"
+  }
+}
+
+// 0 when ../<other>/<board> or its zip is there to remove, 1 when neither is, else
+// refused with the reason logged. The job never links these directories, so a
+// link, or a directory that resolves to this one or out of the workspace, is
+// someone else's data and is left alone rather than failing the shard.
+int siblingRemovalStatus(String board, String other) {
+  return sh(returnStatus: true,
+            script: "set -- ${shellQuote(board)} ${shellQuote(other)}\n" + '''
+board=$1
+d="../$2"
+b="$d/$board"
+refuse() { echo "[hw] $board: not removing $b: $1"; exit 2; }
+if [ -L "$d" ]; then refuse "$d is a symbolic link"; fi
+[ -e "$b" ] || [ -L "$b" ] || [ -e "$b.zip" ] || [ -L "$b.zip" ] || exit 1
+if [ -L "$b" ]; then refuse "it is a symbolic link"; fi
+[ -n "$WORKSPACE" ] || refuse "WORKSPACE is not set"
+workspace=$(cd -P -- "$WORKSPACE" && pwd -P) || refuse "cannot resolve the workspace"
+here=$(pwd -P)
+there=$(cd -P -- "$d" && pwd -P) || refuse "cannot resolve $d"
+if [ "$there" = "$here" ]; then refuse "$d resolves to this test type's directory"; fi
+case "$there" in
+  "$workspace"/*) ;;
+  *) refuse "$d resolves to $there, outside the workspace $workspace" ;;
+esac
+''')
+}
+
+// 0 when zipName fits in the free space here, 3 when it does not, else unknown.
+int unpackRoomStatus(String board, String zipName) {
+  return sh(returnStatus: true, script: """python3 - ${shellQuote(zipName)} <<'EOF'
+import shutil, sys, zipfile
+need = sum(i.file_size for i in zipfile.ZipFile(sys.argv[1]).infolist())
+need += ${HW_UNPACK_HEADROOM_MB} << 20
+free = shutil.disk_usage(".").free
+print("[hw] ${board}: %s needs %d MiB, %d MiB free" % (sys.argv[1], need >> 20, free >> 20))
+sys.exit(3 if need > free else 0)
+EOF""")
 }
 
 // Prepended to run-tests.sh. Failed board setup otherwise surfaces deep in a
