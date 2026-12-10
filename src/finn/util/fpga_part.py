@@ -101,7 +101,9 @@ def query_architecture(fpgapart: str) -> str | None:
     """Ask Vivado for the ``ARCHITECTURE`` of ``fpgapart``. None if Vivado is
     not available or does not know the part. The query runs on this host
     (``FINN_USE_LSF=0`` for the compute-farm wrapper): it is a few seconds of
-    Tcl, not worth a farm job."""
+    Tcl, not worth a farm job, and its temporary directory is host-local.
+    BASH_ENV is dropped for it: a farm kit's enable.sh, sourced through
+    BASH_ENV by every bash process, sets FINN_USE_LSF=1 again in the wrapper."""
     # imported here: launcher imports this package's vivado module
     from finn.util.launcher import (  # noqa: PLC0415
         ToolUnavailable,
@@ -121,7 +123,10 @@ def query_architecture(fpgapart: str) -> str | None:
             run = run_process(
                 [vivado, "-mode", "batch", "-nolog", "-nojournal", "-notrace", "-source", tcl],
                 cwd=tmp,
-                env={**os.environ, "FINN_USE_LSF": "0"},
+                env={
+                    **{k: v for k, v in os.environ.items() if k != "BASH_ENV"},
+                    "FINN_USE_LSF": "0",
+                },
                 timeout=600,
             )
         except (OSError, subprocess.SubprocessError) as e:
