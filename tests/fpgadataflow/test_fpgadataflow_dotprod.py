@@ -25,6 +25,7 @@ from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
 from typing import Any
 
 import finn.core.onnx_exec as oxe
+from finn.custom_op.fpgadataflow import hlsbackend
 from finn.custom_op.fpgadataflow.dotprod import DotProd
 from finn.custom_op.fpgadataflow.hls.dotprod_hls import ap_int_max_w_streamed
 from finn.transformation.bipolar_to_xnor import ConvertBipolarToXnorPopcount
@@ -36,9 +37,11 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
+from finn.util import releases
 from finn.util.dotp_lowering import ConvLowering
+from finn.util.launcher import expected_release
 from finn.util.weight_layout import WeightLayout
-from finn_test_helpers import assert_hls_ii
+from finn_test_helpers import assert_hls_ii, assert_midstream_reset
 
 PART = "xczu7ev-ffvc1156-2-e"  # DSP48E2
 PART_DSP58 = "xcvc1902-vsva2197-2MP-e-S"
@@ -500,3 +503,37 @@ def test_fpgadataflow_dotprod_legacy_simd(name: str) -> None:
     bound = 1.01 if win.colbuf else 1.05
     assert legacy <= inst.get_exp_cycles() <= bound * legacy, (inst.get_exp_cycles(), legacy)
     _check(model, inp, y, "rtlsim")
+
+
+# (layer, mem_mode, reset): a reset in the middle of a frame, for the HLS
+# kernel objects: the replay (fc), the read nest with depthwise lanes and the
+# output reorder (deconv). reset "release" resets them from the top where the
+# release needs it (FINN_RESET, releases "member-reset"), "class" leaves it to
+# their own reset pragmas alone.
+RESET_CASES = [
+    ("fc", "internal_embedded", "release"),
+    ("depthwise", "internal_embedded", "release"),
+    ("deconv", "internal_decoupled", "release"),
+    ("fc", "internal_embedded", "class"),
+]
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.vivado
+@pytest.mark.slow
+@pytest.mark.parametrize("case", RESET_CASES, ids=["-".join(c) for c in RESET_CASES])
+def test_fpgadataflow_dotprod_hls_midstream_reset(case: tuple[str, str, str], monkeypatch) -> None:
+    """DotProd_hls restarts cleanly from a reset in the middle of a frame. With
+    the reset left to the kernel classes alone, it fails on the releases that
+    ignore a reset pragma on a member: the test detects a missing reset."""
+    name, mem_mode, reset = case
+    if reset == "class":
+        monkeypatch.setattr(hlsbackend, "member_reset_needed", lambda: False)
+    model, inp, y = _prepare(name)
+    model = _build(model, name, "hls", "rtlsim", mem_mode, PART)
+    _check(model, inp, y, "rtlsim")
+    if reset == "class" and releases.affects("member-reset", expected_release()):
+        with pytest.raises(AssertionError):
+            assert_midstream_reset(model, "DotProd_hls", inp, y)
+    else:
+        assert_midstream_reset(model, "DotProd_hls", inp, y)
