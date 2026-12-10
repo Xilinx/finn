@@ -296,6 +296,7 @@ def _check(model: ModelWrapper, inp: dict[str, np.ndarray], y: np.ndarray, exec_
         assert abs(cycles - exp) <= 0.02 * exp + 8, f"cycles {cycles}, expected {exp}"
         if node.op_type == "DotProd_hls":
             assert_hls_ii(inst)
+            assert_midstream_reset(model, "DotProd_hls", inp, y)
 
 
 # (layer, backend, exec_mode, mem_mode, part)
@@ -505,34 +506,28 @@ def test_fpgadataflow_dotprod_legacy_simd(name: str) -> None:
     _check(model, inp, y, "rtlsim")
 
 
-# (layer, mem_mode, reset): a reset in the middle of a frame, for the HLS
-# kernel objects: the replay (fc), the read nest with depthwise lanes and the
-# output reorder (deconv). reset "release" resets them from the top where the
-# release needs it (FINN_RESET, releases "member-reset"), "class" leaves it to
-# their own reset pragmas alone.
-RESET_CASES = [
-    ("fc", "internal_embedded", "release"),
-    ("depthwise", "internal_embedded", "release"),
-    ("deconv", "internal_decoupled", "release"),
-    ("fc", "internal_embedded", "class"),
-]
+# (layer, mem_mode): the kernel objects of the replay (fc), and of the read
+# nest, the dot products with streamed weights and the output reorder (deconv)
+RESET_CLASS_CASES = [("fc", "internal_embedded"), ("deconv", "internal_decoupled")]
 
 
 @pytest.mark.fpgadataflow
 @pytest.mark.vivado
 @pytest.mark.slow
-@pytest.mark.parametrize("case", RESET_CASES, ids=["-".join(c) for c in RESET_CASES])
-def test_fpgadataflow_dotprod_hls_midstream_reset(case: tuple[str, str, str], monkeypatch) -> None:
-    """DotProd_hls restarts cleanly from a reset in the middle of a frame. With
-    the reset left to the kernel classes alone, it fails on the releases that
-    ignore a reset pragma on a member: the test detects a missing reset."""
-    name, mem_mode, reset = case
-    if reset == "class":
-        monkeypatch.setattr(hlsbackend, "member_reset_needed", lambda: False)
+@pytest.mark.parametrize("case", RESET_CLASS_CASES, ids=["-".join(c) for c in RESET_CLASS_CASES])
+def test_fpgadataflow_dotprod_hls_class_reset(case: tuple[str, str], monkeypatch) -> None:
+    """With the reset left to the kernel classes alone (no FINN_RESET in the
+    top), DotProd_hls restarts cleanly from a reset in the middle of a frame
+    from Vitis HLS 2025.2 on, and does not on the releases that ignore a reset
+    pragma on a member: the mid-frame reset check (in _check for every rtlsim
+    case) detects a missing reset."""
+    name, mem_mode = case
+    monkeypatch.setattr(hlsbackend, "member_reset_needed", lambda: False)
     model, inp, y = _prepare(name)
     model = _build(model, name, "hls", "rtlsim", mem_mode, PART)
-    _check(model, inp, y, "rtlsim")
-    if reset == "class" and releases.affects("member-reset", expected_release()):
+    got = oxe.execute_onnx(model, inp)[model.graph.output[0].name]
+    assert np.array_equal(got, y), "kernel output differs from the ONNX layer"
+    if releases.affects("member-reset", expected_release()):
         with pytest.raises(AssertionError):
             assert_midstream_reset(model, "DotProd_hls", inp, y)
     else:

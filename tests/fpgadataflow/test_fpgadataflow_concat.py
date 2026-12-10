@@ -50,6 +50,7 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
+from finn_test_helpers import assert_midstream_reset
 
 
 def make_concat_model(i_shapes, idts):
@@ -120,6 +121,8 @@ def test_fpgadataflow_concat(exec_mode, test_idts):
         model = model.transform(PrepareRTLSim())
     ret_sim = execute_onnx(model, inp_dict)
     assert (exp_out == ret_sim[oname]).all()
+    if exec_mode == "rtlsim":
+        assert_midstream_reset(model, "StreamingConcat_hls", inp_dict, exp_out)
 
 
 @pytest.mark.fpgadataflow

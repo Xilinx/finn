@@ -63,7 +63,7 @@ from finn.transformation.qonnx.quant_act_to_multithreshold import (
 )
 from finn.transformation.streamline.absorb import AbsorbScalarBiasIntoMultiThreshold
 from finn.util.basic import get_dsp_block, make_build_dir, pynq_part_map
-from finn_test_helpers import tree_model_test
+from finn_test_helpers import assert_midstream_reset, tree_model_test
 
 test_pynq_board = "ZCU104"
 test_fpga_part = pynq_part_map[test_pynq_board]
@@ -518,6 +518,7 @@ def test_requant_hls(abits, ishape, per_channel, input_dtype, pe, exec_mode, sig
         exp_cycles_dict = model.analysis(exp_cycles_per_layer)
         exp_cycles = exp_cycles_dict[node.name]
         assert np.isclose(exp_cycles, cycles_rtlsim, atol=15)
+        assert_midstream_reset(model, "Requant_hls", input_dict, y_sim)
         assert exp_cycles != 0
 
         # Stitched IP rtlsim - only for one specific config to save time

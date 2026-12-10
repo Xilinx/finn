@@ -231,6 +231,7 @@ def test_convert_to_hw_pool(idt, odt, pool_config, ifm_ch, pe, op_type, exec_mod
         exp_cycles = exp_cycles_dict[node.name]
         assert np.isclose(exp_cycles, cycles_rtlsim, atol=10)
         assert_hls_ii(inst)
+        assert_midstream_reset(new_model, "Pool_hls", input_dict, y_expected)
 
 
 # ceil_mode=1 MaxPool geometries.  InferPool absorbs any ceil extension
@@ -293,6 +294,7 @@ def test_convert_to_hw_maxpool_ceil_mode(ceil_config, exec_mode):
     assert (y_produced == y_expected).all()
     if exec_mode == "rtlsim":
         assert_hls_ii(getCustomOp(new_model.get_nodes_by_op_type("Pool_hls")[0]))
+        assert_midstream_reset(new_model, "Pool_hls", input_dict, y_expected)
 
 
 # Non-square MaxPool geometries: the fused Pool node carries independent H/W
@@ -379,6 +381,7 @@ def test_convert_to_hw_maxpool_nonsquare(nonsquare_config, idt_pe, exec_mode, ea
         exp_cycles = new_model.analysis(exp_cycles_per_layer)[node.name]
         assert np.isclose(exp_cycles, cycles_rtlsim, atol=10), (exp_cycles, cycles_rtlsim)
         assert_hls_ii(getCustomOp(node))
+        assert_midstream_reset(new_model, "Pool_hls", input_dict, y_expected)
 
 
 # Multi-frame streaming through the Pool IP.  Geometries leave input pixels
@@ -718,32 +721,3 @@ def test_convert_to_hw_maxpool_resnet_stem():
     exp_cycles = model.analysis(exp_cycles_per_layer)[node.name]
     assert exp_cycles > 0
     assert np.isclose(exp_cycles, cycles_rtlsim, atol=10), (exp_cycles, cycles_rtlsim)
-
-
-# (k, stride, pad, ifm_dim): without and with the pad stage
-@pytest.mark.parametrize("pool_config", [(3, 2, 0, 7), (3, 2, 1, 5)])
-@pytest.mark.fpgadataflow
-@pytest.mark.slow
-@pytest.mark.vivado
-def test_pool_hls_midstream_reset(pool_config):
-    """Pool_hls restarts cleanly from a reset in the middle of a frame."""
-    k, stride, pad, ifm_dim = pool_config
-    idt = DataType["INT4"]
-    ifm_ch = 4
-    ofm_dim = (ifm_dim + 2 * pad - k) // stride + 1
-    model = make_single_maxpool_modelwrapper(k, stride, pad, ifm_ch, ifm_dim, ofm_dim, idt)
-    x = gen_finn_dt_tensor(idt, (1, ifm_ch, ifm_dim, ifm_dim))
-    input_dict = prepare_inputs(x)
-    y_expected = oxe.execute_onnx(model, input_dict)["outp"]
-
-    model = model.transform(to_hw.InferPool())
-    model = model.transform(SpecializeLayers("xc7z020clg400-1"))
-    model = model.transform(GiveUniqueNodeNames())
-    getCustomOp(model.get_nodes_by_op_type("Pool_hls")[0]).set_nodeattr("PE", 2)
-    model = model.transform(SetExecMode("rtlsim"))
-    model = model.transform(PrepareIP("xc7z020clg400-1", 5))
-    model = model.transform(HLSSynthIP())
-    model = model.transform(PrepareRTLSim())
-
-    assert (oxe.execute_onnx(model, input_dict)["outp"] == y_expected).all()
-    assert_midstream_reset(model, "Pool_hls", input_dict, y_expected)

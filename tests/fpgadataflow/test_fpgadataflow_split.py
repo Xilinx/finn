@@ -52,6 +52,7 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
+from finn_test_helpers import assert_midstream_reset
 
 
 def make_split_model(IN_SHAPE, IN_DTYPE, SPLIT, AXIS):
@@ -231,3 +232,5 @@ def test_fpgadataflow_split(exec_mode, idt):
     ret_sim = execute_onnx(model, input_dict)
     for i, (k, v) in enumerate(ret_sim.items()):
         assert (v == inputs[i]).all()
+    if exec_mode == "rtlsim":
+        assert_midstream_reset(model, "StreamingSplit_hls", input_dict, inputs[0])

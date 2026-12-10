@@ -43,7 +43,7 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
-from finn_test_helpers import soft_verify_topk, tree_model_test
+from finn_test_helpers import assert_midstream_reset, soft_verify_topk, tree_model_test
 
 
 def make_topk_modelwrapper(labels, pe, k, idt, impl_style):
@@ -134,6 +134,8 @@ def test_fpgadataflow_topk(idt, labels, fold, k, exec_mode, impl_style):
     y = oxe.execute_onnx(model, input_dict)["outp"]
 
     assert soft_verify_topk(x, y, k), exec_mode + " failed"
+    if exec_mode == "rtlsim":
+        assert_midstream_reset(model, "HWTopK_hls", input_dict, y)
 
 
 # which port to test

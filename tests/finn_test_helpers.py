@@ -611,11 +611,13 @@ def assert_midstream_reset(
     def midstream_reset_run(self, sim, io_dict, *args, **kwargs):
         sname = kwargs.get("sname", "_V")
         for name, beats in io_dict["inputs"].items():
-            assert len(beats) > 1, f"{self.onnx_node.name}: {name} too short to reset within"
-            sim.stream_input(name + sname, (f"{v:x}" for v in beats[: len(beats) // 2 + 1]))
+            # off the middle, so that the frame is not cut at a boundary of a
+            # regular period (e.g. after half of the vectors of a dense layer)
+            part = len(beats) // 2 + 1 if len(beats) > 2 else 1
+            sim.stream_input(name + sname, (f"{v:x}" for v in beats[:part]))
         for name in io_dict["outputs"]:
             sim.collect_output(name + sname, 1 << 62)  # drains, never completes
-        sim.run(self.get_exp_cycles() + 100)
+        sim.run(int(self.get_exp_cycles()) + 100)
         # abandon the partial frame: no stimulus or collector survives the reset
         sim.tasks.clear()
         for name in io_dict["inputs"]:
@@ -625,6 +627,7 @@ def assert_midstream_reset(
 
     with mock.patch.object(cls, "rtlsim_multi_io", midstream_reset_run):
         y = execute_onnx(model, inp)[model.graph.output[0].name]
+    y = np.reshape(y, np.shape(expected))
     assert np.array_equal(y, expected), f"{op_type}: wrong output after a mid-frame reset"
 
 

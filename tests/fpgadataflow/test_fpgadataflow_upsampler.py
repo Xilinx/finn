@@ -61,7 +61,7 @@ from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.transformation.qonnx.convert_qonnx_to_finn import ConvertQONNXtoFINN
 from finn.transformation.streamline.reorder import MakeScaleResizeNHWC
 from finn.util.basic import make_build_dir, robust_rmtree
-from finn_test_helpers import tree_model_test_up_to_rotation
+from finn_test_helpers import assert_midstream_reset, tree_model_test_up_to_rotation
 
 
 class ForceDataTypeForTensors(Transformation):
@@ -268,6 +268,7 @@ def test_fpgadataflow_upsampler(dt, IFMDim, scale, NumChannels, exec_mode, SIMD,
         assert output_matches, "Cppsim output doesn't match ONNX/PyTorch."
     elif exec_mode == "rtlsim":
         assert output_matches, "Rtlsim output doesn't match ONNX/PyTorch."
+        assert_midstream_reset(model, "UpsampleNearestNeighbour_hls", input_dict, test_result)
     robust_rmtree(tmpdir)
 
 
