@@ -3,7 +3,7 @@
 """HLS implementation of the DotProd layer: a dataflow composition of the
 finn-hlslib kernels
 
-    [crop<>] -> [pad<>] -> input_gen<> -> dotp<> / dotp_dw<> -> [input_gen<> -> crop<>]
+    [crop<>] -> [pad<>] -> finn::InputGen -> finn::Dotp -> [finn::InputGen -> crop<>]
 
 configured by the layer's lowering: the input crop and pad stage, the read
 nest, the dot products with embedded or streamed weights, and the output
@@ -369,7 +369,7 @@ class DotProd_hls(DotProd, HLSBackend):
         ti = hls_datatype_str(self.get_input_datatype(0))
         tw = hls_datatype_str(self.get_input_datatype(1))
         to = hls_datatype_str(self.get_output_datatype())
-        # dotp_dw() takes tensor<TI, SIMD, PE> beats; with SIMD = 1 they are
+        # depthwise lanes take tensor<TI, SIMD, PE> beats; with SIMD = 1 they are
         # the bit image of the PE-channel input elements
         if self.get_lowering().lanes:
             feed = "tensor<%s, %d, %d>" % (ti, simd, pe)
@@ -550,31 +550,31 @@ class DotProd_hls(DotProd, HLSBackend):
                 % (win.subbeats, win.split, t["feed"], dst, feed)
             )
         else:
-            lines.append(
-                "input_gen<%s>(%s, %s);" % (self._nest_args(lw.read_nest(simd, pe)), src, feed)
-            )
+            nest = self._nest_args(lw.read_nest(simd, pe))
+            cls = "finn::InputGen<%s, %s>" % (t["feed"], nest)
+            lines += self.kernel_object(cls, "read_gen", [src, feed])
 
         # dot products
         reorder = None if self.uses_window() else lw.reorder_nest(pe)
         dst = stream(t["out"], "blk") if reorder is not None or lw.crop.any() else "out0_V"
-        fxn = "dotp_dw" if lw.lanes else "dotp"
-        res = _RESOURCE[self.get_nodeattr("resType")]
+        # finn::Dotp picks dense or depthwise lanes and streamed or embedded
+        # weights by the types of its operands
+        wgt = "weights"
         if self._streamed():
             wgt = "in1_V"
             if self._wide_weights():
                 wgt = stream(t["wgt"], "wgt")
                 lines.append("stream_cast(in1_V, %s);" % wgt)
-            lines.append("%s<PE, SIMD, %s, %s>(%s, %s, %s);" % (fxn, t["TA"], res, wgt, feed, dst))
-        else:
-            lines.append(
-                "%s<PE, SIMD, WMEM, %s, %s>(weights, %s, %s);" % (fxn, t["TA"], res, feed, dst)
-            )
+        res = _RESOURCE[self.get_nodeattr("resType")]
+        cls = "finn::Dotp<PE, SIMD, WMEM, %s, %s>" % (t["TA"], res)
+        lines += self.kernel_object(cls, "dot", [wgt, feed, dst])
 
         # output reorder and crop
         src = dst
         if reorder is not None:
             dst = stream(t["out"], "rows") if lw.crop.any() else "out0_V"
-            lines.append("input_gen<%s>(%s, %s);" % (self._nest_args(reorder), src, dst))
+            cls = "finn::InputGen<%s, %s>" % (t["out"], self._nest_args(reorder))
+            lines += self.kernel_object(cls, "reorder_gen", [src, dst])
             src = dst
         if lw.crop.any():
             oh, ow, mh = lw.out_full_shape

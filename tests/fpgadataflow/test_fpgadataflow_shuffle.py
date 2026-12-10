@@ -648,7 +648,7 @@ def test_rtlsim_outer_shuffle_ram_style(ram_style, monkeypatch):
     rows = []
     for rpt in os.listdir(report_dir):
         with open(os.path.join(report_dir, rpt)) as f:
-            rows += [line.split("|") for line in f if line.strip().startswith("|buf_r_U")]
+            rows += [line.split("|") for line in f if line.strip().startswith("|reorder_gen_buf_U")]
     assert len(rows) > 0, "no buffer memory found in the HLS reports"
     bram, uram = int(rows[0][3]), int(rows[0][6])
     if ram_style == "ultra":
@@ -721,7 +721,7 @@ def test_rtlsim_outer_shuffle_deep_buffer(monkeypatch):
     rows = []
     for rpt in os.listdir(report_dir):
         with open(os.path.join(report_dir, rpt)) as f:
-            rows += [line.split("|") for line in f if line.strip().startswith("|buf_r_U")]
+            rows += [line.split("|") for line in f if line.strip().startswith("|reorder_gen_buf_U")]
     assert len(rows) > 0, "no buffer memory found in the HLS reports"
     assert int(rows[0][6]) > 0, "expected the deep buffer in URAM"
 

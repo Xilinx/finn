@@ -47,32 +47,26 @@ class OuterShuffle_hls(OuterShuffle, HLSBackend):
         out_shape[-1] = int(out_shape[-1] / simd)
         loop_coeffs = [1 if x == 1 else int(x / simd) for x in self.get_nodeattr("loop_coeffs")]
         interleaved = [int(item) for pair in zip(out_shape, loop_coeffs) for item in pair]
-        self.code_gen_dict["$DOCOMPUTE$"] = [
-            f"""
-            hls::stream<TV>  src0;
-            hls::stream<TV>  dst0;
-            #pragma HLS stream variable=src0 depth=2
-            #pragma HLS stream variable=dst0 depth=2
-
-            move(in0_V, src0);
-            input_gen<-1,{np.prod(out_shape)},{','.join(map(str,interleaved))}>(src0, dst0);
-            move(dst0, out0_V);
-
-            """
-        ]
-
-    def ipgen_extra_directives(self) -> list[str]:
-        """Bind the input_gen reorder buffer to the requested memory resource.
-
-        The buffer is a function-local static inside the finn-hlslib template, so
-        it is bound from the synthesis script rather than by a source pragma.
-        """
+        nest = ", ".join(map(str, [-1, np.prod(out_shape)] + interleaved))
+        # the reorder buffer in the requested memory resource, bound at the
+        # instance (finn::InputGen::buf)
         impl = {"block": "bram", "distributed": "lutram", "ultra": "uram"}.get(
             self.get_nodeattr("ram_style")
         )
-        if impl is None:
-            return []
-        return [f'set_directive_bind_storage -type ram_s2p -impl {impl} "input_gen" buf']
+        bind: list[str] = []
+        if impl is not None:
+            bind = [f"#pragma HLS bind_storage variable=reorder_gen.buf type=ram_s2p impl={impl}"]
+        self.code_gen_dict["$DOCOMPUTE$"] = [
+            "hls::stream<TV>  src0;",
+            "hls::stream<TV>  dst0;",
+            "#pragma HLS stream variable=src0 depth=2",
+            "#pragma HLS stream variable=dst0 depth=2",
+            "move(in0_V, src0);",
+            *self.kernel_object(
+                f"finn::InputGen<TV, {nest}>", "reorder_gen", ["src0", "dst0"], bind
+            ),
+            "move(dst0, out0_V);",
+        ]
 
     def blackboxfunction(self) -> None:
         self.code_gen_dict["$BLACKBOXFUNCTION$"] = [

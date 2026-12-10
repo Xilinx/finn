@@ -132,7 +132,8 @@ class Pool_hls(Pool, HLSBackend):
         #     addr = (oh*SH+kh)*W*CF + (ow*SW+kw)*CF + cf
         # M=2: flit_t last marker fires upon completion of 2 innermost loops
         #       (KW and KH), i.e. every KH*KW = K elements — one kernel window.
-        ig_call = "input_gen<2, H*W*CF, OH, SH*W*CF, OW, SW*CF, CF, 1, KH, W*CF, KW, CF>"
+        ig_nest = "2, H*W*CF, OH, SH*W*CF, OW, SW*CF, CF, 1, KH, W*CF, KW, CF"
+        ig_cls = "finn::InputGen<%s, %s>" % (i_tensor_dt, ig_nest)
         flit_dt = "flit_t<%s>" % i_tensor_dt
         pool_call = "pool<%s>" % pool_type
 
@@ -148,12 +149,12 @@ class Pool_hls(Pool, HLSBackend):
                 "pad<IFM_H, IFM_W, CF, PAD_N, PAD_E, PAD_S, PAD_W, 1, 1, EAGER>"
                 "(in0_V, padded, %s(%s(%d)));" % (i_tensor_dt, hls_datatype_str(idt), pad_val)
             )
-            lines.append("%s(padded, feed);" % ig_call)
+            lines += self.kernel_object(ig_cls, "read_gen", ["padded", "feed"])
             lines.append("%s(feed, out0_V);" % pool_call)
         else:
             lines.append('static hls::stream<%s>  feed("feed");' % flit_dt)
             lines.append("#pragma HLS stream depth=2 variable=feed")
-            lines.append("%s(in0_V, feed);" % ig_call)
+            lines += self.kernel_object(ig_cls, "read_gen", ["in0_V", "feed"])
             lines.append("%s(feed, out0_V);" % pool_call)
 
         self.code_gen_dict["$DOCOMPUTE$"] = lines
