@@ -13,16 +13,25 @@
  *  ("auto", "shift", "distributed", "block", "ultra") can force a
  *  specific backing; "auto" selects by DEPTH and DATA_WIDTH.
  *
- *  The SRL path uses a dynamic shift register with an output register,
- *  discounting one slot from the required SRL depth (minimum 4).
+ *  The SRL path uses a dynamic shift register with an output register
+ *  (minimum 4 SRL stages).
+ *
+ *  The SRL and LUTRAM paths both implement one slot beyond DEPTH. Their
+ *  `irdy` is registered, so at capacity a pop in the same cycle cannot
+ *  admit a push: the freed slot is only advertised one cycle later. A
+ *  FIFO sized to a peak occupancy observed under an ideal queue model
+ *  would therefore backpressure; the extra slot absorbs that. The
+ *  memory paths already round up past DEPTH and need no addition.
  *
  *  The distributed-RAM path uses LUTRAM with explicit read/write
  *  pointers and asynchronous read. It eliminates the cascade output mux
  *  that SRL needs at depths beyond 32 (2x SRLC32E + 1 LUT3/bit),
  *  using fewer LUTs per bit at the cost of pointer overhead (~27 LUTs).
  *  Auto-selection activates it for DEPTH 34-257 with DATA_WIDTH >= 12
- *  (34-64 unconditionally); the upper bound 257 = 256-entry LUTRAM +
- *  1 output register matches the natural 4x RAM64M8 capacity per byte.
+ *  (34-64 unconditionally); the upper bound sits at the natural 4x
+ *  RAM64M8 capacity of 256 entries per byte, which the headroom slot
+ *  plus the output register now reach at DEPTH 256. DEPTH 257 is the
+ *  one case that spills into a 512-entry LUTRAM.
  *  Explicit RAM_STYLE="distributed" forces it at any depth >= 2.
  *
  *  The memory path serves both BRAM and URAM, parameterized by an
@@ -138,9 +147,9 @@ module fifo #(
 	//	its address space up to whole primitives. The counter is sized for
 	//	the actual capacity so that it can never wrap.
 	localparam int unsigned  DEPTH_ACTUAL =
-		RAM_STYLE_EFF == "shift"?       (DEPTH > 4? DEPTH : 5) :
-		RAM_STYLE_EFF == "distributed"? DEPTH :
-		/* "block", "ultra" */          MEM_IMPL + PIPE_DEPTH + QDEPTH + 1;
+		RAM_STYLE_EFF == "shift"?       (DEPTH > 4? DEPTH+1 : 5) :
+		RAM_STYLE_EFF == "distributed"? DEPTH+1 :
+		/* "block", "ultra" */          MEM_IMPL + PIPE_DEPTH + QDEPTH + (IS_URAM? 2 : 1);
 	localparam int unsigned  COUNT_WIDTH = $clog2(DEPTH+1) + 1;
 	initial begin
 		if(DEPTH_ACTUAL > 2**COUNT_WIDTH - 1) begin
@@ -175,7 +184,8 @@ module fifo #(
 	case(RAM_STYLE_EFF)
 	// SRL Shift-Register Backing
 	"shift": begin : genSRL
-		localparam int unsigned  DEPTH_IMPL = DEPTH > 4? DEPTH-1 : 4;  // output register B provides one slot
+                // DEPTH_ACTUAL = DEPTH+1, account for output register.
+		localparam int unsigned  DEPTH_IMPL = DEPTH > 4? DEPTH : 4;
 
 		logic signed [$clog2(DEPTH_IMPL):0]  Ptr = '1;	// -1, 0, 1, ..., DEPTH_IMPL-1
 		logic  Rdy = 1;
@@ -220,7 +230,8 @@ module fifo #(
 
 	// Distributed-RAM (LUTRAM) Pointer-Based FIFO
 	"distributed": begin : genDist
-		localparam int unsigned  MEM_DEPTH = DEPTH - 1;  // output register B provides one slot
+                // DEPTH_ACTUAL = DEPTH+1, account for output register.
+		localparam int unsigned  MEM_DEPTH = DEPTH;  // + output register B
 		localparam int unsigned  ABITS     = $clog2(MEM_DEPTH);
 		localparam int unsigned  MEM_SIZE  = 2**ABITS;
 
