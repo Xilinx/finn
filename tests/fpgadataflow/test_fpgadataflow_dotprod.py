@@ -355,7 +355,8 @@ def _case_id(case: tuple[str, str, str, str, str]) -> str:
 @pytest.mark.parametrize("case", CASES, ids=[_case_id(c) for c in CASES])
 def test_fpgadataflow_dotprod(case: tuple[str, str, str, str, str]) -> None:
     name, impl, exec_mode, mem_mode, part = case
-    if name == "fc_wide" and ap_int_max_w_streamed() < 9216:
+    # a streamed weight tile is one ap_int beat; embedded tiles are read per PE
+    if name == "fc_wide" and mem_mode != "internal_embedded" and ap_int_max_w_streamed() < 9216:
         pytest.skip("Vitis HLS before 2026.1 limits ap_int to 8191 bits")
     model, inp, y = _prepare(name)
     model = _build(model, name, impl, exec_mode, mem_mode, part)
