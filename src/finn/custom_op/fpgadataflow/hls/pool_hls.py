@@ -149,14 +149,14 @@ class Pool_hls(Pool, HLSBackend):
                 i_tensor_dt
             )
             pad_elem = "%s(%s(%d))" % (i_tensor_dt, hls_datatype_str(idt), pad_val)
-            lines += self.kernel_object(pad_cls, "pad", ["in0_V", "padded", pad_elem])
+            lines += self.kernel_object(pad_cls, "padding", ["in0_V", "padded", pad_elem])
             lines += self.kernel_object(ig_cls, "read_gen", ["padded", "feed"])
-            lines += self.kernel_object(pool_cls, "pool", ["feed", "out0_V"])
+            lines += self.kernel_object(pool_cls, "pooling", ["feed", "out0_V"])
         else:
             lines.append('static hls::stream<%s>  feed("feed");' % flit_dt)
             lines.append("#pragma HLS stream depth=2 variable=feed")
             lines += self.kernel_object(ig_cls, "read_gen", ["in0_V", "feed"])
-            lines += self.kernel_object(pool_cls, "pool", ["feed", "out0_V"])
+            lines += self.kernel_object(pool_cls, "pooling", ["feed", "out0_V"])
 
         self.code_gen_dict["$DOCOMPUTE$"] = lines
 

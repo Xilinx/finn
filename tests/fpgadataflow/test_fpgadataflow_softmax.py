@@ -34,7 +34,6 @@ from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.set_fifo_depths import InsertAndSetFIFODepths
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
-from finn.util import releases
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import expected_release
 from finn_test_helpers import assert_midstream_reset, tree_model_test
@@ -183,8 +182,9 @@ def _test_fpgadataflow_hwsoftmax(simd, idt, impl_style, sim_style, ifm_dim, buil
         ), "Model output does not match expected output"
 
 
-# reset "release": from the top where the release needs it (FINN_RESET,
-# releases "member-reset"); "class": SoftMax's own reset pragmas alone
+# reset "release": as generated, with FINN_RESET in the top (effective before
+# Vitis HLS 2025.2); "class": the FINN_RESET line omitted, SoftMax's own reset
+# pragmas alone
 @pytest.mark.parametrize("reset", ["release", "class"])
 @pytest.mark.fpgadataflow
 @pytest.mark.slow
@@ -194,7 +194,7 @@ def test_fpgadataflow_hwsoftmax_hls_midstream_reset(reset, monkeypatch):
     With the reset left to SoftMax's own reset pragmas, it fails on the
     releases that ignore a reset pragma on a member."""
     if reset == "class":
-        monkeypatch.setattr(hlsbackend, "member_reset_needed", lambda: False)
+        monkeypatch.setattr(hlsbackend, "reset_line", lambda name: [])
     build_dir = make_build_dir(prefix="test_fpgadataflow_hwsoftmax_reset_")
     try:
         io_shape = (1, 4, 24)
@@ -214,7 +214,8 @@ def test_fpgadataflow_hwsoftmax_hls_midstream_reset(reset, monkeypatch):
         model = model.transform(PrepareRTLSim())
         y_hw = oxe.execute_onnx(model, input_t)[out_name]
         assert np.allclose(y_ref, y_hw, atol=1e-5)
-        if reset == "class" and releases.affects("member-reset", expected_release()):
+        release = expected_release()
+        if reset == "class" and release is not None and release < (2025, 2):
             with pytest.raises(AssertionError):
                 assert_midstream_reset(model, "HWSoftmax_hls", input_t, y_hw)
         else:

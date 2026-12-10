@@ -42,8 +42,9 @@ void pad(hls::stream<T> &src, hls::stream<T> &dst, T const &pad_val) {
 
 A stateful kernel that may be instantiated more than once in a top is a class
 (`finn::Dotp`, `finn::InputGen`): its state are members, `execute()` is the
-free-running kernel, and each instance is a `static` object in the top. Static
-locals of a free function would be shared by all calls with the same template
+free-running kernel, and each instance is an object at namespace scope, so
+that its initialization needs no guard (as a static local would). Static locals
+of a free function would be shared by all calls with the same template
 arguments.
 
 - The control state that must start defined after reset is grouped in one
@@ -56,9 +57,9 @@ arguments.
   process: `rst.max`). Vitis HLS honours this from 2025.2.
 - Earlier releases ignore a reset pragma on a member (warning HLS 207-5555 on
   2024.x), so `rst` would only get its power-on values. The instantiating top
-  adds `FINN_RESET(obj)` (`utils.hpp`, `#pragma HLS reset variable=obj.rst`),
-  which is redundant but harmless from 2025.2. FINN emits it for these releases
-  (`HLSBackend.kernel_object()`, releases `"member-reset"`).
+  writes `FINN_RESET(obj)` (`utils.hpp`) in front of every call: it expands to
+  `#pragma HLS reset variable=obj.rst` before 2025.2 and to nothing from 2025.2
+  on. FINN emits it for every object (`HLSBackend.kernel_object()`).
 - Every converted kernel gets a mid-stream reset test: part of a frame, reset,
   then a full frame checked against the reference. A missing reset passes every
   test that does not reset mid-stream.
@@ -79,10 +80,13 @@ public:
 	}
 };
 
-// in the top
-static finn::Dotp<PE, SIMD, WMEM, TA>  dot;
-FINN_RESET(dot)	// before Vitis HLS 2025.2
-dot.execute(wgt, src, dst);
+static finn::Dotp<PE, SIMD, WMEM, TA>  dot;	// at namespace scope
+
+void top(...) {
+	...
+FINN_RESET(dot)	// effective before Vitis HLS 2025.2
+	dot.execute(wgt, src, dst);
+}
 ```
 
 ## Pragmas

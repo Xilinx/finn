@@ -61,7 +61,9 @@ class Crop_hls(Crop, HLSBackend):
             move(in0_V, src0);
             """,
             *self.kernel_object(
-                "finn::Crop<TV, H, W, CF, CROP_N, CROP_E, CROP_S, CROP_W>", "crop", ["src0", "dst0"]
+                "finn::Crop<TV, H, W, CF, CROP_N, CROP_E, CROP_S, CROP_W>",
+                "cropping",
+                ["src0", "dst0"],
             ),
             "move(dst0, out0_V);",
         ]

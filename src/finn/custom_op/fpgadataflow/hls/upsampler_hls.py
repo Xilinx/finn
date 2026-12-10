@@ -77,7 +77,9 @@ class UpsampleNearestNeighbour_hls(UpsampleNearestNeighbour, HLSBackend):
             self.get_folded_input_shape()[-1],
         )
         cls = "finn::UpsampleNN<%s, HI, HO, WI, WO, CF, CF>" % t
-        self.code_gen_dict["$DOCOMPUTE$"] = self.kernel_object(cls, "upsample", ["in0_V", "out0_V"])
+        self.code_gen_dict["$DOCOMPUTE$"] = self.kernel_object(
+            cls, "upsampling", ["in0_V", "out0_V"]
+        )
 
     def blackboxfunction(self) -> None:
         input_elem_hls_type = hls_datatype_str(self.get_input_datatype())

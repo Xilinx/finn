@@ -102,7 +102,7 @@ class HWTopK_hls(HWTopK, HLSBackend):
             self.get_nodeattr("PE"),
             hls_datatype_str(self.get_output_datatype()),
         )
-        self.code_gen_dict["$DOCOMPUTE$"] = self.kernel_object(cls, "topk", ["in0_V", "out0_V"])
+        self.code_gen_dict["$DOCOMPUTE$"] = self.kernel_object(cls, "top_k", ["in0_V", "out0_V"])
 
     def timeout_value(self) -> None:
         """topk is function-pipelined and processes one input per call.

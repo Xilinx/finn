@@ -101,19 +101,6 @@ NOTES: dict[str, ReleaseNote] = {
             "and everything on an earlier or unknown release, stays within 8191 bits."
         ),
     ),
-    "member-reset": ReleaseNote(
-        tools="Vitis HLS",
-        first=None,
-        last=(2025, 1),
-        differs=(
-            "ignores a reset pragma on a class member inside the class (warning HLS 207-5555 "
-            "on 2024.x, silently otherwise): the member keeps its power-on value after a reset."
-        ),
-        finn_does=(
-            "resets the state of every finn-hlslib kernel object in a generated top from the "
-            "outside (FINN_RESET), also for an unknown release."
-        ),
-    ),
     "uram-init": ReleaseNote(
         tools="Vitis HLS",
         first=None,

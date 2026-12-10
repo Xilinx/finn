@@ -41,7 +41,6 @@ from typing import TYPE_CHECKING, Any
 
 from finn import resources, xsi
 from finn.custom_op.fpgadataflow import templates
-from finn.util import releases
 from finn.util.basic import CppBuilder, make_build_dir, tcl_string
 from finn.util.data_packing import (
     hls_datatype_str,
@@ -49,7 +48,7 @@ from finn.util.data_packing import (
     rtlsim_output_to_npy,
 )
 from finn.util.hls import CallHLS
-from finn.util.launcher import expected_release, hls_root, run_tool
+from finn.util.launcher import hls_root, run_tool
 from finn.util.paths import scratch
 
 # loads finn_xsi on first use; raises with xsi.unavailable_reason() if it cannot
@@ -95,12 +94,12 @@ def _get_cnpy_object(hls_path: str) -> str:
     return os.fspath(builder.executable_path)
 
 
-def member_reset_needed() -> bool:
-    """Whether the Vitis HLS set up ignores the reset pragmas inside the finn-hlslib
-    kernel classes (releases "member-reset"), so that a generated top resets their
-    objects itself; True for an unknown release, where the reset is harmless."""
-    release = expected_release()
-    return release is None or releases.affects("member-reset", release)
+def reset_line(name: str) -> list[str]:
+    """The reset of the kernel object ``name`` in a generated top: FINN_RESET of
+    finn-hlslib, which applies the reset pragma on ``name.rst`` for the Vitis HLS
+    releases that ignore the kernel's own reset (before 2025.2) and expands to
+    nothing otherwise."""
+    return ["FINN_RESET(%s)" % name]
 
 
 class HLSBackend(ABC, BackendHost):
@@ -195,6 +194,7 @@ class HLSBackend(ABC, BackendHost):
         self.blackboxfunction()
         self.pragmas()
         self.docompute()
+        self.code_gen_dict.setdefault("$KERNELOBJECTS$", [])
 
         template = templates.ipgen_template
 
@@ -280,6 +280,7 @@ class HLSBackend(ABC, BackendHost):
         self.strm_decl()
         self.pragmas()
         self.docompute()
+        self.code_gen_dict.setdefault("$KERNELOBJECTS$", [])
         self.dataoutstrm()
         self.save_as_npy()
         template = self.get_cppsim_template()
@@ -585,13 +586,14 @@ compilation transformations?
         self, cls: str, name: str, args: Sequence[str], pragmas: Sequence[str] = ()
     ) -> list[str]:
         """The lines of a generated top that run the finn-hlslib kernel object ``name``
-        of the class ``cls`` on the streams ``args``: its static declaration, the reset
-        of its state from the top where the release needs it (FINN_RESET, see
-        member_reset_needed), the ``pragmas`` on the object (e.g. a storage binding of
-        one of its members) and the call of its free-running ``execute()``."""
-        lines = ["static %s  %s;" % (cls, name)]
-        if member_reset_needed():
-            lines.append("FINN_RESET(%s)" % name)
+        of the class ``cls`` on the streams ``args``: its reset (see reset_line), the
+        ``pragmas`` on the object (e.g. a storage binding of one of its members) and
+        the call of its free-running ``execute()``. The object itself is declared at
+        namespace scope (code_gen_dict["$KERNELOBJECTS$"]), so that its
+        initialization needs no guard. ``name`` must not clash with a namespace-scope
+        name of the generated code or of finn-hlslib (e.g. a kernel function)."""
+        self.code_gen_dict.setdefault("$KERNELOBJECTS$", []).append("static %s  %s;" % (cls, name))
+        lines = reset_line(name)
         lines += pragmas
         lines.append("%s.execute(%s);" % (name, ", ".join(args)))
         return lines

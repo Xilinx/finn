@@ -37,7 +37,6 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
-from finn.util import releases
 from finn.util.dotp_lowering import ConvLowering
 from finn.util.launcher import expected_release
 from finn.util.weight_layout import WeightLayout
@@ -506,6 +505,13 @@ def test_fpgadataflow_dotprod_legacy_simd(name: str) -> None:
     _check(model, inp, y, "rtlsim")
 
 
+def _member_reset_ignored() -> bool:
+    """Whether the Vitis HLS set up ignores the reset pragmas inside the kernel
+    classes (before 2025.2), so that only FINN_RESET resets their objects."""
+    release = expected_release()
+    return release is not None and release < (2025, 2)
+
+
 # (layer, mem_mode): the kernel objects of the replay (fc), and of the read
 # nest, the dot products with streamed weights and the output reorder (deconv)
 RESET_CLASS_CASES = [("fc", "internal_embedded"), ("deconv", "internal_decoupled")]
@@ -516,13 +522,13 @@ RESET_CLASS_CASES = [("fc", "internal_embedded"), ("deconv", "internal_decoupled
 @pytest.mark.slow
 @pytest.mark.parametrize("case", RESET_CLASS_CASES, ids=["-".join(c) for c in RESET_CLASS_CASES])
 def test_fpgadataflow_dotprod_hls_class_reset(case: tuple[str, str], monkeypatch) -> None:
-    """With the reset left to the kernel classes alone (no FINN_RESET in the
-    top), DotProd_hls restarts cleanly from a reset in the middle of a frame
+    """With the reset left to the kernel classes alone (the FINN_RESET line
+    omitted from the top), DotProd_hls restarts cleanly from a reset in the middle of a frame
     from Vitis HLS 2025.2 on, and does not on the releases that ignore a reset
     pragma on a member: the mid-frame reset check (in _check for every rtlsim
     case) detects a missing reset, unless the first frame already fails."""
     name, mem_mode = case
-    monkeypatch.setattr(hlsbackend, "member_reset_needed", lambda: False)
+    monkeypatch.setattr(hlsbackend, "reset_line", lambda name: [])
     model, inp, y = _prepare(name)
     model = _build(model, name, "hls", "rtlsim", mem_mode, PART)
 
@@ -531,7 +537,7 @@ def test_fpgadataflow_dotprod_hls_class_reset(case: tuple[str, str], monkeypatch
         assert np.array_equal(got, y), "kernel output differs from the ONNX layer"
         assert_midstream_reset(model, "DotProd_hls", inp, y)
 
-    if releases.affects("member-reset", expected_release()):
+    if _member_reset_ignored():
         # a kernel state without a reset may already corrupt the first frame
         # (seen for deconv on 2024.2: wrong output before any mid-frame reset)
         with pytest.raises(AssertionError):

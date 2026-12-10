@@ -496,7 +496,7 @@ class DotProd_hls(DotProd, HLSBackend):
                 pad.left,
             )
             value = self._pad_value(t["in"])
-            lines += self.kernel_object(cls, "pad", [src, dst] + ([value] if value else []))
+            lines += self.kernel_object(cls, "padding", [src, dst] + ([value] if value else []))
             src = dst
 
         # read nest, or window and framing

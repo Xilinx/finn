@@ -134,7 +134,7 @@ class Lookup_hls(Lookup, HLSBackend):
         elif mem_mode == "external":
             cls = "finn::LookupExt<EmbeddingSize, clog2(EmbeddingSize), T_SRC, T_DST>"
             args = ["in0_V", "out0_V", "mem", "size", "oob_count", "oob_irq"]
-            self.code_gen_dict["$DOCOMPUTE$"] = self.kernel_object(cls, "lookup", args)
+            self.code_gen_dict["$DOCOMPUTE$"] = self.kernel_object(cls, "lookup_ext", args)
 
     def blackboxfunction(self) -> None:
         mem_mode = self.get_nodeattr("mem_mode")

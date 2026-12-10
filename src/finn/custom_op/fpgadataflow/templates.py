@@ -41,6 +41,9 @@ $GLOBALS$
 // defines for network parameters
 $DEFINES$
 
+// kernel objects (finn-hlslib classes), at namespace scope
+$KERNELOBJECTS$
+
 int main(){
 $PRAGMAS$
 
@@ -70,6 +73,9 @@ $GLOBALS$
 
 // defines for network parameters
 $DEFINES$
+
+// kernel objects (finn-hlslib classes), at namespace scope
+$KERNELOBJECTS$
 
 int main(){
 $PRAGMAS$
@@ -111,6 +117,8 @@ ipgen_template = """
 $GLOBALS$
 
 $DEFINES$
+
+$KERNELOBJECTS$
 
 $BLACKBOXFUNCTION$
 {
