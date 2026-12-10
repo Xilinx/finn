@@ -83,6 +83,12 @@ BOARDS = {
 # truth: tests/end2end/test_end2end_bnn_pynq.py consumes this tuple.
 TEST_BOARDS = tuple(BOARDS)
 
+# Boards the HW pipeline leaves out because no Jenkins agent serves them yet.
+# They stay in BOARDS and STAGES, so the build pipeline still builds their
+# zips and tests/end2end still parametrises them. Removing a board from this
+# tuple puts it back into the HW pipeline.
+BOARDS_WITHOUT_AGENT = ("U55C",)
+
 
 # Per-test-type human-readable label, surfaced in the Jenkins HW pipeline
 # stage names. Add a row when introducing a new STAGES.zipArtifacts.hwTestType.

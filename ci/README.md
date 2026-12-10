@@ -158,7 +158,7 @@ choice quantization -> rows ['Quantization - Brevitas']
 
 1. Add the marker `bnn_<board>` to `pyproject.toml` under `[tool.pytest.ini_options]`.
 2. In [finn_ci/config.py](./finn_ci/config.py), add a `BOARDS` entry, plus a `STAGES` row that references the board in its `zipArtifacts.boards`. `tests/end2end/test_end2end_bnn_pynq.py` reads `BOARDS[board]["bnnMarker"]`, so the board's scenarios are parametrised automatically.
-3. Nothing else is needed. `validate_config()` sanity-checks each `STAGES`/`BOARDS` row, and `Jenkinsfile_HW` derives `HW_SHARDS`, the HW test types, and their labels from `BOARDS`/`STAGES` through a single `PYTHONPATH=ci python3 -m finn_ci hw-config-json` call.
+3. Nothing else is needed. `validate_config()` sanity-checks each `STAGES`/`BOARDS` row, and `Jenkinsfile_HW` derives `HW_SHARDS`, the HW test types, and their labels from `BOARDS`/`STAGES` through a single `PYTHONPATH=ci python3 -m finn_ci hw-config-json` call. A board whose Jenkins agent does not exist yet is also named in `BOARDS_WITHOUT_AGENT`: the build pipeline still builds its zips, and `HW_SHARDS` leaves it out until it is removed from there.
 
 ### Adding a new HW test type
 

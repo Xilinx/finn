@@ -178,7 +178,7 @@ def test_resolve_build_zips_honours_build_dir_without_any_job_tree(tmp_path):
 
 
 def test_hw_shards_flattens_boards_dict_for_groovy():
-    rows = hw.hw_shards()
+    rows = hw.hw_shards(config.BOARDS)
     boards = [r["board"] for r in rows]
     assert "U55C" in boards
     u55c = next(r for r in rows if r["board"] == "U55C")
@@ -188,6 +188,9 @@ def test_hw_shards_flattens_boards_dict_for_groovy():
     # ordering matches BOARDS insertion order so HW parallel-branch order
     # is stable across builds
     assert boards == list(config.BOARDS.keys())
+    # by default the HW pipeline gets every board that has an agent
+    default_boards = [r["board"] for r in hw.hw_shards()]
+    assert default_boards == [b for b in boards if b not in config.BOARDS_WITHOUT_AGENT]
 
 
 def _write_report(reports_dir, name, body, root="testsuites"):
