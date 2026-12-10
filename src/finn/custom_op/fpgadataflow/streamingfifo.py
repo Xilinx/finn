@@ -88,18 +88,18 @@ class StreamingFIFO(HWCustomOp):
         depth = self.get_nodeattr("depth")
         W = self.get_instream_width_padded()
         style = _resolve(depth, W, requested)
-        # fifo.sv checks depth<=33 before it checks RAM_STYLE!=auto (fifo.sv:85-86), so
-        # at this depth any explicit memory request is forced to a shift register
-        # regardless. Warn for every explicit style (block/ultra/distributed alike) so
-        # the override is not silent
-        if depth <= 33 and requested not in ("auto", "srl"):
+        # fifo.sv checks its capacity (depth + 1) <= 33 before it checks
+        # RAM_STYLE!=auto, so at this depth any explicit memory request is forced to a
+        # shift register regardless. Warn for every explicit style (block/ultra/
+        # distributed alike) so the override is not silent
+        if depth <= 32 and requested not in ("auto", "srl"):
             warnings.warn(
-                "%s: ram_style=%s requested but depth %d <= 33 is built as a shift "
+                "%s: ram_style=%s requested but depth %d <= 32 is built as a shift "
                 "register regardless" % (self.onnx_node.name, requested, depth)
             )
-        # srl is never auto-selected past 257, so a deeper one is an explicit
+        # srl is never auto-selected past 256, so a deeper one is an explicit
         # ram_style=srl request, whose name does not suggest the LUT cost it carries.
-        if style == "srl" and depth > 257:
+        if style == "srl" and depth > 256:
             warnings.warn(
                 "%s: ram_style=srl at depth %d costs roughly %d LUTs of shift "
                 "register; consider distributed/block/ultra instead"

@@ -12,7 +12,7 @@ xcvc1902) over every style, both memory geometries, widths 1..256 and depths 2..
 everything else is exact, read off the RTL or a datasheet. Tile counts are exact, LUTs
 land within a few percent.
 
-Keep _resolve() in sync with fifo.sv:84-90;
+Keep _resolve() in sync with fifo.sv's RAM_STYLE_EFF;
 tests/fpgadataflow/test_fifo_ram_style_mirror.py fails if it drifts from the RTL.
 """
 
@@ -166,24 +166,25 @@ def _uram_plan(rows: int, W: int, versal: bool = False) -> tuple[int, int]:
 def _resolve(depth: int, W: int, requested: str) -> str:
     """Predicts the storage style fifo.sv's RAM_STYLE_EFF selection will elaborate.
 
-    Mirror of fifo.sv:84-90; keep the thresholds below in sync with it. Takes no part,
+    Mirror of fifo.sv's RAM_STYLE_EFF; keep the thresholds below in sync with it. Takes no part,
     because the selection does not see one: FINN forwards RAM_STYLE untouched and the RTL
     decides. Where the part has no URAM, Vivado drops the attribute (Synth 8-12187) and
     backs the same array with BRAM, so this reports what was asked for, not what the
-    device delivers."""
-    if depth <= 33:
+    device delivers. fifo.sv holds one item beyond depth (its irdy is registered), so
+    its thresholds on that capacity sit one below here."""
+    if depth <= 32:
         # a shift register whatever the RAM_STYLE, so anything else only warns
         style = "srl"
     elif requested != "auto":
         style = requested
-    elif depth <= 64 and W < 12:
+    elif depth <= 64 and W < 12:  # two SRLC32E
         # RTL threshold, not fitted: the LUTRAM pointer overhead (~27 LUTs by the fitted
         # control terms below) does not amortize yet
         style = "srl"
-    elif depth <= 257 or W < 5:
-        # 256-entry LUTRAM + 1 output register. fifo.sv also sends any word narrower than
-        # 5 bits here at any depth (fifo.sv:88): too few bit lanes to fill a BRAM/URAM
-        # aspect, so LUTRAM stays cheaper
+    elif depth <= 256 or W < 5:
+        # 256-entry LUTRAM + 1 output register (depth + 1 items). fifo.sv also sends any
+        # word narrower than 5 bits here at any depth: too few bit lanes to fill a
+        # BRAM/URAM aspect, so LUTRAM stays cheaper
         style = "distributed"
     else:
         style = "block" if depth <= URAM_DEPTH_THRESHOLD else "ultra"
@@ -205,14 +206,15 @@ def _fifo_cost(depth: int, W: int, style: str, versal: bool = False) -> FifoCost
     cw = _clog2(depth + 1) + 1
 
     if style == "srl":
-        # stages * W exact (an SRLC32E is 32 bits in one LUT); fifo.sv floors shift
-        # capacity at 5. Fitted control 5*cw - 7 overshoots at depth 2.
-        depth_impl = depth - 1 if depth > 4 else 4
-        stages = math.ceil(depth_impl / 32)
+        # stages * W exact (an SRLC32E is 32 bits in one LUT); fifo.sv holds depth + 1
+        # items, depth of them in the shift register (at least 4) and one in the output
+        # register. Fitted control 5*cw - 7 overshoots at depth 2.
+        srl_depth = depth if depth > 4 else 4
+        stages = math.ceil(srl_depth / 32)
         mux = _cascade_mux_luts(stages, W, versal)
         return FifoCost(0, 0, stages * W + mux + 5 * cw - 7)
     if style == "distributed":
-        rows = 2 ** _clog2(depth - 1)
+        rows = 2 ** _clog2(depth)  # depth entries + the output register
         # floor(rows/128) * floor(W/2): the first 128 rows mux for free (F7 over a LUT6
         # pair), each further 128 adds a LUT6 level. Fitted control 8*cw - 15.
         mux_luts = rows // 128 * (W // 2)
