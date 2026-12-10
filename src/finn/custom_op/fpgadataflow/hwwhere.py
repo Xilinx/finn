@@ -5,7 +5,10 @@ import math
 import numpy as np
 import warnings
 from collections.abc import Sequence
-from qonnx.core.datatype import DataType
+from onnx import GraphProto, NodeProto
+from qonnx.core.datatype import BaseDataType, DataType
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 from finn.util.input_gen import input_gen_buffer_depth
@@ -14,10 +17,10 @@ from finn.util.input_gen import input_gen_buffer_depth
 class HWWhere(HWCustomOp):
     """Elementwise ONNX Where with multidirectional broadcasting."""
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = super().get_nodeattr_types()
         my_attrs.update(
             {
@@ -44,10 +47,10 @@ class HWWhere(HWCustomOp):
         )
         return my_attrs
 
-    def _shape(self):
+    def _shape(self) -> tuple[int, ...]:
         return tuple(self.get_nodeattr("Shape"))
 
-    def _input_shape(self, ind):
+    def _input_shape(self, ind: int) -> tuple[int, ...]:
         if ind == 0:
             attr_name, rank_name = "CondShape", "CondRank"
         elif ind == 1:
@@ -69,18 +72,18 @@ class HWWhere(HWCustomOp):
             return shape
         return self._shape()
 
-    def _rtl_shape(self, shape):
+    def _rtl_shape(self, shape: Sequence[int]) -> tuple[int, ...]:
         if len(shape) == 0:
             return (1,)
         return tuple(shape)
 
-    def _input_stream_pe(self, ind):
+    def _input_stream_pe(self, ind: int) -> int:
         shape = self._rtl_shape(self.get_normal_input_shape(ind))
         if shape[-1] == 1:
             return 1
         return self._output_stream_pe()
 
-    def _output_stream_pe(self):
+    def _output_stream_pe(self) -> int:
         shape = self._rtl_shape(self.get_normal_output_shape())
         if shape[-1] == 1:
             return 1
@@ -92,23 +95,23 @@ class HWWhere(HWCustomOp):
         assert channels % stream_pe == 0, "Stream PE must divide the innermost dimension"
         return tuple(outer + [channels // stream_pe, stream_pe])
 
-    def get_normal_input_shape(self, ind=0):
+    def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         if ind not in [0, 1, 2]:
             raise Exception("Where has exactly three inputs")
         return self._input_shape(ind)
 
-    def get_folded_input_shape(self, ind=0):
+    def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         return self._folded_shape(self.get_normal_input_shape(ind), self._input_stream_pe(ind))
 
-    def get_normal_output_shape(self, ind=0):
+    def get_normal_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         if ind != 0:
             raise Exception("Where has exactly one output")
         return self._shape()
 
-    def get_folded_output_shape(self, ind=0):
+    def get_folded_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         return self._folded_shape(self.get_normal_output_shape(ind), self._output_stream_pe())
 
-    def make_shape_compatible_op(self, model):
+    def make_shape_compatible_op(self, model: ModelWrapper) -> NodeProto:
         for i, inp in enumerate(self.onnx_node.input):
             ishape = tuple(model.get_tensor_shape(inp))
             assert ishape == self.get_normal_input_shape(i), (
@@ -116,7 +119,7 @@ class HWWhere(HWCustomOp):
             )
         return super().make_const_shape_op(self.get_normal_output_shape())
 
-    def infer_node_datatype(self, model):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         node = self.onnx_node
 
         cond_dt = model.get_tensor_datatype(node.input[0])
@@ -158,41 +161,41 @@ class HWWhere(HWCustomOp):
         self.set_nodeattr("outputDataType", idt.name)
         model.set_tensor_datatype(node.output[0], idt)
 
-    def get_condition_datatype(self):
+    def get_condition_datatype(self) -> BaseDataType:
         return DataType[self.get_nodeattr("conditionDataType")]
 
-    def get_input_datatype(self, ind=0):
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         if ind == 0:
             return self.get_condition_datatype()
         if ind in [1, 2]:
             return DataType[self.get_nodeattr("inputDataType")]
         raise Exception("Where has exactly three inputs")
 
-    def get_output_datatype(self, ind=0):
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         odt = self.get_nodeattr("outputDataType")
         if odt == "":
             return self.get_input_datatype(1)
         return DataType[odt]
 
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         if ind == 0:
             return self._input_stream_pe(ind)
         if ind in [1, 2]:
             return self.get_input_datatype(ind).bitwidth() * self._input_stream_pe(ind)
         return 0
 
-    def get_outstream_width(self, ind=0):
+    def get_outstream_width(self, ind: int = 0) -> int:
         return self.get_output_datatype(ind).bitwidth() * self._output_stream_pe()
 
-    def get_number_output_values(self):
+    def get_number_output_values(self) -> int:
         return int(np.prod(self.get_folded_output_shape()[:-1]))
 
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         input_cycles = max(int(np.prod(self.get_folded_input_shape(ind)[:-1])) for ind in range(3))
         output_cycles = self.get_number_output_values()
         return input_cycles + output_cycles + 4
 
-    def get_tav_io_dict(self):
+    def get_tav_io_dict(self) -> dict[str, dict[str, list]]:
         # rtlsim has to feed every input: the selection waits on all three
         return {
             "inputs": {
@@ -202,7 +205,7 @@ class HWWhere(HWCustomOp):
             "outputs": {"out0": []},
         }
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         node = self.onnx_node
         cond = context[node.input[0]]
         xval = context[node.input[1]]
@@ -213,7 +216,7 @@ class HWWhere(HWCustomOp):
             self.get_normal_output_shape()
         )
 
-    def _input_gen_buffer_specs(self):
+    def _input_gen_buffer_specs(self) -> list[tuple[int, int]]:
         """Return the (width, depth) of each RTL input_gen buffer.
 
         The depth here must match the buffer size that
@@ -235,7 +238,7 @@ class HWWhere(HWCustomOp):
             assert len(in_shape) <= len(out_shape), "Input rank must not exceed output rank"
             aligned_shape = (1,) * (len(out_shape) - len(in_shape)) + in_shape
 
-            def word_dim(axis):
+            def word_dim(axis: int) -> int:
                 dim = aligned_shape[axis]
                 if axis == len(out_shape) - 1 and dim != 1:
                     dim //= out_pe
@@ -261,7 +264,7 @@ class HWWhere(HWCustomOp):
         return specs
 
     @staticmethod
-    def _bram18_estimation(width, depth):
+    def _bram18_estimation(width: int, depth: int) -> int:
         if width == 1:
             return math.ceil(depth / 16384)
         if width == 2:
@@ -274,7 +277,7 @@ class HWWhere(HWCustomOp):
             return math.ceil(depth / 1024) * math.ceil(width / 18)
         return math.ceil(depth / 512) * math.ceil(width / 36)
 
-    def bram_estimation(self, fpgapart):
+    def bram_estimation(self, fpgapart: str) -> int:
         ram_style = self.get_nodeattr("ram_style")
         if ram_style == "block":
             buffer_specs = self._input_gen_buffer_specs()
@@ -290,7 +293,7 @@ class HWWhere(HWCustomOp):
             return 0
         return int(sum(self._bram18_estimation(width, depth) for width, depth in buffer_specs))
 
-    def uram_estimation(self, fpgapart):
+    def uram_estimation(self, fpgapart: str) -> int:
         if self.get_nodeattr("ram_style") != "ultra":
             return 0
         return int(
@@ -300,7 +303,7 @@ class HWWhere(HWCustomOp):
             )
         )
 
-    def bram_efficiency_estimation(self, fpgapart):
+    def bram_efficiency_estimation(self, fpgapart: str) -> float:
         bram_estimate = self.bram_estimation(fpgapart)
         if bram_estimate == 0:
             return 1
@@ -313,14 +316,14 @@ class HWWhere(HWCustomOp):
         used_bits = sum(width * depth for width, depth in buffer_specs)
         return used_bits / (bram_estimate * 36 * 512)
 
-    def uram_efficiency_estimation(self, fpgapart):
+    def uram_efficiency_estimation(self, fpgapart: str) -> float:
         uram_estimate = self.uram_estimation(fpgapart)
         if uram_estimate == 0:
             return 1
         used_bits = sum(width * depth for width, depth in self._input_gen_buffer_specs())
         return used_bits / (uram_estimate * 72 * 4096)
 
-    def lut_estimation(self, fpgapart):
+    def lut_estimation(self, fpgapart: str) -> int:
         selection_luts = 64 + self.get_nodeattr("PE") * self.get_output_datatype().bitwidth()
         ram_style = self.get_nodeattr("ram_style")
         if ram_style == "distributed":
@@ -340,5 +343,5 @@ class HWWhere(HWCustomOp):
             buffer_luts = 0
         return int(selection_luts + buffer_luts)
 
-    def get_op_and_param_counts(self):
+    def get_op_and_param_counts(self) -> dict[str, int]:
         return {"op_where": int(np.prod(self.get_normal_output_shape()))}

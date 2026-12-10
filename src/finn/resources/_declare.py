@@ -12,7 +12,7 @@ import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Optional
+from typing import Iterable, NoReturn, Optional, Union, cast
 
 FINN_FILE = Path(__file__).resolve().parent.parent / "resources.toml"
 PREFIX = "FINN_RESOURCES_"
@@ -53,24 +53,25 @@ class Resource:
     into: Optional[str] = None
 
     @property
-    def env(self):
+    def env(self) -> str:
         """The variable that replaces this resource with a local directory."""
         return PREFIX + self.name.upper().replace("-", "_")
 
     @property
-    def entry(self):
+    def entry(self) -> str:
         """The cache entry name: a new pin gets a new directory."""
-        return f"{self.name}-{self.digest.removeprefix('sha256:')[:16]}"
+        # git resources only: a package resource has no digest (nor commit)
+        return f"{self.name}-{cast(str, self.digest).removeprefix('sha256:')[:16]}"
 
     @property
-    def source(self):
+    def source(self) -> str:
         if self.package:
             return f"package {self.package}" + (f" ({self.subdir})" if self.subdir else "")
-        where = f"{self.git}@{self.commit[:12]}"
+        where = f"{self.git}@{cast(str, self.commit)[:12]}"
         return f"{where} ({self.subdir})" if self.subdir else where
 
 
-def parse(table, origin) -> list[Resource]:
+def parse(table: object, origin: Union[str, Path]) -> list[Resource]:
     """Validate a table of declarations, returning resources in declaration order."""
     if not isinstance(table, dict):
         raise DeclarationError(
@@ -79,8 +80,8 @@ def parse(table, origin) -> list[Resource]:
     return [_resource(name, fields, origin) for name, fields in table.items()]
 
 
-def _resource(name, fields, origin):
-    def fail(code, message):
+def _resource(name: str, fields: object, origin: Union[str, Path]) -> Resource:
+    def fail(code: str, message: str) -> NoReturn:
         raise DeclarationError(code, f"{origin}: resource {name!r}: {message}")
 
     if not _NAME.fullmatch(name) or name in _RESERVED:
@@ -123,11 +124,14 @@ def _resource(name, fields, origin):
     return Resource(
         name=name,
         origin=str(origin),
-        **{key: tuple(value) if key == "kind" else value for key, value in fields.items()},
+        # the field types were checked above
+        **{  # type: ignore[arg-type]
+            key: tuple(value) if key == "kind" else value for key, value in fields.items()
+        },
     )
 
 
-def load(path) -> list[Resource]:
+def load(path: Union[str, Path]) -> list[Resource]:
     """Read the [resources] table of a TOML file."""
     try:
         with open(path, "rb") as file:
@@ -139,12 +143,12 @@ def load(path) -> list[Resource]:
     return parse(data.get("resources", {}), path)
 
 
-def package_files():
+def package_files() -> list[Path]:
     """Declaration files of installed packages, from the finn.resources entry points."""
     from importlib.metadata import entry_points  # noqa: PLC0415
     from importlib.resources import files  # noqa: PLC0415
 
-    found = []
+    found: list[Path] = []
     for point in sorted(
         entry_points(group="finn.resources"),
         key=lambda p: ((p.dist.name if p.dist else ""), p.name),
@@ -164,7 +168,7 @@ def package_files():
     return found
 
 
-def merge(finn, packages) -> dict[str, Resource]:
+def merge(finn: Iterable[Resource], packages: Iterable[Resource]) -> dict[str, Resource]:
     """FINN's declarations, then the packages'; a package may only add."""
     merged = {r.name: r for r in finn}
     for resource in packages:

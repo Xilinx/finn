@@ -29,7 +29,10 @@
 import math
 import numpy as np
 import warnings
-from qonnx.core.datatype import DataType
+from onnx import GraphProto
+from qonnx.core.datatype import BaseDataType, DataType
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
@@ -40,7 +43,7 @@ from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 class StreamingDataWidthConverter(HWCustomOp):
     """Abstraction layer for HW implementation of StreamingDataWidthConverter"""
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {
             # shape of input/output tensors
             "shape": ("ints", True, []),
@@ -53,21 +56,21 @@ class StreamingDataWidthConverter(HWCustomOp):
         my_attrs.update(super().get_nodeattr_types())
         return my_attrs
 
-    def get_input_datatype(self, ind=0):
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         """Returns FINN DataType of input."""
         return DataType[self.get_nodeattr("dataType")]
 
-    def get_output_datatype(self, ind=0):
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         """Returns FINN DataType of output."""
         return DataType[self.get_nodeattr("dataType")]
 
-    def get_normal_input_shape(self, ind=0):
+    def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         return tuple(self.get_nodeattr("shape"))
 
-    def get_normal_output_shape(self, ind=0):
+    def get_normal_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         return tuple(self.get_nodeattr("shape"))
 
-    def _folded_shape_for_width(self, width):
+    def _folded_shape_for_width(self, width: int) -> tuple[int, ...]:
         """Compute folded shape for a given stream width.
 
         When the number of channels divides evenly by the number of elements
@@ -94,23 +97,23 @@ class StreamingDataWidthConverter(HWCustomOp):
         ), "DWC stream width with %d elements does not divide tensor shape %s" % (elems, str(shape))
         return (int(total_elems // elems), elems)
 
-    def get_folded_input_shape(self, ind=0):
+    def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         iwidth = self.get_nodeattr("inWidth")
         return self._folded_shape_for_width(iwidth)
 
-    def get_folded_output_shape(self, ind=0):
+    def get_folded_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         owidth = self.get_nodeattr("outWidth")
         return self._folded_shape_for_width(owidth)
 
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         in_width = self.get_nodeattr("inWidth")
         return in_width
 
-    def get_outstream_width(self, ind=0):
+    def get_outstream_width(self, ind: int = 0) -> int:
         out_width = self.get_nodeattr("outWidth")
         return out_width
 
-    def infer_node_datatype(self, model):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         node = self.onnx_node
         idt = model.get_tensor_datatype(node.input[0])
         if idt != self.get_input_datatype():
@@ -124,7 +127,7 @@ class StreamingDataWidthConverter(HWCustomOp):
         # data type stays the same
         model.set_tensor_datatype(node.output[0], idt)
 
-    def verify_node(self):
+    def verify_node(self) -> list[str]:
         info_messages = []
         # verify that "backend" is set to "fpgadataflow"
         backend_value = self.get_nodeattr("backend")
@@ -141,7 +144,7 @@ class StreamingDataWidthConverter(HWCustomOp):
 
         return info_messages
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         node = self.onnx_node
         exp_shape = self.get_normal_input_shape()
         inp = context[node.input[0]]
@@ -152,14 +155,14 @@ class StreamingDataWidthConverter(HWCustomOp):
         output = np.asarray([output], dtype=np.float32).reshape(*exp_shape)
         context[node.output[0]] = output
 
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         # finn-rtllib's vpc moves one word per cycle on the side with more words,
         # also for non-integer width ratios.
         num_in_words = int(np.prod(self.get_folded_input_shape()[:-1]))
         num_out_words = int(np.prod(self.get_folded_output_shape()[:-1]))
         return max(num_in_words, num_out_words)
 
-    def lut_estimation(self, fpgapart):
+    def lut_estimation(self, fpgapart: str) -> int:
         """Calculates resource estimations for LUTs of finn-rtllib's vpc, which
         dwc_axi instantiates with IBITS-bit input and OBITS-bit output beats.
         vpc works on lanes of G = gcd(IBITS, OBITS) bits, PI = IBITS/G input
@@ -184,7 +187,7 @@ class StreamingDataWidthConverter(HWCustomOp):
         g = math.gcd(inw, outw)
         pi, po = inw // g, outw // g
 
-        def clog2(x):
+        def clog2(x: int) -> int:
             return max(1, math.ceil(math.log2(x)))
 
         if pi == po:

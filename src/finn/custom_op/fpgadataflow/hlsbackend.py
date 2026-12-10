@@ -33,7 +33,10 @@ import os
 import re
 import warnings
 from abc import ABC, abstractmethod
+from onnx import GraphProto
 from qonnx.core.datatype import DataType
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import TYPE_CHECKING, Any
 
 from finn import resources, xsi
 from finn.custom_op.fpgadataflow import templates
@@ -49,6 +52,12 @@ from finn.util.paths import scratch
 
 # loads finn_xsi on first use; raises with xsi.unavailable_reason() if it cannot
 finnxsi = xsi
+
+if TYPE_CHECKING:
+    # for mypy, the mixin derives from the members of HWCustomOp it uses
+    from finn.custom_op.fpgadataflow.hwcustomop import BackendHost
+else:
+    BackendHost = object
 
 
 def hls_include_flags() -> str:
@@ -84,20 +93,20 @@ def _get_cnpy_object(hls_path: str) -> str:
     return os.fspath(builder.executable_path)
 
 
-class HLSBackend(ABC):
+class HLSBackend(ABC, BackendHost):
     """HLSBackend class all custom ops that correspond to a finn-hlslib
     function are using functionality of. Contains different functions every HLS
     custom node should have. Some as abstract methods, these have to be filled
     when writing a new HLS custom op node."""
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         return {
             "code_gen_dir_cppsim": ("s", False, ""),
             "executable_path": ("s", False, ""),
             "res_hls": ("s", False, ""),
         }
 
-    def find_subcore_path(self):
+    def find_subcore_path(self) -> list[str] | None:
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
         search_pattern = (
             "{}/project_{}/sol1/impl/ip/subcore_prj/subcore_prj.gen/sources_1/ip/{}_*/sim/".format(
@@ -112,7 +121,7 @@ class HLSBackend(ABC):
         else:
             return None
 
-    def get_all_verilog_paths(self):
+    def get_all_verilog_paths(self) -> list[str]:
         "Return list of all folders containing Verilog code for this node."
 
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
@@ -135,7 +144,7 @@ class HLSBackend(ABC):
             ret += subcore_vhdl_path
         return ret
 
-    def get_all_verilog_filenames(self, abspath=False):
+    def get_all_verilog_filenames(self, abspath: bool = False) -> list[str]:
         "Return list of all Verilog files used for this node."
 
         verilog_files = []
@@ -149,7 +158,7 @@ class HLSBackend(ABC):
                         verilog_files += [f]
         return verilog_files
 
-    def prepare_rtlsim(self, behav=False):
+    def prepare_rtlsim(self, behav: bool | None = False) -> None:
         """Creates a xsi emulation library for the RTL code generated
         for this node, sets the rtlsim_so attribute to its path."""
 
@@ -163,7 +172,7 @@ class HLSBackend(ABC):
         # save generated lib filename in attribute
         self.set_nodeattr("rtlsim_so", ret[0] + "/" + ret[1])
 
-    def code_generation_ipgen(self, model, fpgapart, clk):
+    def code_generation_ipgen(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
         """Generates c++ code and tcl script for ip generation."""
         node = self.onnx_node
 
@@ -213,7 +222,7 @@ class HLSBackend(ABC):
         f.close()
         self.code_gen_dict.clear()
 
-    def ipgen_default_directives(self):
+    def ipgen_default_directives(self) -> list[str]:
         """Return list of default HLS synthesis directives"""
 
         default_directives = [
@@ -225,11 +234,11 @@ class HLSBackend(ABC):
         ]
         return default_directives
 
-    def ipgen_extra_directives(self):
+    def ipgen_extra_directives(self) -> list[str]:
         "Return a list of extra tcl directives for HLS synthesis."
         return []
 
-    def ipgen_singlenode_code(self, fpgapart=None):
+    def ipgen_singlenode_code(self, fpgapart: str | None = None) -> None:
         """Builds the bash script for IP generation using the CallHLS utility."""
         node = self.onnx_node
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
@@ -249,7 +258,7 @@ class HLSBackend(ABC):
         vlnv = "xilinx.com:hls:%s:1.0" % node.name
         self.set_nodeattr("ip_vlnv", vlnv)
 
-    def code_generation_cppsim(self, model):
+    def code_generation_cppsim(self, model: ModelWrapper) -> None:
         """Generates c++ code for simulation (cppsim)."""
         node = self.onnx_node
         path = self.get_nodeattr("code_gen_dir_cppsim")
@@ -275,7 +284,7 @@ class HLSBackend(ABC):
         f.close()
         self.code_gen_dict.clear()
 
-    def get_cppsim_template(self):
+    def get_cppsim_template(self) -> str:
         """The C++ template of the cppsim executable. The default runs the
         free-running layer function until its output stays empty for a timeout,
         and fills the timeout entries of code_gen_dict it needs. Ops whose layer
@@ -286,13 +295,13 @@ class HLSBackend(ABC):
         self.timeout_read_stream()
         return templates.docompute_template_timeout
 
-    def code_generation_ipi(self):
+    def code_generation_ipi(self) -> list[str]:
         """Constructs and returns the TCL for node instantiation in Vivado IPI."""
         vlnv = self.get_nodeattr("ip_vlnv")
         cmd = ["create_bd_cell -type ip -vlnv %s %s" % (vlnv, self.onnx_node.name)]
         return cmd
 
-    def compile_singlenode_code(self):
+    def compile_singlenode_code(self) -> None:
         """Compile the cppsim executable, retaining a replay and transcripts.
         An executable built from the same command line, sources and headers is kept."""
         code_gen_dir = self.get_nodeattr("code_gen_dir_cppsim")
@@ -320,7 +329,7 @@ class HLSBackend(ABC):
         builder.build_if_changed(code_gen_dir)
         self.set_nodeattr("executable_path", builder.executable_path)
 
-    def npy_to_dynamic_output(self, context):
+    def npy_to_dynamic_output(self, context: dict[str, np.ndarray]) -> None:
         """Reads the output from an output.npy file generated from cppsim and
         places its content into the context dictionary."""
         node = self.onnx_node
@@ -330,7 +339,7 @@ class HLSBackend(ABC):
             exp_shape = self.get_normal_output_shape(o)
             context[outp] = output.reshape(exp_shape)
 
-    def exec_precompiled_singlenode_model(self):
+    def exec_precompiled_singlenode_model(self) -> None:
         """Executes precompiled executable."""
         executable_path = self.get_nodeattr("executable_path")
         if executable_path == "":
@@ -346,13 +355,13 @@ compilation transformations?
             replay=os.path.join(self.get_nodeattr("code_gen_dir_cppsim"), "execute.sh"),
         )
 
-    def fold_input_for_npy(self, inp_val, ind):
+    def fold_input_for_npy(self, inp_val: np.ndarray, ind: int) -> np.ndarray:
         """Lay an input tensor out into the folded shape written to the npy that
         feeds cppsim/rtlsim. Overridable seam for ops whose npy layout differs
         from the folded shape."""
         return inp_val.reshape(self.get_folded_input_shape(ind))
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         mode = self.get_nodeattr("exec_mode")
         node = self.onnx_node
 
@@ -412,7 +421,7 @@ compilation transformations?
                     out = 2 * out - 1
                     context[outp] = out
         elif mode == "rtlsim":
-            outputs = {}
+            outputs: dict[str, list[int]] = {}
             for o, outp in enumerate(node.output):
                 outputs["out%s" % o] = []
             # assembled execution context
@@ -451,14 +460,14 @@ compilation transformations?
             )
 
     @abstractmethod
-    def global_includes(self):
+    def global_includes(self) -> None:
         """Function to set the global includes for c++ code that has to be generated
         for cppsim or rtlsim, is member function of HLSBackend class but has to
         be filled by every node."""
         pass
 
     @abstractmethod
-    def defines(self, var):
+    def defines(self, var: str) -> None:
         """Function to set the define commands for c++ code that has to be generated
         for cppsim or rtlsim, is member function of HLSBackend class but has to
         be filled by every node.
@@ -467,7 +476,7 @@ compilation transformations?
         I.e. if set to "ipgen", a node may add synthesis-only defines."""
         pass
 
-    def read_npy_data(self):
+    def read_npy_data(self) -> None:
         """Function to generate the commands for reading data from .npy file in c++,
         might need to be overwritten depending on custom op."""
         code_gen_dir = self.get_nodeattr("code_gen_dir_cppsim")
@@ -484,7 +493,7 @@ compilation transformations?
                 'npy2tensorstream<%s>("%s", in%s_V);' % (npy_type, npy_in, i)
             )
 
-    def strm_decl(self):
+    def strm_decl(self) -> None:
         """Function to generate the commands for the stream declaration in c++,
         is member function of HLSBackend class but might need to be filled
         by node."""
@@ -518,13 +527,13 @@ compilation transformations?
                 )
 
     @abstractmethod
-    def docompute(self):
+    def docompute(self) -> None:
         """Function to generate the commands for the computational part of the
         c++ code, is member function of HLSBackend class but has to be filled
         by every node."""
         pass
 
-    def dataoutstrm(self):
+    def dataoutstrm(self) -> None:
         """Function to generate the commands for reading out data from c++ and convert
         into npy format, is member function of HLSBackend class might need to be filled
         by node."""
@@ -543,18 +552,18 @@ compilation transformations?
                 'tensorstream2npy<%s>(strm%s, %s, "%s");' % (npy_type, o, oshape_cpp_str, npy_out)
             )
 
-    def save_as_npy(self):
+    def save_as_npy(self) -> None:
         """Function to generate the commands for saving data in .npy file in c++"""
         self.code_gen_dict["$SAVEASCNPY$"] = []
 
     @abstractmethod
-    def blackboxfunction(self):
+    def blackboxfunction(self) -> None:
         """Function to generate a blackbock function in c++ from which an IP block
         will be generated, is member function of HLSBackend class but has to be filled
         by every node."""
         pass
 
-    def pragmas(self):
+    def pragmas(self) -> None:
         """Function to generate the pragma commands in c++,
         might need to be overwritten depending on custom op."""
         self.code_gen_dict["$PRAGMAS$"] = ["#pragma HLS INTERFACE axis port=in0_V"]
@@ -599,7 +608,7 @@ compilation transformations?
             )
         return pragmas
 
-    def get_ap_int_max_w(self):
+    def get_ap_int_max_w(self) -> int:
         """Return the maximum width of any ap_int used in this module. Used to set the
         AP_INT_MAX_W definition for HLS."""
         instream = self.get_instream_width()
@@ -608,14 +617,14 @@ compilation transformations?
         assert ret <= 8191, "AP_INT_MAX_W=%d is larger than allowed maximum of 8191" % ret
         return ret
 
-    def timeout_value(self):
+    def timeout_value(self) -> None:
         """Set timeout value for HLS functions defined for one clock cycle"""
         self.code_gen_dict["$TIMEOUT_VALUE$"] = ["1000"]
 
-    def timeout_condition(self):
+    def timeout_condition(self) -> None:
         """Set timeout condition for HLS functions defined for one clock cycle"""
         self.code_gen_dict["$TIMEOUT_CONDITION$"] = ["out0_V.empty()"]
 
-    def timeout_read_stream(self):
+    def timeout_read_stream(self) -> None:
         """Set reading output stream procedure for HLS functions defined for one clock cycle"""
         self.code_gen_dict["$TIMEOUT_READ_STREAM$"] = ["strm0 << out0_V.read();"]

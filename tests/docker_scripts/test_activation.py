@@ -111,7 +111,7 @@ def test_a_jobs_install_root_and_release_select_the_release(tmp_path, layout):
 @pytest.mark.parametrize(
     "version, layout, hls",
     [
-        # xbuilds' separate trees: Vitis HLS inside Vitis from 2024.2, its own before.
+        # Installs with separate trees per tool: Vitis HLS inside Vitis from 2024.2, its own before.
         ("2024.2", "{tool}/{version}", None),
         ("2023.2", "{tool}/{version}", "Vitis_HLS"),
         ("2025.2", "{version}/{tool}", None),
@@ -163,7 +163,7 @@ def test_a_unified_release_is_not_sourced_twice_and_given_names_stay(tmp_path):
 def test_a_callers_bash_env_runs_after_finns_and_its_tools_come_first(tmp_path):
     # As the FINN job starts the container: an LSF kit's enable.sh as BASH_ENV, which
     # puts its shim directory on PATH (once), and FINN_TOOL_DIR_OVERRIDE naming it.
-    kit = tmp_path / "finn-lsf"
+    kit = tmp_path / "kit"
     (kit / "shim").mkdir(parents=True)
     (kit / "enable.sh").write_text(
         'case ":$PATH:" in *":KIT/shim:"*) ;; *) export PATH="KIT/shim:$PATH" ;; esac\n'
@@ -204,7 +204,7 @@ def test_a_jobs_tool_directory_wins_over_the_release_on_path(clean_env, tmp_path
     # The LSF kit's shims name no release; a vivado of another release on PATH is not
     # what the launcher picks. clean_env: the AMD variables of the container's own
     # release (XILINX_HLS, XILINX_VITIS, ...) would disagree with the release set here.
-    shim, other = tmp_path / "finn-lsf/shim", tmp_path / "Xilinx/2025.2/Vivado/bin"
+    shim, other = tmp_path / "kit/shim", tmp_path / "Xilinx/2025.2/Vivado/bin"
     for directory in (shim, other):
         directory.mkdir(parents=True)
         (directory / "vivado").write_text("#!/bin/sh\n")

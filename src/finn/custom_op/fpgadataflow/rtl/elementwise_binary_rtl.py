@@ -8,7 +8,10 @@
 ############################################################################
 import numpy as np
 import os
+from onnx import GraphProto, NodeProto
 from qonnx.core.datatype import DataType
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
 from finn import resources
 from finn.custom_op.fpgadataflow import elementwise_binary
@@ -33,10 +36,10 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
     Supports float/float, int/float, float/int, and int/int data paths.
     """
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {}
         my_attrs.update(ElementwiseBinaryOperation.get_nodeattr_types(self))
         my_attrs.update(RTLBackend.get_nodeattr_types(self))
@@ -54,7 +57,7 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
         )
         return my_attrs
 
-    def generate_hdl(self, model, fpgapart, clk):
+    def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
         lhs_style = self.get_nodeattr("lhs_style")
         rhs_style = self.get_nodeattr("rhs_style")
         mlo = self.get_nodeattr("mlo_max_iter")
@@ -167,7 +170,7 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
         self.set_nodeattr("ipgen_path", code_gen_dir)
         self.set_nodeattr("ip_path", code_gen_dir)
 
-    def get_rtl_file_list(self, abspath=False):
+    def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
         if abspath:
             code_gen_dir = f"{self.get_nodeattr('code_gen_dir_ipgen')}/"
             rtllib_dir = resources.join("rtllib", "eltwise/")
@@ -189,7 +192,7 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
             + fifo_rtl_files(abspath)
         )
 
-    def get_verilog_top_module_intf_names(self):
+    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
         """
         Return the interface names for the Verilog top module.
 
@@ -197,7 +200,7 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
         where the rhs parameter may be streamed as an input.
         """
         # Start collecting interface names in a dictionary starting with clock and reset
-        intf_names = {"clk": ["ap_clk"], "rst": ["ap_rst_n"]}
+        intf_names: dict[str, list] = {"clk": ["ap_clk"], "rst": ["ap_rst_n"]}
 
         # AXI stream input interfaces
         intf_names["s_axis"] = []
@@ -222,7 +225,7 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
         # Return the interface name dictionary
         return intf_names
 
-    def code_generation_ipi(self):
+    def code_generation_ipi(self) -> list[str]:
         """Constructs and returns the TCL for node instantiation in Vivado IPI."""
         cmd = []
         node_name = self.onnx_node.name
@@ -351,7 +354,7 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
         cmd.append("save_bd_design")
         return cmd
 
-    def instantiate_ip(self, cmd):
+    def instantiate_ip(self, cmd: list[str]) -> None:
         node_name = self.onnx_node.name
         top_module = self.get_nodeattr("gen_top_module")
 
@@ -363,7 +366,7 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
             "create_bd_cell -type hier -reference %s /%s/%s" % (top_module, node_name, node_name)
         )
 
-    def get_tav_io_dict(self):
+    def get_tav_io_dict(self) -> dict[str, dict[str, list]]:
         n_inps = np.prod(self.get_folded_input_shape(0)[:-1])
         # fewer than beats if the core replays them itself
         n_rhs = self.calc_wmem() * self.calc_wmem_reps()
@@ -375,7 +378,7 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
             "outputs": {"out0": []},
         }
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         mode = self.get_nodeattr("exec_mode")
         if mode == "rtlsim":
             node = self.onnx_node
@@ -412,7 +415,7 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
             np.save(lhs_filename, lhs)
             np.save(rhs_filename, rhs)
 
-            io_dict = {"inputs": {}, "outputs": {"out0": []}}
+            io_dict: dict[str, dict[str, Any]] = {"inputs": {}, "outputs": {"out0": []}}
             lhs_dtype = self.get_input_datatype(ind=0)
             lhs_width = self.get_instream_width(ind=0)
             rhs_dtype = self.get_input_datatype(ind=1)
@@ -451,13 +454,15 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
         else:
             ElementwiseBinaryOperation.execute_node(self, context, graph)
 
-    def generate_params(self, model, code_gen_dir):
+    def generate_params(self, model: ModelWrapper, path: str, fpgapart: str | None = None) -> None:
         weights = model.get_initializer(self.onnx_node.input[1])
         if weights is not None:
-            self.make_weight_file(weights, "decoupled_npy", f"{code_gen_dir}/input_1.npy")
-            self.make_weight_file(weights, "decoupled_verilog_dat", f"{code_gen_dir}/memblock.dat")
+            self.make_weight_file(weights, "decoupled_npy", f"{path}/input_1.npy")
+            self.make_weight_file(weights, "decoupled_verilog_dat", f"{path}/memblock.dat")
 
-    def make_weight_file(self, weights, weight_file_mode, weight_file_name):
+    def make_weight_file(
+        self, weights: np.ndarray, weight_file_mode: str, weight_file_name: str
+    ) -> None:
         folded_weight_shape = self.get_folded_input_shape(1)
         weight_tensor = weights.reshape(folded_weight_shape).copy()
 
@@ -493,10 +498,10 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
             for val in weight_stream:
                 f.write(val + "\n")
 
-    def calc_wmem(self):
+    def calc_wmem(self) -> int:
         return int(super().calc_wmem())
 
-    def _const_stream_nest(self):
+    def _const_stream_nest(self) -> tuple[list[int], list[int], int]:
         """Return (dims, coefs, reps) of the const (or loop parameter) stream.
 
         The memstream stores the words of the const, PE elements each, and cycles through
@@ -529,20 +534,20 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
             dims, coefs = [], []
         return dims, coefs, reps
 
-    def calc_wmem_reps(self):
+    def calc_wmem_reps(self) -> int:
         """Return how many times the words of the const stream, replayed by the loop nest of
         _const_stream_nest(), are replayed as a whole. Regular single-set memstreams cycle on
         their own, FINNLoop multi-set memstreams use this value as the stream-tap repetition
         count for each loop iteration."""
         return self._const_stream_nest()[2]
 
-    def calc_numInputVectors(self):
+    def calc_numInputVectors(self) -> list[int]:
         folded_lhs = self.get_folded_input_shape(0)
         if len(folded_lhs) >= 2:
             return list(folded_lhs[:-1])
         return [1]
 
-    def _get_rtl_op_name(self):
+    def _get_rtl_op_name(self) -> str:
         """Override in subclasses to return the correct RTL operation name."""
         raise NotImplementedError("Subclasses must implement _get_rtl_op_name")
 
@@ -550,19 +555,19 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
 class ElementwiseAdd_rtl(ElementwiseBinary_rtl, elementwise_binary.ElementwiseAdd):
     """RTL implementation of elementwise addition."""
 
-    def _get_rtl_op_name(self):
+    def _get_rtl_op_name(self) -> str:
         return '"ADD"'
 
 
 class ElementwiseSub_rtl(ElementwiseBinary_rtl, elementwise_binary.ElementwiseSub):
     """RTL implementation of elementwise subtraction."""
 
-    def _get_rtl_op_name(self):
+    def _get_rtl_op_name(self) -> str:
         return '"SUB"'
 
 
 class ElementwiseMul_rtl(ElementwiseBinary_rtl, elementwise_binary.ElementwiseMul):
     """RTL implementation of elementwise multiplication."""
 
-    def _get_rtl_op_name(self):
+    def _get_rtl_op_name(self) -> str:
         return '"MUL"'

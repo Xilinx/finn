@@ -1,6 +1,10 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
+import numpy as np
+from onnx import GraphProto
+from typing import Any
+
 from finn.custom_op.fpgadataflow.rtl.crop_rtl import Crop_rtl
 from finn.custom_op.fpgadataflow.selecttoken import SelectToken
 
@@ -8,10 +12,10 @@ from finn.custom_op.fpgadataflow.selecttoken import SelectToken
 class SelectToken_rtl(SelectToken, Crop_rtl):
     """RTL SelectToken implemented by the shared Crop core."""
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         return SelectToken.get_nodeattr_types(self) | Crop_rtl.get_nodeattr_types(self)
 
-    def _get_template_param_dict(self):
+    def _get_template_param_dict(self) -> dict[str, int | str]:
         num_tokens = self.get_nodeattr("NumTokens")
         token_index = self.get_nodeattr("TokenIndex")
         if token_index < 0:
@@ -33,7 +37,7 @@ class SelectToken_rtl(SelectToken, Crop_rtl):
             "CROP_W": token_index,
         }
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         mode = self.get_nodeattr("exec_mode")
         if mode == "cppsim":
             SelectToken.execute_node(self, context, graph)

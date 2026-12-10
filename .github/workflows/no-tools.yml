@@ -3,7 +3,8 @@ name: NoTools
 # FINN installed from its wheel, without the AMD tools: what a pip user without
 # Vivado gets. finn doctor reports and passes, a step that needs a tool says what to
 # source, and the tests that need no tool pass against the installed package. The
-# documentation builds as Read the Docs builds it, without warnings.
+# documentation builds as Read the Docs builds it, without warnings, and docker/run
+# starts on the oldest host Python it supports.
 
 on:
   pull_request:
@@ -62,11 +63,8 @@ jobs:
           EOF
 
       - name: Tests that need no tools, against the installed package
+        # No FINN_ROOT: FINN finds its files as a user's wheel install does.
         working-directory: ${{ runner.temp }}
-        env:
-          # Only for tests that still read the checkout's files (notebooks, benchmarks, an
-          # RTL source), until FINN_ROOT is removed. FINN itself runs from the wheel.
-          FINN_ROOT: ${{ github.workspace }}
         run: |
           pytest -c "$GITHUB_WORKSPACE/pyproject.toml" --rootdir "$GITHUB_WORKSPACE" \
             "$GITHUB_WORKSPACE/tests" -p no:cacheprovider --dist=loadgroup -n auto \
@@ -103,12 +101,28 @@ jobs:
 
       - name: Front end, streamlining and transformations
         working-directory: ${{ runner.temp }}
-        env:
-          FINN_ROOT: ${{ github.workspace }}
         run: |
           pytest -c "$GITHUB_WORKSPACE/pyproject.toml" --rootdir "$GITHUB_WORKSPACE" \
             "$GITHUB_WORKSPACE/tests" -p no:cacheprovider --dist=loadgroup -n auto \
             -m 'brevitas_export or streamline or transform'
+
+  docker-run-host-python:
+    name: docker/run with the oldest host Python it supports (3.9)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+
+      # docker/run runs with the host's python3 (docker/README.md): 3.9 or later.
+      - name: docker/run --dry-run on Python 3.9
+        run: |
+          python --version
+          python docker/run --dry-run --no-tools
 
   docs:
     name: Documentation, as Read the Docs builds it

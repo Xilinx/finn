@@ -29,10 +29,13 @@
 import numpy as np
 import onnxruntime as rt
 import warnings
+from collections.abc import Sequence
 from math import ceil
-from onnx import TensorProto, helper
-from qonnx.core.datatype import DataType
+from onnx import GraphProto, NodeProto, TensorProto, helper
+from qonnx.core.datatype import BaseDataType, DataType
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.util.basic import qonnx_make_model
+from typing import Any
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
@@ -41,10 +44,10 @@ class Lookup(HWCustomOp):
     """Abstraction layer for HW implementation of streaming elementwise lookup,
     mapping indices to values."""
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {
             # Number of embeddings ("memory depth")
             "NumEmbeddings": ("i", True, 0),
@@ -73,12 +76,12 @@ class Lookup(HWCustomOp):
         my_attrs.update(super().get_nodeattr_types())
         return my_attrs
 
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         n_inputs = np.prod(self.get_nodeattr("InputShape"))
         exp_cycles = int(n_inputs)
         return exp_cycles
 
-    def get_normal_input_shape(self, ind=0):
+    def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         if ind == 0:
             return tuple(self.get_nodeattr("InputShape"))
         elif ind == 1:
@@ -86,21 +89,21 @@ class Lookup(HWCustomOp):
         else:
             raise Exception("Undefined input ind for this layer type")
 
-    def get_normal_output_shape(self, ind=0):
+    def get_normal_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         ishape = self.get_normal_input_shape()
         emb_dim = self.get_nodeattr("EmbeddingDim")
         oshape = list(ishape) + [emb_dim]
         return tuple(oshape)
 
-    def get_folded_input_shape(self, ind=0):
+    def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         if ind == 0:
             ishape = self.get_normal_input_shape()
-            folded_ishape = list(ishape) + [1]
+            folded_ishape: Sequence[int] = list(ishape) + [1]
         else:
             folded_ishape = self.get_normal_input_shape(ind)
         return tuple(folded_ishape)
 
-    def get_folded_output_shape(self, ind=0):
+    def get_folded_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         ishape = self.get_normal_input_shape()
         mem_mode = self.get_nodeattr("mem_mode")
         emb_dim = self.get_nodeattr("EmbeddingDim")
@@ -119,7 +122,7 @@ class Lookup(HWCustomOp):
             raise Exception("Unrecognized mem_mode:" + mem_mode)
         return tuple(oshape)
 
-    def infer_node_datatype(self, model):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         node = self.onnx_node
         idt = model.get_tensor_datatype(node.input[0])
         if idt != self.get_input_datatype():
@@ -133,7 +136,7 @@ class Lookup(HWCustomOp):
         odt = DataType[self.get_nodeattr("EmbeddingType")]
         model.set_tensor_datatype(node.output[0], odt)
 
-    def get_input_datatype(self, ind=0):
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         if ind == 0:
             ret = DataType[self.get_nodeattr("InputType")]
         elif ind == 1:
@@ -142,11 +145,11 @@ class Lookup(HWCustomOp):
             raise Exception("Undefined input ind for this layer type")
         return ret
 
-    def get_output_datatype(self, ind=0):
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         ret = DataType[self.get_nodeattr("EmbeddingType")]
         return ret
 
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         if ind == 0:
             bits = self.get_input_datatype().bitwidth()
         elif ind == 1:
@@ -158,12 +161,12 @@ class Lookup(HWCustomOp):
             raise Exception("Undefined input ind for this layer type")
         return bits
 
-    def get_outstream_width(self, ind=0):
+    def get_outstream_width(self, ind: int = 0) -> int:
         folded_oshape = self.get_folded_output_shape()
         obits = self.get_output_datatype().bitwidth()
         return obits * folded_oshape[-1]
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         # create a standard add node to help calculate the result
         node = self.onnx_node
         inp_values = context[node.input[0]]
@@ -194,7 +197,7 @@ class Lookup(HWCustomOp):
         result = sess.run(None, idict)
         context[node.output[0]] = np.asarray(result, dtype=np.float32).reshape(oshape)
 
-    def bram_estimation(self, fpgapart):
+    def bram_estimation(self, fpgapart: str) -> int:
         mem_mode = self.get_nodeattr("mem_mode")
         ram_style = self.get_nodeattr("ram_style")
         if mem_mode == "internal_embedded" and ram_style in ["auto", "block"]:
@@ -205,7 +208,7 @@ class Lookup(HWCustomOp):
             # TODO can we estimate BRAMs for the DMA engine?
             return 0
 
-    def uram_estimation(self, fpgapart):
+    def uram_estimation(self, fpgapart: str) -> int:
         mem_mode = self.get_nodeattr("mem_mode")
         ram_style = self.get_nodeattr("ram_style")
         if mem_mode == "internal_embedded" and ram_style == "ultra":
@@ -216,7 +219,7 @@ class Lookup(HWCustomOp):
             # TODO can we estimate URAMs for the DMA engine?
             return 0
 
-    def bram_efficiency_estimation(self, fpgapart):
+    def bram_efficiency_estimation(self, fpgapart: str) -> float:
         bram16_est = self.bram_estimation(fpgapart)
         if bram16_est == 0:
             return 1
@@ -224,7 +227,7 @@ class Lookup(HWCustomOp):
         bram16_est_capacity = bram16_est * 18 * 1024
         return ebits / bram16_est_capacity
 
-    def uram_efficiency_estimation(self, fpgapart):
+    def uram_efficiency_estimation(self, fpgapart: str) -> float:
         # TODO: Versal URAM supports flexible bit widths (9/18/36/72) unlike
         # UltraScale+ which only supports 72-bit. This could improve efficiency
         # for narrow data types on Versal devices.
@@ -235,7 +238,7 @@ class Lookup(HWCustomOp):
         uram_est_capacity = uram_est * 72 * 4096
         return ebits / uram_est_capacity
 
-    def lut_estimation(self, fpgapart):
+    def lut_estimation(self, fpgapart: str) -> int:
         mem_mode = self.get_nodeattr("mem_mode")
         ram_style = self.get_nodeattr("ram_style")
         if mem_mode == "internal_embedded" and ram_style == "distributed":
@@ -245,7 +248,9 @@ class Lookup(HWCustomOp):
         else:
             return 0
 
-    def minimize_weight_bit_width(self, model, datatype_only=False):
+    def minimize_weight_bit_width(
+        self, model: ModelWrapper, datatype_only: bool = False
+    ) -> BaseDataType:
         """Minimize embedding datatype based on actual values.
 
         Parameters
@@ -276,7 +281,7 @@ class Lookup(HWCustomOp):
         model.set_tensor_datatype(self.onnx_node.input[1], edt)
         return edt
 
-    def get_verilog_top_module_intf_names(self):
+    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
         intf_names = super().get_verilog_top_module_intf_names()
         mem_mode = self.get_nodeattr("mem_mode")
         if mem_mode == "external":

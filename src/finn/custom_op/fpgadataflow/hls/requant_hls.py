@@ -6,8 +6,11 @@
 import numpy as np
 import os
 import warnings
+from onnx import GraphProto, NodeProto
 from qonnx.core.datatype import DataType
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.general.quant import max_int, min_int
+from typing import Any
 
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
 from finn.custom_op.fpgadataflow.requant import Requant, float32_literal
@@ -27,16 +30,16 @@ class Requant_hls(Requant, HLSBackend):
     Scale and bias are embedded as RequantParams in a generated header file.
     """
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {}
         my_attrs.update(Requant.get_nodeattr_types(self))
         my_attrs.update(HLSBackend.get_nodeattr_types(self))
         return my_attrs
 
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         """Returns expected number of cycles for execution.
 
         Adds a constant offset to account for HLS pipeline initialization overhead.
@@ -44,7 +47,7 @@ class Requant_hls(Requant, HLSBackend):
         hls_overhead = 10
         return Requant.get_exp_cycles(self) + hls_overhead
 
-    def generate_params(self, model, path):
+    def generate_params(self, model: ModelWrapper, path: str, fpgapart: str | None = None) -> None:
         """Generate RequantParams header with [PE][NF] layout."""
         code_gen_dir = path
         scale = self.get_scale(model)
@@ -84,13 +87,13 @@ class Requant_hls(Requant, HLSBackend):
             f.write("    }\n")
             f.write("};\n")
 
-    def global_includes(self):
+    def global_includes(self) -> None:
         self.code_gen_dict["$GLOBALS$"] = [
             '#include "requant.hpp"',
             '#include "params.h"',
         ]
 
-    def defines(self, var):
+    def defines(self, var: str) -> None:
         pe = self.get_nodeattr("PE")
         num_channels = self.get_nodeattr("NumChannels")
 
@@ -112,12 +115,12 @@ class Requant_hls(Requant, HLSBackend):
             f"using TO = {hls_datatype_str(odt)};",
         ]
 
-    def docompute(self):
+    def docompute(self) -> None:
         self.code_gen_dict["$DOCOMPUTE$"] = [
             "Requant_Batch<NumChannels1, PE1, MIN_VAL, MAX_VAL>" "(in0_V, out0_V, rq_params);"
         ]
 
-    def blackboxfunction(self):
+    def blackboxfunction(self) -> None:
         pe = self.get_nodeattr("PE")
         idt = hls_datatype_str(self.get_input_datatype(0))
         odt = hls_datatype_str(self.get_output_datatype())
@@ -126,7 +129,7 @@ class Requant_hls(Requant, HLSBackend):
             "hls::stream<tensor<{}, {}>> &out0_V)".format(self.onnx_node.name, idt, pe, odt, pe)
         ]
 
-    def pragmas(self):
+    def pragmas(self) -> None:
         self.code_gen_dict["$PRAGMAS$"] = [
             "#pragma HLS INTERFACE axis port=in0_V",
             "#pragma HLS INTERFACE axis port=out0_V",
@@ -136,11 +139,11 @@ class Requant_hls(Requant, HLSBackend):
             "#pragma HLS ARRAY_PARTITION variable=rq_params.biases complete dim=1",
         ]
 
-    def ipgen_extra_directives(self):
+    def ipgen_extra_directives(self) -> list[str]:
         """Return a list of extra tcl directives for HLS synthesis."""
         return ["config_compile -pipeline_style flp"]
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         """Execute the node using cppsim or rtlsim.
 
         Custom implementation that only passes input 0 (data), since scale and
@@ -194,7 +197,7 @@ class Requant_hls(Requant, HLSBackend):
         elif mode == "rtlsim":
             nbits = self.get_instream_width(0)
             rtlsim_inp = npy_to_rtlsim_input(f"{code_gen_dir}/input_0.npy", export_idt, nbits)
-            io_dict = {
+            io_dict: dict[str, dict[str, Any]] = {
                 "inputs": {"in0": rtlsim_inp},
                 "outputs": {"out0": []},
             }

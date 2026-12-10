@@ -28,7 +28,10 @@
 
 import numpy as np
 from math import ceil, log2
+from onnx import GraphProto, NodeProto
 from qonnx.core.datatype import DataType
+from qonnx.core.modelwrapper import ModelWrapper
+from typing import Any
 
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
 from finn.custom_op.fpgadataflow.lookup import Lookup
@@ -46,16 +49,16 @@ RAM_STYLES = {"auto": "AUTO", "block": "BRAM", "distributed": "LUTRAM", "ultra":
 class Lookup_hls(Lookup, HLSBackend):
     "Streaming elementwise HLS lookup, mapping indices to values."
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {}
         my_attrs.update(Lookup.get_nodeattr_types(self))
         my_attrs.update(HLSBackend.get_nodeattr_types(self))
         return my_attrs
 
-    def _check_uram_codegen_support(self, fpgapart):
+    def _check_uram_codegen_support(self, fpgapart: str) -> None:
         mem_mode = self.get_nodeattr("mem_mode")
         ram_style = self.get_nodeattr("ram_style")
         if mem_mode != "internal_embedded" or ram_style != "ultra":
@@ -71,12 +74,12 @@ class Lookup_hls(Lookup, HLSBackend):
             "initialize URAM-backed global/static embedding tables."
         )
 
-    def code_generation_ipgen(self, model, fpgapart, clk):
+    def code_generation_ipgen(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
         """Generates c++ code and tcl script for ip generation."""
         self._check_uram_codegen_support(fpgapart)
         super().code_generation_ipgen(model, fpgapart, clk)
 
-    def global_includes(self):
+    def global_includes(self) -> None:
         mem_mode = self.get_nodeattr("mem_mode")
         global_incls = []
         global_incls.append('#include "lookup.hpp"')
@@ -84,7 +87,7 @@ class Lookup_hls(Lookup, HLSBackend):
             global_incls.append('#include "embeddings.hpp"')
         self.code_gen_dict["$GLOBALS$"] = global_incls
 
-    def defines(self, var):
+    def defines(self, var: str) -> None:
         dtype = self.get_input_datatype()
         elem_hls_type = hls_datatype_str(dtype)
         emb_type = DataType[self.get_nodeattr("EmbeddingType")]
@@ -110,7 +113,7 @@ class Lookup_hls(Lookup, HLSBackend):
             my_defines.append("using EmbeddingType = %s;" % emb_hls_type)
         self.code_gen_dict["$DEFINES$"] = my_defines
 
-    def dataoutstrm(self):
+    def dataoutstrm(self) -> None:
         code_gen_dir = self.get_nodeattr("code_gen_dir_cppsim")
         npy_type = "float"
         npy_out = "%s/output_0.npy" % code_gen_dir
@@ -121,7 +124,7 @@ class Lookup_hls(Lookup, HLSBackend):
             'tensorstream2npy<%s>(strm0, %s, "%s");' % (npy_type, oshape_cpp_str, npy_out)
         ]
 
-    def docompute(self):
+    def docompute(self) -> None:
         mem_mode = self.get_nodeattr("mem_mode")
         if mem_mode == "internal_embedded":
             self.code_gen_dict["$DOCOMPUTE$"] = [
@@ -134,7 +137,7 @@ class Lookup_hls(Lookup, HLSBackend):
                 oob_irq);"""
             ]
 
-    def blackboxfunction(self):
+    def blackboxfunction(self) -> None:
         mem_mode = self.get_nodeattr("mem_mode")
         if mem_mode == "internal_embedded":
             i_hls_type = hls_datatype_str(self.get_input_datatype())
@@ -155,7 +158,7 @@ class Lookup_hls(Lookup, HLSBackend):
                 + "unsigned &oob_count, bool &oob_irq)"
             ]
 
-    def pragmas(self):
+    def pragmas(self) -> None:
         mem_mode = self.get_nodeattr("mem_mode")
         my_pragmas = ["#pragma HLS INTERFACE axis port=in0_V"]
         my_pragmas.append("#pragma HLS INTERFACE axis port=out0_V")
@@ -178,7 +181,7 @@ class Lookup_hls(Lookup, HLSBackend):
             raise Exception("Unrecognized mem_mode: " + mem_mode)
         self.code_gen_dict["$PRAGMAS$"] = my_pragmas
 
-    def generate_params(self, model, path):
+    def generate_params(self, model: ModelWrapper, path: str, fpgapart: str | None = None) -> None:
         mem_mode = self.get_nodeattr("mem_mode")
         embeddings = model.get_initializer(self.onnx_node.input[1])
         if mem_mode == "internal_embedded":
@@ -229,14 +232,14 @@ class Lookup_hls(Lookup, HLSBackend):
         else:
             raise Exception("Unrecognized mem_mode: " + mem_mode)
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         mem_mode = self.get_nodeattr("mem_mode")
         assert (
             mem_mode == "internal_embedded"
         ), "Only mem_mode=internal_embedded is supported for simulation of Lookup layer"
         HLSBackend.execute_node(self, context, graph)
 
-    def get_ap_int_max_w(self):
+    def get_ap_int_max_w(self) -> int:
         parent_max = super().get_ap_int_max_w()
         mem_mode = self.get_nodeattr("mem_mode")
         ext_mem_width = self.get_nodeattr("ext_mem_width")

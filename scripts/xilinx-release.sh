@@ -9,7 +9,7 @@
 # With XILINX_VIVADO set (a sourced settings64.sh, a site module, a launcher), that
 # release. Otherwise a job written for run-docker.sh names it with FINN_XILINX_PATH and
 # FINN_XILINX_VERSION, in either of AMD's layouts: <path>/<version>/Vivado (from
-# 2025.1) or <path>/Vivado/<version> (separate trees, as on xbuilds); with neither, a
+# 2025.1) or <path>/Vivado/<version> (separate trees per tool); with neither, a
 # return status of 1 and a message. This sources the release's settings64.sh, and its
 # Vitis and (before 2024.2) Vitis HLS beside it for what Vivado's did not set up, as
 # run-docker.sh's entrypoint did, and sets run-docker.sh's names for the release

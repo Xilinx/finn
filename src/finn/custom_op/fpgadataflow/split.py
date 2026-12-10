@@ -28,9 +28,11 @@
 
 import numpy as np
 import warnings
-from onnx import helper
-from qonnx.core.datatype import DataType
+from onnx import GraphProto, NodeProto, helper
+from qonnx.core.datatype import BaseDataType, DataType
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.util.basic import roundup_to_integer_multiple
+from typing import Any
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
@@ -39,10 +41,10 @@ class StreamingSplit(HWCustomOp):
     """Abstraction layer for HW implementation of Split.
     Only supports splitting along the last (channel) axis."""
 
-    def __init__(self, onnx_node, **kwargs):
+    def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self):
+    def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {
             "SIMD": ("i", True, 0),
             # number of elements of each output streams
@@ -58,38 +60,38 @@ class StreamingSplit(HWCustomOp):
         my_attrs.update(super().get_nodeattr_types())
         return my_attrs
 
-    def get_n_outputs(self):
+    def get_n_outputs(self) -> int:
         return len(self.get_nodeattr("ChannelsPerStream"))
 
-    def get_total_elems(self):
+    def get_total_elems(self) -> int:
         elems_per_stream = self.get_nodeattr("ChannelsPerStream")
         return int(np.sum(elems_per_stream))
 
-    def get_normal_input_shape(self, ind=0):
+    def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         total_elems = self.get_total_elems()
         vecs = list(self.get_nodeattr("numInputVectors"))
         ishape = tuple(vecs + [total_elems])
         return ishape
 
-    def get_folded_input_shape(self, ind=0):
+    def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         simd = self.get_nodeattr("SIMD")
         folds = self.get_total_elems() // simd
         vecs = list(self.get_nodeattr("numInputVectors"))
         return tuple(vecs + [folds, simd])
 
-    def get_normal_output_shape(self, ind=0):
+    def get_normal_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         elems = self.get_nodeattr("ChannelsPerStream")[ind]
         vecs = list(self.get_nodeattr("numInputVectors"))
         return tuple(vecs + [elems])
 
-    def get_folded_output_shape(self, ind=0):
+    def get_folded_output_shape(self, ind: int = 0) -> tuple[int, ...]:
         elems = self.get_nodeattr("ChannelsPerStream")[ind]
         simd = self.get_nodeattr("SIMD")
         folds = elems // simd
         vecs = list(self.get_nodeattr("numInputVectors"))
         return tuple(vecs + [folds, simd])
 
-    def make_shape_compatible_op(self, model):
+    def make_shape_compatible_op(self, model: ModelWrapper) -> NodeProto:
         # check input shape
         exp_ishape = self.get_normal_input_shape()
         ishape = tuple(model.get_tensor_shape(self.onnx_node.input[0]))
@@ -99,7 +101,7 @@ class StreamingSplit(HWCustomOp):
         ret = helper.make_node("Split", self.onnx_node.input, self.onnx_node.output, axis=-1)
         return ret
 
-    def infer_node_datatype(self, model):
+    def infer_node_datatype(self, model: ModelWrapper) -> None:
         # check input datatype
         inp = self.onnx_node.input[0]
         idt = model.get_tensor_datatype(inp)
@@ -115,35 +117,35 @@ class StreamingSplit(HWCustomOp):
         for out in self.onnx_node.output:
             model.set_tensor_datatype(out, odt)
 
-    def verify_node(self):
+    def verify_node(self) -> None:
         pass
 
-    def get_input_datatype(self, ind=0):
+    def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         return DataType[self.get_nodeattr("inputDataType")]
 
-    def get_output_datatype(self, ind=0):
+    def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         # all output datatypes are the same as the input datatype
         return self.get_input_datatype()
 
-    def get_instream_width(self, ind=0):
+    def get_instream_width(self, ind: int = 0) -> int:
         ibits = self.get_input_datatype().bitwidth()
         return ibits * self.get_nodeattr("SIMD")
 
-    def get_outstream_width(self, ind=0):
+    def get_outstream_width(self, ind: int = 0) -> int:
         obits = self.get_output_datatype().bitwidth()
         out_width = obits * self.get_nodeattr("SIMD")
         return out_width
 
-    def get_number_output_values(self):
+    def get_number_output_values(self) -> dict[str, int]:
         out_val = {}
         for i in range(len(self.onnx_node.output)):
-            out_val["out%s" % i] = np.prod(self.get_folded_output_shape(i)[1:-1])
+            out_val["out%s" % i] = int(np.prod(self.get_folded_output_shape(i)[1:-1]))
         return out_val
 
-    def get_exp_cycles(self):
+    def get_exp_cycles(self) -> int:
         return np.prod(self.get_folded_input_shape()[:-1])
 
-    def execute_node(self, context, graph):
+    def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         node = self.onnx_node
         split = self.get_nodeattr("ChannelsPerStream")
         np_split_param = np.cumsum(split[:-1])
@@ -151,11 +153,11 @@ class StreamingSplit(HWCustomOp):
         for i, out in enumerate(node.output):
             context[out] = np_result[i]
 
-    def get_instream_width_padded(self, ind=0):
+    def get_instream_width_padded(self, ind: int = 0) -> int:
         in_width = self.get_instream_width()
         return roundup_to_integer_multiple(in_width, 8)
 
-    def get_tav_io_dict(self):
+    def get_tav_io_dict(self) -> dict[str, dict[str, list]]:
         # rtlsim has to drain every output: the round-robin stalls on the first
         # one that is not read
         n_inps = np.prod(self.get_folded_input_shape()[:-1])
