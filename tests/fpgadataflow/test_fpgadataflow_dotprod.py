@@ -520,15 +520,21 @@ def test_fpgadataflow_dotprod_hls_class_reset(case: tuple[str, str], monkeypatch
     top), DotProd_hls restarts cleanly from a reset in the middle of a frame
     from Vitis HLS 2025.2 on, and does not on the releases that ignore a reset
     pragma on a member: the mid-frame reset check (in _check for every rtlsim
-    case) detects a missing reset."""
+    case) detects a missing reset, unless the first frame already fails."""
     name, mem_mode = case
     monkeypatch.setattr(hlsbackend, "member_reset_needed", lambda: False)
     model, inp, y = _prepare(name)
     model = _build(model, name, "hls", "rtlsim", mem_mode, PART)
-    got = oxe.execute_onnx(model, inp)[model.graph.output[0].name]
-    assert np.array_equal(got, y), "kernel output differs from the ONNX layer"
-    if releases.affects("member-reset", expected_release()):
-        with pytest.raises(AssertionError):
-            assert_midstream_reset(model, "DotProd_hls", inp, y)
-    else:
+
+    def check() -> None:
+        got = oxe.execute_onnx(model, inp)[model.graph.output[0].name]
+        assert np.array_equal(got, y), "kernel output differs from the ONNX layer"
         assert_midstream_reset(model, "DotProd_hls", inp, y)
+
+    if releases.affects("member-reset", expected_release()):
+        # a kernel state without a reset may already corrupt the first frame
+        # (seen for deconv on 2024.2: wrong output before any mid-frame reset)
+        with pytest.raises(AssertionError):
+            check()
+    else:
+        check()
