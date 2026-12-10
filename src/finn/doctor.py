@@ -241,6 +241,22 @@ def check_finn(report):
     where = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     report.add("FINN", "version", OK, f"{version}, from {where}")
     report.add("FINN", "Python", OK, f"{sys.version.split()[0]} ({sys.executable})")
+    # The checkout FINN is installed from, as finn.util.basic.get_finn_root finds it.
+    checkout = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    root = os.environ.get("FINN_ROOT")
+    if (
+        root
+        and os.path.isfile(os.path.join(checkout, "pyproject.toml"))
+        and os.path.isdir(os.path.join(checkout, "notebooks"))
+        and os.path.realpath(root) != checkout
+    ):
+        report.add(
+            "FINN",
+            "FINN_ROOT",
+            WARN,
+            f"{root} is not the checkout FINN runs from, {checkout}: tests, notebooks and "
+            "docker/quicktest.sh read it instead; unset FINN_ROOT",
+        )
 
 
 def diagnose() -> Report:
