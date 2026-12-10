@@ -812,15 +812,20 @@ void createTestScript(Map row, String testResultsFilename) {
 // pytest is pointed at the harness file rather than left to walk the unpacked
 // board zip, whose vendored test files would abort collection. Not every board
 // image ships pytest-html, and passing --html without it writes neither report.
+// pytest_html_merger takes the report format from the first report it reads and
+// fails on a report in the other, so an image whose pytest-html predates 4.0
+// writes no HTML report.
 String pytestInvocation(Map row, String testResultsFilename) {
   // single-quoted so the shell, not Groovy, expands the variables
   List<String> lines = [
     'html_args=()',
-    'if python -c "import pytest_html" >/dev/null 2>&1; then',
-    '  html_args=(--html=' + testResultsFilename + '.html --self-contained-html)',
-    'else',
-    '  echo "[hw] ' + row.board + ': pytest-html not installed, HTML report skipped"',
-    'fi',
+    'html_version=$(python -c "import pytest_html; print(pytest_html.__version__)" 2>/dev/null)',
+    'case "$html_version" in',
+    '  "") echo "[hw] ' + row.board + ': pytest-html not installed, HTML report skipped" ;;',
+    '  [0-3].*) echo "[hw] ' + row.board + ': pytest-html $html_version predates 4.0, which' +
+      ' the report merge needs, HTML report skipped" ;;',
+    '  *) html_args=(--html=' + testResultsFilename + '.html --self-contained-html) ;;',
+    'esac',
     'python -m pytest -m "$FINN_CI_MARKER" --junitxml=' + testResultsFilename +
       '.xml "${html_args[@]}" ' + HW_TEST_FILE,
     'status=$?',
