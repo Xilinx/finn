@@ -583,17 +583,23 @@ compilation transformations?
         self.code_gen_dict["$PRAGMAS$"].append("#pragma HLS DATAFLOW disable_start_propagation")
 
     def kernel_object(
-        self, cls: str, name: str, args: Sequence[str], pragmas: Sequence[str] = ()
+        self,
+        cls: str,
+        name: str,
+        args: Sequence[str],
+        pragmas: Sequence[str] = (),
+        reset: bool = True,
     ) -> list[str]:
         """The lines of a generated top that run the finn-hlslib kernel object ``name``
         of the class ``cls`` on the streams ``args``: its reset (see reset_line), the
         ``pragmas`` on the object (e.g. a storage binding of one of its members) and
-        the call of its free-running ``execute()``. The object itself is declared at
-        namespace scope (code_gen_dict["$KERNELOBJECTS$"]), so that its
-        initialization needs no guard. ``name`` must not clash with a namespace-scope
-        name of the generated code or of finn-hlslib (e.g. a kernel function)."""
+        the call of its ``execute()``. The object itself is declared at namespace
+        scope (code_gen_dict["$KERNELOBJECTS$"]), so that its initialization needs no
+        guard. A kernel without state (``reset`` False: finn::Move, finn::Dup, the DMA
+        kernels, ...) has no rst and gets no reset. ``name`` must not clash with a
+        namespace-scope name of the generated code or of finn-hlslib."""
         self.code_gen_dict.setdefault("$KERNELOBJECTS$", []).append("static %s  %s;" % (cls, name))
-        lines = reset_line(name)
+        lines = reset_line(name) if reset else []
         lines += pragmas
         lines.append("%s.execute(%s);" % (name, ", ".join(args)))
         return lines

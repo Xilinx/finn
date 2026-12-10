@@ -282,12 +282,16 @@ public:
 AGGREGATE_MAX_W = 4096
 
 _STREAM_CAST = """
-template<typename  TO, typename  TI>
-void stream_cast(hls::stream<TI> &src, hls::stream<TO> &dst) {
+// Casts the beats of a stream to another type of the same bit image. No state.
+class StreamCast {
+public:
+	template<typename  TO, typename  TI>
+	void execute(hls::stream<TI> &src, hls::stream<TO> &dst) {
 #pragma HLS pipeline II=1 style=flp
-	TI  x;
-	if(src.read_nb(x))  dst.write(TO(ap_uint<TO::width>(x)));
-}
+		TI  x;
+		if(src.read_nb(x))  dst.write(TO(ap_uint<TO::width>(x)));
+	}
+};
 """
 
 
@@ -561,7 +565,7 @@ class DotProd_hls(DotProd, HLSBackend):
             wgt = "in1_V"
             if self._wide_weights():
                 wgt = stream(t["wgt"], "wgt")
-                lines.append("stream_cast(in1_V, %s);" % wgt)
+                lines += self.kernel_object("StreamCast", "wgt_cast", ["in1_V", wgt], reset=False)
         res = _RESOURCE[self.get_nodeattr("resType")]
         cls = "finn::Dotp<PE, SIMD, WMEM, %s, %s>" % (t["TA"], res)
         lines += self.kernel_object(cls, "dot", [wgt, feed, dst])

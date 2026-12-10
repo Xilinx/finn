@@ -61,11 +61,11 @@ class OuterShuffle_hls(OuterShuffle, HLSBackend):
             "hls::stream<TV>  dst0;",
             "#pragma HLS stream variable=src0 depth=2",
             "#pragma HLS stream variable=dst0 depth=2",
-            "move(in0_V, src0);",
+            *self.kernel_object("finn::Move", "move_in", ["in0_V", "src0"], reset=False),
             *self.kernel_object(
                 f"finn::InputGen<TV, {nest}>", "reorder_gen", ["src0", "dst0"], bind
             ),
-            "move(dst0, out0_V);",
+            *self.kernel_object("finn::Move", "move_out", ["dst0", "out0_V"], reset=False),
         ]
 
     def blackboxfunction(self) -> None:

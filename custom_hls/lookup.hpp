@@ -37,22 +37,30 @@
 #include "utils.hpp"
 
 
+namespace finn {
+
+/** Lookup of the embedding of each input index. No state. */
 template <
     unsigned NumEmbeddings,
     unsigned EmbeddingDim,
     typename InputType,
     typename EmbeddingType>
-void StreamingLookup(
-    hls::stream<tensor<InputType, 1>> &in,
-    hls::stream<tensor<EmbeddingType, EmbeddingDim>> &out,
-    tensor<EmbeddingType, EmbeddingDim> const embeddings[NumEmbeddings]
-) {
+class Lookup {
+public:
+    void execute(
+        hls::stream<tensor<InputType, 1>> &in,
+        hls::stream<tensor<EmbeddingType, EmbeddingDim>> &out,
+        tensor<EmbeddingType, EmbeddingDim> const embeddings[NumEmbeddings]
+    ) {
 #pragma HLS pipeline II=1 style=flp
-    if(!in.empty()) {
-        auto const  inElem = in.read();
-        out.write(embeddings[InputType(inElem[0])]);
+        if(!in.empty()) {
+            auto const  inElem = in.read();
+            out.write(embeddings[InputType(inElem[0])]);
+        }
     }
-}
+};
+
+} // namespace finn
 
 /**
  * Lookup implementation over a table stored in AXI-accessible memory.

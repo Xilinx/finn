@@ -127,10 +127,10 @@ class Lookup_hls(Lookup, HLSBackend):
     def docompute(self) -> None:
         mem_mode = self.get_nodeattr("mem_mode")
         if mem_mode == "internal_embedded":
-            self.code_gen_dict["$DOCOMPUTE$"] = [
-                """StreamingLookup<NumEmbeddings, EmbeddingDim,
-                InputType, EmbeddingType>(in0_V, out0_V, embeddings);"""
-            ]
+            cls = "finn::Lookup<NumEmbeddings, EmbeddingDim, InputType, EmbeddingType>"
+            self.code_gen_dict["$DOCOMPUTE$"] = self.kernel_object(
+                cls, "lookup", ["in0_V", "out0_V", "embeddings"], reset=False
+            )
         elif mem_mode == "external":
             cls = "finn::LookupExt<EmbeddingSize, clog2(EmbeddingSize), T_SRC, T_DST>"
             args = ["in0_V", "out0_V", "mem", "size", "oob_count", "oob_irq"]
