@@ -16,10 +16,20 @@ eval "$identity"
 # nss_wrapper preload, such as batch-farm clients that run without the preload and
 # reject a uid without a name.
 uid=$(id -u) gid=$(id -g)
-if [ -w /etc/passwd ] && ! LD_PRELOAD= getent passwd "$uid" >/dev/null; then
-    name=$USER
-    LD_PRELOAD= getent passwd "$name" >/dev/null && name=finn-$uid
-    echo "$name:x:$uid:$gid:FINN:$HOME:/bin/bash" >>/etc/passwd
+if [ -w /etc/passwd ]; then
+    owner=$(LD_PRELOAD= getent passwd "$uid" | cut -d: -f1 || true)
+    # The caller's uid is the image's default user's: the caller takes it. In place, since
+    # /etc, unlike /etc/passwd, is not writable.
+    if [ "$owner" = agent ]; then
+        others=$(grep -v '^agent:' /etc/passwd)
+        printf '%s\n' "$others" >/etc/passwd
+        owner=
+    fi
+    if [ -z "$owner" ]; then
+        name=$USER
+        LD_PRELOAD= getent passwd "$name" >/dev/null && name=finn-$uid
+        echo "$name:x:$uid:$gid:FINN:$HOME:/bin/bash" >>/etc/passwd
+    fi
 fi
 if [ -w /etc/group ] && ! LD_PRELOAD= getent group "$gid" >/dev/null; then
     echo "finn-$gid:x:$gid:" >>/etc/group
