@@ -136,19 +136,19 @@ present only if the layer needs it:
      - **HLS (finn-hlslib)**
      - **RTL (finn-rtllib)**
    * - input crop, pad
-     - ``crop<>``, ``pad<>``
+     - ``finn::Crop``, ``finn::Pad``
      - ``crop``, ``pad``
    * - activation read
-     - ``input_gen<>``, or ``window<>()`` or the column buffers of the generated top with several kernel positions per beat
+     - ``finn::InputGen``, or ``finn::Window`` or the column buffers of the generated top with several kernel positions per beat
      - ``input_gen`` (with banks for pixel lanes), or ``window`` or ``colbuf_window``
    * - dot products
-     - ``dotp<>`` (dense), ``dotp_dw<>`` (depthwise)
+     - ``finn::Dotp`` (dense or depthwise lanes)
      - ``dotp_axi`` on DSP48E1, DSP48E2 or DSP58
    * - output reorder
-     - ``input_gen<>``
+     - ``finn::InputGen``
      - ``input_gen``
    * - output crop
-     - ``crop<>``
+     - ``finn::Crop``
      - ``crop``
 
 ``DotProd_hls`` generates a dataflow function of the finn-hlslib kernels.
@@ -269,7 +269,7 @@ the order of the window (``Window.weight_order``).
   served by *column buffers* (``finn-rtllib/window/hdl/colbuf_window.sv``; the
   same algorithm in the generated HLS top), which write each column of KH taps
   once into g LUTRAM buffers and read it NF times. Shorter windows take the
-  window core (``finn-rtllib/window``, finn-hlslib ``window<>()``), which holds
+  window core (``finn-rtllib/window``, finn-hlslib ``finn::Window``), which holds
   the window in tap registers. ``windowImpl`` (``"auto"``, ``"window"``,
   ``"colbuf"``) overrides the choice; HLS takes the column buffers without a
   width split only.

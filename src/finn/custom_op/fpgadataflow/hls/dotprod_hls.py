@@ -98,8 +98,9 @@ class ColbufWindow {
 	static constexpr unsigned  ROW_LAST = ROW_REM == 0? 0 : SH - ROW_REM;
 	static constexpr unsigned  ROW_MAX = ROW_FIRST > SH-1? ROW_FIRST : SH-1;
 	static constexpr unsigned  LINES_PAD = KH > 1? KH-1 : 1;	// no arrays of size 0
-	static constexpr window_ram_e  ROWS = window_detail::ram_style(window_ram_e::AUTO, W, PIX);
-	window_detail::RowBuffers<ROWS, ap_uint<PIX>, LINES_PAD, W>  rows;
+	static constexpr finn::window_ram_e  ROWS =
+		finn::detail::window::ram_style(finn::window_ram_e::AUTO, W, PIX);
+	finn::detail::window::RowBuffers<ROWS, ap_uint<PIX>, LINES_PAD, W>  rows;
 
 	//=== Column buffers, their entry pointers set from rst.Init
 	ap_uint<COL>  Mem[G][D];
@@ -315,7 +316,7 @@ class DotProd_hls(DotProd, HLSBackend):
 
     def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {
-            # MAC resource of dotp(): let HLS decide, LUTs or DSPs
+            # MAC resource of finn::Dotp: let HLS decide, LUTs or DSPs
             "resType": ("s", False, "auto", {"auto", "lut", "dsp"}),
             # server of a dense window (use_column_buffers): "auto" by the
             # sub-beats per window, window() of finn-hlslib, or the column

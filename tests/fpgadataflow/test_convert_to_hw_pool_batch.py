@@ -386,7 +386,7 @@ def test_convert_to_hw_maxpool_nonsquare(nonsquare_config, idt_pe, exec_mode, ea
 
 # Multi-frame streaming through the Pool IP.  Geometries leave input pixels
 # outside every window (floor remainder), which the fused
-# pad<>/input_gen<> must still consume and discard, or the next frame is
+# finn::Pad/finn::InputGen must still consume and discard, or the next frame is
 # misaligned.  BatchSize > 1 makes node-level rtlsim stream all frames
 # back-to-back through a single IP instance.
 #   (ifm_h, ifm_w, kh, kw, sh, sw, pads, idt, pe)
@@ -690,7 +690,7 @@ def test_pool_maxpool_infer_datatype_follows_input():
 def test_convert_to_hw_maxpool_resnet_stem():
     """A realistic deep Pool: the ResNet stem MaxPool (k 3, stride 2, pad 1)
     of 112 x 112 x 64 INT8 at PE 4, a long rtlsim. Its row buffer lives
-    in block RAM, where finn-hlslib's input_gen<> once ran at II = 2: the
+    in block RAM, where finn-hlslib's finn::InputGen once ran at II = 2: the
     synthesized processes at II = 1 and rtlsim at get_exp_cycles."""
     k, stride, pad, ifm_dim, ifm_ch, pe = 3, 2, 1, 112, 64, 4
     idt = DataType["INT8"]

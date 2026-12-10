@@ -40,7 +40,7 @@ class Pool(HWCustomOp):
     """Abstraction layer for HW implementation of Pool.
 
     Consolidated pooling node that fuses sliding-window generation (input_gen),
-    optional padding (pad), and the pooling reduction (pool<F>) into a single
+    optional padding (pad), and the pooling reduction (finn::Pool) into a single
     HLS kernel.
 
     Input shape (BatchSize, IFMDim_H, IFMDim_W, Channels)  — raw feature map
@@ -139,12 +139,12 @@ class Pool(HWCustomOp):
         return tuple(folded_oshape)
 
     def get_exp_cycles(self) -> int:
-        # Fused kernel: [pad] -> input_gen -> pool<F> in HLS dataflow.
+        # Fused kernel: [pad] -> input_gen -> finn::Pool in HLS dataflow.
         #
         # Output bound: input_gen reads elements from a circular buffer
         # driven by a Nest<> loop nest. Output i reads buffer address addrs[i],
         # whose data becomes available WP_DELAY+1 cycles after it enters the
-        # buffer (plus PAD_LATENCY when pad<> precedes input_gen). Outputs are
+        # buffer (plus PAD_LATENCY when finn::Pad precedes input_gen). Outputs are
         # serialised at 1/cycle, so:
         #   earliest[i] = max(earliest[i-1]+1, addrs[i] + base_delay)
         # and the last output is due at max_slack + base_delay + total_out - 1

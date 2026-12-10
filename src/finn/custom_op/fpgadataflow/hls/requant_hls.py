@@ -72,7 +72,7 @@ class Requant_hls(Requant, HLSBackend):
 
         with open(os.path.join(code_gen_dir, "params.h"), "w") as f:
             f.write('#include "requant.hpp"\n\n')
-            f.write(f"static RequantParams<{nf}, {pe}> const rq_params = {{\n")
+            f.write(f"static finn::RequantParams<{nf}, {pe}> const rq_params = {{\n")
             # scales[PE][NF]
             f.write("    .scales = {\n")
             for p in range(pe):

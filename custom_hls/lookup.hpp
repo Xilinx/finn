@@ -118,27 +118,4 @@ public:
 
 } // namespace finn
 
-/**
- * Lookup from external memory, free-function interface (compatibility
- * wrapper) of finn::LookupExt with one object per template instantiation.
- */
-template <
-	unsigned  EmbeddingSize,                            // Number of memory words per embedding
-	unsigned  EmbeddingAlign = clog2(EmbeddingSize),    // Alignment of entries = number of word index bits
-	typename  T_SRC,
-	typename  T_DST
->
-void StreamingLookup_ext(
-	hls::stream<T_SRC> &in0,
-	hls::stream<T_DST> &out,
-	T_DST const *const  mem,
-	unsigned  const     size,
-	unsigned           &oob_count,
-	bool               &oob_irq
-) {
-#pragma HLS inline
-	static finn::LookupExt<EmbeddingSize, EmbeddingAlign, T_SRC, T_DST>  inst;
-FINN_RESET(inst)
-	inst.execute(in0, out, mem, size, oob_count, oob_irq);
-}
 #endif

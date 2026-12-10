@@ -61,7 +61,7 @@ class HWSoftmax_hls(HWSoftmax, HLSBackend):
             "static hls::stream<tensor<TI,SIMD>>  src0;",
             "static hls::stream<tensor<float,SIMD>>  dst0;",
             "move(in0_V, src0);",
-            *self.kernel_object("SoftMax<TI, float, W, SIMD>", "sm_inst", ["src0", "dst0"]),
+            *self.kernel_object("finn::SoftMax<TI, float, W, SIMD>", "sm_inst", ["src0", "dst0"]),
             "move(dst0, out0_V);",
         ]
 

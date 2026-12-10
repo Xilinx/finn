@@ -112,9 +112,9 @@ class Pool_hls(Pool, HLSBackend):
 
         lines = []
 
-        # Pool functor type (template parameter F of pool<F>())
+        # Pool functor type (template parameter F of finn::Pool)
         if fxn == "MaxPool":
-            pool_type = "MaxPool<%s>" % o_tensor_dt
+            pool_type = "finn::MaxPool<%s>" % o_tensor_dt
         elif fxn == "QuantAvgPool":
             shift = self.get_nodeattr("Size")
             accum_bits = self.get_nodeattr("AccumBits")
@@ -123,7 +123,7 @@ class Pool_hls(Pool, HLSBackend):
                 accum_bits,
                 pe,
             )
-            pool_type = "QuantAvgPool<%s,%s,%d>" % (o_tensor_dt, act_tensor_dt, shift)
+            pool_type = "finn::QuantAvgPool<%s,%s,%d>" % (o_tensor_dt, act_tensor_dt, shift)
         else:
             raise Exception("Pool doesn't currently support " + fxn)
 

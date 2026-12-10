@@ -159,7 +159,7 @@ class OuterShuffle(HWCustomOp):
         return tuple(folded_ishape)
 
     def get_input_gen_nest(self) -> tuple[int, list[int], list[int]]:
-        """The loop nest the HLS kernel instantiates input_gen<> with.
+        """The loop nest the HLS kernel instantiates finn::InputGen with.
 
         Returns (num_words, extents, coeffs): words per frame after SIMD folding,
         the output loop extents and their input-side coefficients, derived from

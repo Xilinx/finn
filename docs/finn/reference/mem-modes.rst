@@ -76,7 +76,7 @@ internal_embedded Mode
 
 In *internal_embedded* mode, the weights are "baked in" to the HLS code of the layer (``DotProd_hls``). During IP block generation, the weight values are written into a ``params.h`` file as an array of constant-initialized weight tiles and synthesized together with the code.
 
-**Implementation**: the ``dotp()`` (dense) and ``dotp_dw()`` (depthwise) functions of `finn-hlslib <https://github.com/Xilinx/finn-hlslib>`_ with the weights as a function argument.
+**Implementation**: the kernel object ``finn::Dotp`` of `finn-hlslib <https://github.com/Xilinx/finn-hlslib>`_ (dense or depthwise lanes) with the weights as an argument of its ``execute()``.
 
 **Architecture**: The resulting IP block has an input and output stream (shown in the diagram on the left). FIFOs in the form of Verilog components are connected to these streams.
 
@@ -95,7 +95,7 @@ internal_decoupled Mode
 
 In *internal_decoupled* mode, the dot-product kernel has an additional input on which it receives the weights as a stream. A weight streamer next to the kernel reads the weights from its memory and feeds this input.
 
-**Implementation**: the streaming ``dotp()``/``dotp_dw()`` of finn-hlslib (``DotProd_hls``) or the ``dotprod`` composition of finn-rtllib (``DotProd_rtl``), combined with the Verilog weight streamer ``memstream`` from finn-rtllib.
+**Implementation**: ``finn::Dotp`` of finn-hlslib with streamed weights (``DotProd_hls``) or the ``dotprod`` composition of finn-rtllib (``DotProd_rtl``), combined with the Verilog weight streamer ``memstream`` from finn-rtllib.
 
 **Architecture**: The layer becomes a block-design hierarchy named after the node, holding the kernel and the weight streamer (wrapper ``<node name>_memstream_wrapper.v``). The weights are stored in a ``memblock.dat`` file in the order of the weight stream (see :py:mod:`finn.util.weight_layout`) and initialize the weight memory. From the outside, the hierarchy has only the data input and output streams, behaving the same as internal_embedded mode. With ``runtime_writeable_weights = 1``, it also has an AXI-lite interface through which the weights can be read and written at runtime.
 
