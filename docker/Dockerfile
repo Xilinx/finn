@@ -50,7 +50,8 @@ RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 # Recommends stay on: dropping them changes the Vivado/XRT runtime in ways that
 # only a full synthesis run would show. python3-dev provides Python.h for the
 # XSI extension build; python3-venv lets users and tests create further venvs;
-# tcsh is required by LSF esub scripts (/bin/csh shebang).
+# tcsh is required by LSF esub scripts (/bin/csh shebang); tcl (tclsh) lets the
+# tests check FINN's generated Tcl outside Vivado.
 RUN apt-get update && \
     apt-get install -y \
     build-essential \
@@ -89,6 +90,7 @@ RUN apt-get update && \
     g++-13 \
     cmake \
     tcsh \
+    tcl \
     tini && \
     rm -rf /var/lib/apt/lists/*
 
