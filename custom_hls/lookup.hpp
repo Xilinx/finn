@@ -37,67 +37,93 @@
 #include "utils.hpp"
 
 
+namespace finn {
+
+/** Lookup of the embedding of each input index. No state. */
 template <
     unsigned NumEmbeddings,
     unsigned EmbeddingDim,
     typename InputType,
     typename EmbeddingType>
-void StreamingLookup(
-    hls::stream<tensor<InputType, 1>> &in,
-    hls::stream<tensor<EmbeddingType, EmbeddingDim>> &out,
-    tensor<EmbeddingType, EmbeddingDim> const embeddings[NumEmbeddings]
-) {
+class Lookup {
+public:
+    void execute(
+        hls::stream<tensor<InputType, 1>> &in,
+        hls::stream<tensor<EmbeddingType, EmbeddingDim>> &out,
+        tensor<EmbeddingType, EmbeddingDim> const embeddings[NumEmbeddings]
+    ) {
 #pragma HLS pipeline II=1 style=flp
-    if(!in.empty()) {
-        auto const  inElem = in.read();
-        out.write(embeddings[InputType(inElem[0])]);
+        if(!in.empty()) {
+            auto const  inElem = in.read();
+            out.write(embeddings[InputType(inElem[0])]);
+        }
     }
-}
+};
+
+} // namespace finn
 
 /**
  * Lookup implementation over a table stored in AXI-accessible memory.
  */
+namespace finn {
+
+/**
+ * Lookup from external memory as a kernel object: streams the EmbeddingSize
+ * memory words of each input index from mem, counting the out-of-bounds
+ * inputs (mapped to index 0). The counters are the state the reset clears
+ * (rst); the top resets it by FINN_RESET (finn-hlslib utils.hpp) before
+ * Vitis HLS 2025.2.
+ */
 template <
 	unsigned  EmbeddingSize,                            // Number of memory words per embedding
 	unsigned  EmbeddingAlign = clog2(EmbeddingSize),    // Alignment of entries = number of word index bits
-	typename  T_SRC,
-	typename  T_DST
+	typename  T_SRC = void,
+	typename  T_DST = void
 >
-void StreamingLookup_ext(
-	hls::stream<T_SRC> &in0,
-	hls::stream<T_DST> &out,
-	T_DST const *const  mem,
-	unsigned  const     size,
-	unsigned           &oob_count,
-	bool               &oob_irq
-) {
+class LookupExt {
+public:
+	// The state the reset clears, the initializers are the reset values
+	struct {
+		unsigned  oob_count_li = 0;
+		unsigned  oob_count_int = 0;
+	}  rst;
+
+	void execute(
+		hls::stream<T_SRC> &in0,
+		hls::stream<T_DST> &out,
+		T_DST const *const  mem,
+		unsigned  const     size,
+		unsigned           &oob_count,
+		bool               &oob_irq
+	) {
 #pragma HLS pipeline II=EmbeddingSize+9 style=flp
+#pragma HLS reset variable=rst
 
-	static unsigned  oob_count_li;
-	static unsigned  oob_count_int;
-#pragma HLS reset variable=oob_count_li
-#pragma HLS reset variable=oob_count_int
-
-	if(oob_count != oob_count_li) {
-		oob_count_int -= oob_count_li;
-		oob_count_li   = oob_count;
-	}
-	if(!in0.empty()) {
-		T_SRC const  x = in0.read();
-
-		// Map out-of-bounds inputs to an offset of zero and increment counter
-		bool  const  oob = x >= T_SRC(size);
-		ap_uint<T_SRC::width+EmbeddingAlign> const  ofs =
-			((oob? T_SRC(0) : x), ap_uint<EmbeddingAlign>(0));
-		oob_count_int += oob;
-
-		// Stream lookup data (burst inferred)
-		for(unsigned  i = 0; i < EmbeddingSize; i++) {
-#pragma HLS pipeline II=1 style=flp
-			out.write(mem[ofs+i]);
+		if(oob_count != rst.oob_count_li) {
+			rst.oob_count_int -= rst.oob_count_li;
+			rst.oob_count_li   = oob_count;
 		}
+		if(!in0.empty()) {
+			T_SRC const  x = in0.read();
+
+			// Map out-of-bounds inputs to an offset of zero and increment counter
+			bool  const  oob = x >= T_SRC(size);
+			ap_uint<T_SRC::width+EmbeddingAlign> const  ofs =
+				((oob? T_SRC(0) : x), ap_uint<EmbeddingAlign>(0));
+			rst.oob_count_int += oob;
+
+			// Stream lookup data (burst inferred)
+			for(unsigned  i = 0; i < EmbeddingSize; i++) {
+#pragma HLS pipeline II=1 style=flp
+				out.write(mem[ofs+i]);
+			}
+		}
+		oob_count =  rst.oob_count_int;
+		oob_irq   = (rst.oob_count_int != 0);
 	}
-	oob_count =  oob_count_int;
-	oob_irq   = (oob_count_int != 0);
-}
+
+}; // LookupExt
+
+} // namespace finn
+
 #endif

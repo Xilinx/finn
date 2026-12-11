@@ -87,6 +87,11 @@ The code generation produces a C++ file with this structure:
     // From $DEFINES$
     #define N 128
     #define SIMD 16
+    using TI = ap_int<8>;
+    using TO = float;
+
+    // From $KERNELOBJECTS$: the finn-hlslib kernel object
+    static finn::LayerNorm<N, TI, TO, SIMD>  ln;
 
     // From $BLACKBOXFUNCTION$ and $PRAGMAS$
     void LayerNorm_0(
@@ -97,8 +102,9 @@ The code generation produces a C++ file with this structure:
         #pragma HLS INTERFACE axis port=out
         #pragma HLS INTERFACE ap_ctrl_none port=return
 
-        // From $DOCOMPUTE$
-        layernorm<N, SIMD>(in0, weights, out);
+        // From $DOCOMPUTE$: reset (before Vitis HLS 2025.2) and execution
+        FINN_RESET(ln)
+        ln.execute(in0, out);
     }
 
 This file is then synthesized by Vitis HLS to create an RTL IP block.

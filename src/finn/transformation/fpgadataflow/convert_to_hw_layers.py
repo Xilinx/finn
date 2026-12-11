@@ -1255,8 +1255,8 @@ class InferGlobalAccPoolLayer(Transformation):
 
 class InferPool(Transformation):
     """Replace MaxPool / QuantAvgPool2d / MaxPoolNHWC ONNX nodes with a
-    consolidated Pool HW custom op that internally fuses pad<> + input_gen<>
-    + pool<F>().  Transpose nodes are inserted around the Pool node
+    consolidated Pool HW custom op that internally fuses finn::Pad + finn::InputGen
+    + finn::Pool.  Transpose nodes are inserted around the Pool node
     when the original data layout is NCHW."""
 
     def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:

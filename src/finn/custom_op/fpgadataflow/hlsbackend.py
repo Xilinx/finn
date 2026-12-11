@@ -33,6 +33,7 @@ import os
 import re
 import warnings
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from onnx import GraphProto
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
@@ -91,6 +92,14 @@ def _get_cnpy_object(hls_path: str) -> str:
         fcntl.flock(lock, fcntl.LOCK_EX)
         builder.build_if_changed(obj_dir)
     return os.fspath(builder.executable_path)
+
+
+def reset_line(name: str) -> list[str]:
+    """The reset of the kernel object ``name`` in a generated top: FINN_RESET of
+    finn-hlslib, which applies the reset pragma on ``name.rst`` for the Vitis HLS
+    releases that ignore the kernel's own reset (before 2025.2) and expands to
+    nothing otherwise."""
+    return ["FINN_RESET(%s)" % name]
 
 
 class HLSBackend(ABC, BackendHost):
@@ -185,6 +194,7 @@ class HLSBackend(ABC, BackendHost):
         self.blackboxfunction()
         self.pragmas()
         self.docompute()
+        self.code_gen_dict.setdefault("$KERNELOBJECTS$", [])
 
         template = templates.ipgen_template
 
@@ -270,6 +280,7 @@ class HLSBackend(ABC, BackendHost):
         self.strm_decl()
         self.pragmas()
         self.docompute()
+        self.code_gen_dict.setdefault("$KERNELOBJECTS$", [])
         self.dataoutstrm()
         self.save_as_npy()
         template = self.get_cppsim_template()
@@ -570,6 +581,28 @@ compilation transformations?
         self.code_gen_dict["$PRAGMAS$"].append("#pragma HLS INTERFACE axis port=out0_V")
         self.code_gen_dict["$PRAGMAS$"].append("#pragma HLS INTERFACE ap_ctrl_none port=return")
         self.code_gen_dict["$PRAGMAS$"].append("#pragma HLS DATAFLOW disable_start_propagation")
+
+    def kernel_object(
+        self,
+        cls: str,
+        name: str,
+        args: Sequence[str],
+        pragmas: Sequence[str] = (),
+        reset: bool = True,
+    ) -> list[str]:
+        """The lines of a generated top that run the finn-hlslib kernel object ``name``
+        of the class ``cls`` on the streams ``args``: its reset (see reset_line), the
+        ``pragmas`` on the object (e.g. a storage binding of one of its members) and
+        the call of its ``execute()``. The object itself is declared at namespace
+        scope (code_gen_dict["$KERNELOBJECTS$"]), so that its initialization needs no
+        guard. A kernel without state (``reset`` False: finn::Move, finn::Dup, the DMA
+        kernels, ...) has no rst and gets no reset. ``name`` must not clash with a
+        namespace-scope name of the generated code or of finn-hlslib."""
+        self.code_gen_dict.setdefault("$KERNELOBJECTS$", []).append("static %s  %s;" % (cls, name))
+        lines = reset_line(name) if reset else []
+        lines += pragmas
+        lines.append("%s.execute(%s);" % (name, ", ".join(args)))
+        return lines
 
     def threshold_memory_pragmas(self, tmem: int, ram_style: str = "auto") -> list[str]:
         """Return the pragmas for the embedded threshold memory threshs.m_thresholds.

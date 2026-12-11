@@ -53,7 +53,7 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
-from finn_test_helpers import tree_model_test
+from finn_test_helpers import assert_midstream_reset, tree_model_test
 
 tree_model_fpga_part = "xczu7ev-ffvc1156-2-e"
 tree_model_clk_ns = 5.0
@@ -160,6 +160,8 @@ def test_fpgadataflow_globalaccpool(idt, ch, fold, imdim, exec_mode, impl_style)
     y = oxe.execute_onnx(model, input_dict)["outp"]
 
     assert (y == expected_y).all(), exec_mode + " failed"
+    if exec_mode == "rtlsim":
+        assert_midstream_reset(model, "GlobalAccPool_hls", input_dict, expected_y)
 
     if exec_mode == "rtlsim":
         node = model.get_nodes_by_op_type("GlobalAccPool_hls")[0]

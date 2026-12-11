@@ -51,7 +51,11 @@ from finn.transformation.general import ApplyConfig
 from finn.util.basic import get_watchdog_timeout_cycles, make_build_dir, robust_rmtree
 from finn.util.config import extract_model_config_consolidate_shuffles
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
-from finn_test_helpers import assert_hls_ii, tree_model_test_up_to_rotation
+from finn_test_helpers import (
+    assert_hls_ii,
+    assert_midstream_reset,
+    tree_model_test_up_to_rotation,
+)
 
 test_fpga_part: str = "xcvc1902-vsva2197-2MP-e-S"
 test_synth_clk_period_ns: int = 10
@@ -648,7 +652,7 @@ def test_rtlsim_outer_shuffle_ram_style(ram_style, monkeypatch):
     rows = []
     for rpt in os.listdir(report_dir):
         with open(os.path.join(report_dir, rpt)) as f:
-            rows += [line.split("|") for line in f if line.strip().startswith("|buf_r_U")]
+            rows += [line.split("|") for line in f if line.strip().startswith("|reorder_gen_buf_U")]
     assert len(rows) > 0, "no buffer memory found in the HLS reports"
     bram, uram = int(rows[0][3]), int(rows[0][6])
     if ram_style == "ultra":
@@ -721,7 +725,7 @@ def test_rtlsim_outer_shuffle_deep_buffer(monkeypatch):
     rows = []
     for rpt in os.listdir(report_dir):
         with open(os.path.join(report_dir, rpt)) as f:
-            rows += [line.split("|") for line in f if line.strip().startswith("|buf_r_U")]
+            rows += [line.split("|") for line in f if line.strip().startswith("|reorder_gen_buf_U")]
     assert len(rows) > 0, "no buffer memory found in the HLS reports"
     assert int(rows[0][6]) > 0, "expected the deep buffer in URAM"
 
@@ -975,6 +979,44 @@ def test_outer_shuffle_exp_cycles_without_vivado(monkeypatch):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert deep.get_input_gen_ii() == 1
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.slow
+@pytest.mark.vivado
+def test_outer_shuffle_hls_midstream_reset(monkeypatch):
+    """OuterShuffle_hls restarts cleanly from a reset in the middle of a frame."""
+    monkeypatch.setenv("LIVENESS_THRESHOLD", "10000000")
+    dt = DataType["INT8"]
+    in_shape = (1, 8, 48)
+    model = construct_onnx_model(
+        input_shape=in_shape,
+        transpose_perm=(0, 2, 1, 3),
+        reshape1_shape=(1, 8, 6, 8),
+        reshape2_shape=None,
+        dt=dt,
+    )
+    input_t = {model.get_first_global_in(): gen_finn_dt_tensor(dt, in_shape)}
+    out_name = model.get_first_global_out()
+    y_ref = oxe.execute_onnx(model, input_t)[out_name]
+
+    model = model.transform(InferShuffle(_filter=lambda *_: True))
+    model = model.transform(SpecializeLayers(test_fpga_part))
+    model = model.transform(SetShuffleSIMD(2))
+    model = model.transform(ShuffleDecomposition())
+    model = model.transform(InferInnerOuterShuffles())
+    model = model.transform(SpecializeLayers(test_fpga_part))
+    model = model.transform(GiveUniqueNodeNames())
+    model = model.transform(GiveReadableTensorNames())
+    assert len(model.get_nodes_by_op_type("OuterShuffle_hls")) == 1
+    model = model.transform(SetExecMode("rtlsim"))
+    model = model.transform(PrepareIP(test_fpga_part, test_synth_clk_period_ns))
+    model = model.transform(HLSSynthIP())
+    model = model.transform(PrepareRTLSim())
+
+    y_hw = oxe.execute_onnx(model, input_t)[out_name]
+    assert np.array_equal(y_hw, y_ref), "Model output does not match expected output"
+    assert_midstream_reset(model, "OuterShuffle_hls", input_t, y_ref)
 
 
 @pytest.mark.fpgadataflow

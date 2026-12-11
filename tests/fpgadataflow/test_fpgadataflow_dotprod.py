@@ -25,6 +25,7 @@ from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
 from typing import Any
 
 import finn.core.onnx_exec as oxe
+from finn.custom_op.fpgadataflow import hlsbackend
 from finn.custom_op.fpgadataflow.dotprod import DotProd
 from finn.custom_op.fpgadataflow.hls.dotprod_hls import ap_int_max_w_streamed
 from finn.transformation.bipolar_to_xnor import ConvertBipolarToXnorPopcount
@@ -37,8 +38,9 @@ from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.util.dotp_lowering import ConvLowering
+from finn.util.launcher import expected_release
 from finn.util.weight_layout import WeightLayout
-from finn_test_helpers import assert_hls_ii
+from finn_test_helpers import assert_hls_ii, assert_midstream_reset
 
 PART = "xczu7ev-ffvc1156-2-e"  # DSP48E2
 PART_DSP58 = "xcvc1902-vsva2197-2MP-e-S"
@@ -293,6 +295,7 @@ def _check(model: ModelWrapper, inp: dict[str, np.ndarray], y: np.ndarray, exec_
         assert abs(cycles - exp) <= 0.02 * exp + 8, f"cycles {cycles}, expected {exp}"
         if node.op_type == "DotProd_hls":
             assert_hls_ii(inst)
+            assert_midstream_reset(model, "DotProd_hls", inp, y)
 
 
 # (layer, backend, exec_mode, mem_mode, part)
@@ -352,7 +355,8 @@ def _case_id(case: tuple[str, str, str, str, str]) -> str:
 @pytest.mark.parametrize("case", CASES, ids=[_case_id(c) for c in CASES])
 def test_fpgadataflow_dotprod(case: tuple[str, str, str, str, str]) -> None:
     name, impl, exec_mode, mem_mode, part = case
-    if name == "fc_wide" and ap_int_max_w_streamed() < 9216:
+    # a streamed weight tile is one ap_int beat; embedded tiles are read per PE
+    if name == "fc_wide" and mem_mode != "internal_embedded" and ap_int_max_w_streamed() < 9216:
         pytest.skip("Vitis HLS before 2026.1 limits ap_int to 8191 bits")
     model, inp, y = _prepare(name)
     model = _build(model, name, impl, exec_mode, mem_mode, part)
@@ -500,3 +504,44 @@ def test_fpgadataflow_dotprod_legacy_simd(name: str) -> None:
     bound = 1.01 if win.colbuf else 1.05
     assert legacy <= inst.get_exp_cycles() <= bound * legacy, (inst.get_exp_cycles(), legacy)
     _check(model, inp, y, "rtlsim")
+
+
+def _member_reset_ignored() -> bool:
+    """Whether the Vitis HLS set up ignores the reset pragmas inside the kernel
+    classes (before 2025.2), so that only FINN_RESET resets their objects."""
+    release = expected_release()
+    return release is not None and release < (2025, 2)
+
+
+# (layer, mem_mode): the kernel objects of the replay (fc), and of the read
+# nest, the dot products with streamed weights and the output reorder (deconv)
+RESET_CLASS_CASES = [("fc", "internal_embedded"), ("deconv", "internal_decoupled")]
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.vivado
+@pytest.mark.slow
+@pytest.mark.parametrize("case", RESET_CLASS_CASES, ids=["-".join(c) for c in RESET_CLASS_CASES])
+def test_fpgadataflow_dotprod_hls_class_reset(case: tuple[str, str], monkeypatch) -> None:
+    """With the reset left to the kernel classes alone (the FINN_RESET line
+    omitted from the top), DotProd_hls restarts cleanly from a reset in the middle of a frame
+    from Vitis HLS 2025.2 on, and does not on the releases that ignore a reset
+    pragma on a member: the mid-frame reset check (in _check for every rtlsim
+    case) detects a missing reset, unless the first frame already fails."""
+    name, mem_mode = case
+    monkeypatch.setattr(hlsbackend, "reset_line", lambda name: [])
+    model, inp, y = _prepare(name)
+    model = _build(model, name, "hls", "rtlsim", mem_mode, PART)
+
+    def check() -> None:
+        got = oxe.execute_onnx(model, inp)[model.graph.output[0].name]
+        assert np.array_equal(got, y), "kernel output differs from the ONNX layer"
+        assert_midstream_reset(model, "DotProd_hls", inp, y)
+
+    if _member_reset_ignored():
+        # a kernel state without a reset may already corrupt the first frame
+        # (seen for deconv on 2024.2: wrong output before any mid-frame reset)
+        with pytest.raises(AssertionError):
+            check()
+    else:
+        check()

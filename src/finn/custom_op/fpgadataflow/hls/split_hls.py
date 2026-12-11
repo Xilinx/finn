@@ -63,8 +63,9 @@ class StreamingSplit_hls(StreamingSplit, HLSBackend):
             out_streams.append("out%d_V" % i)
         out_stream_names = ", ".join(out_streams)
         out_stream_folds = ", ".join(output_folds)
-        comp_call = "StreamingSplit<%s>(in0_V, %s);" % (out_stream_folds, out_stream_names)
-        self.code_gen_dict["$DOCOMPUTE$"] = [comp_call]
+        self.code_gen_dict["$DOCOMPUTE$"] = self.kernel_object(
+            "finn::Split<%s>" % out_stream_folds, "split", ["in0_V", out_stream_names]
+        )
 
     def blackboxfunction(self) -> None:
         input_elem_hls_type = hls_datatype_str(self.get_input_datatype())

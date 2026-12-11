@@ -98,11 +98,11 @@ class UpsampleModel(TreeModel):
 
 @register("UpsampleNearestNeighbour_hls")
 class UpsampleHlsModel(UpsampleModel):
-    #: cycles between output words: finn-hlslib's ``upsample_nn`` is
+    #: cycles between output words: finn-hlslib's ``finn::UpsampleNN`` is
     #: free-running (``pipeline II=1 style=frp``), one output word per call
     UPSAMPLE_II = 1
     #: output words between the one that releases a buffer slot and the read of
-    #: the input word that refills it: ``upsample_nn`` gates reads on a write
+    #: the input word that refills it: ``finn::UpsampleNN`` gates reads on a write
     #: pointer delayed by ``WP_DELAY = 4`` calls. A TAV comparison cannot check
     #: this value: the output is written every cycle, so any constant read offset
     #: is absorbed by the window's phase.

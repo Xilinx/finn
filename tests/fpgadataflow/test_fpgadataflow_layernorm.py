@@ -46,7 +46,7 @@ from finn.transformation.fpgadataflow.set_fifo_depths import InsertAndSetFIFODep
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.transformation.streamline.extract_norm_scale_bias import ExtractNormScaleBias
 from finn.util.basic import make_build_dir
-from finn_test_helpers import tree_model_test
+from finn_test_helpers import assert_midstream_reset, tree_model_test
 
 test_fpga_part = "xcvc1902-vsva2197-2MP-e-S"
 target_clk_ns = 5
@@ -295,6 +295,8 @@ def test_fpgadataflow_hls_layernorm(idt, ishape, simd, sim_style):
     y_rtl = oxe.execute_onnx(model, input_t)[model.graph.output[0].name]
 
     assert np.allclose(y_ref, y_rtl, rtol=1e-3, atol=2**-4)
+    if sim_style == "node_by_node":
+        assert_midstream_reset(model, "LayerNorm_hls", input_t, y_rtl)
 
 
 @pytest.mark.transform

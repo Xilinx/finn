@@ -51,7 +51,7 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
-from finn_test_helpers import assert_hls_ii, tree_model_test
+from finn_test_helpers import assert_hls_ii, assert_midstream_reset, tree_model_test
 
 
 def make_single_maxpool_modelwrapper(
@@ -231,6 +231,7 @@ def test_convert_to_hw_pool(idt, odt, pool_config, ifm_ch, pe, op_type, exec_mod
         exp_cycles = exp_cycles_dict[node.name]
         assert np.isclose(exp_cycles, cycles_rtlsim, atol=10)
         assert_hls_ii(inst)
+        assert_midstream_reset(new_model, "Pool_hls", input_dict, y_expected)
 
 
 # ceil_mode=1 MaxPool geometries.  InferPool absorbs any ceil extension
@@ -293,6 +294,7 @@ def test_convert_to_hw_maxpool_ceil_mode(ceil_config, exec_mode):
     assert (y_produced == y_expected).all()
     if exec_mode == "rtlsim":
         assert_hls_ii(getCustomOp(new_model.get_nodes_by_op_type("Pool_hls")[0]))
+        assert_midstream_reset(new_model, "Pool_hls", input_dict, y_expected)
 
 
 # Non-square MaxPool geometries: the fused Pool node carries independent H/W
@@ -379,11 +381,12 @@ def test_convert_to_hw_maxpool_nonsquare(nonsquare_config, idt_pe, exec_mode, ea
         exp_cycles = new_model.analysis(exp_cycles_per_layer)[node.name]
         assert np.isclose(exp_cycles, cycles_rtlsim, atol=10), (exp_cycles, cycles_rtlsim)
         assert_hls_ii(getCustomOp(node))
+        assert_midstream_reset(new_model, "Pool_hls", input_dict, y_expected)
 
 
 # Multi-frame streaming through the Pool IP.  Geometries leave input pixels
 # outside every window (floor remainder), which the fused
-# pad<>/input_gen<> must still consume and discard, or the next frame is
+# finn::Pad/finn::InputGen must still consume and discard, or the next frame is
 # misaligned.  BatchSize > 1 makes node-level rtlsim stream all frames
 # back-to-back through a single IP instance.
 #   (ifm_h, ifm_w, kh, kw, sh, sw, pads, idt, pe)
@@ -687,7 +690,7 @@ def test_pool_maxpool_infer_datatype_follows_input():
 def test_convert_to_hw_maxpool_resnet_stem():
     """A realistic deep Pool: the ResNet stem MaxPool (k 3, stride 2, pad 1)
     of 112 x 112 x 64 INT8 at PE 4, a long rtlsim. Its row buffer lives
-    in block RAM, where finn-hlslib's input_gen<> once ran at II = 2: the
+    in block RAM, where finn-hlslib's finn::InputGen once ran at II = 2: the
     synthesized processes at II = 1 and rtlsim at get_exp_cycles."""
     k, stride, pad, ifm_dim, ifm_ch, pe = 3, 2, 1, 112, 64, 4
     idt = DataType["INT8"]

@@ -204,5 +204,5 @@ def test_fpgadataflow_deconv(idim, stride, ifm_ch, ofm_ch, simd, pe, k, padding,
             exp_latency,
         )
         if impl == "hls":
-            # dotp() and the output scatter input_gen<-1> at II = 1
+            # finn::Dotp and the output scatter finn::InputGen<..., -1, ...> at II = 1
             assert_hls_ii(inst)

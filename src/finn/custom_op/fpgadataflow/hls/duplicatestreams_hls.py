@@ -86,8 +86,9 @@ class DuplicateStreams_hls(DuplicateStreams, HLSBackend):
         for i in range(n_outputs):
             out_streams.append("out%d_V" % i)
         out_stream_names = ", ".join(out_streams)
-        comp_call = f"StreamingDup(in0_V, {out_stream_names});"
-        self.code_gen_dict["$DOCOMPUTE$"] = [comp_call]
+        self.code_gen_dict["$DOCOMPUTE$"] = self.kernel_object(
+            "finn::Dup", "dup", ["in0_V", out_stream_names], reset=False
+        )
 
     def blackboxfunction(self) -> None:
         input_elem_hls_type = hls_datatype_str(self.get_input_datatype())
