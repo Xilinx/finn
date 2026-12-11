@@ -59,16 +59,20 @@ export XILINXD_LICENSE_FILE=2100@licence-server
 
 The container is defined in [container.py](./container.py): the checkout, the
 working directory, `FINN_HOME` and the build directory, mounted at their host
-paths; the caller's uid; with the AMD tools, the install root of `XILINX_VIVADO`,
-read-only, and AMD's own variables. `docker/run` derives its variables from the host
+paths; the caller's uid; with the AMD tools, the install roots of `XILINX_VIVADO`,
+`XILINX_VITIS` and `XILINX_HLS`, read-only, and AMD's own variables. `docker/run` derives its variables from the host
 and starts it with plain `docker run`, which needs no Docker Compose (Ubuntu's
 `docker.io` ships none); `--dry-run` prints the variables and the command.
 `docker/run` runs with the host's `python3`, which must be Python 3.9 or later.
 
-AMD tools follow the shell, as natively: with `XILINX_VIVADO` set (a sourced
-`settings64.sh`, a site module, a CI job), the install root is mounted and the
-container sources that release's `settings64.sh` at start, in login shells and,
-through `BASH_ENV`, in every bash, so `docker exec` sessions have the tools too.
+AMD tools follow the shell, as natively: with `XILINX_VIVADO`, `XILINX_VITIS` or
+`XILINX_HLS` set (a sourced `settings64.sh`, a site module, a CI job), those set are
+passed on, their install roots are mounted and the container sources the
+`settings64.sh` of each (not again for a tool an earlier one set up) at start, in
+login shells and, through `BASH_ENV`, in every bash, so `docker exec` sessions have
+the tools too. `docker/run` passes the host's `XILINX_VITIS` and `XILINX_HLS` as well,
+so a shell with another release's tools set now fails before the container starts;
+start from one release's `settings64.sh`.
 `FINN_TOOL_DIR_OVERRIDE`'s directory comes first on `PATH`, ahead of the release's
 tools.
 `--no-tools` leaves them out; `finn doctor` shows what came in. Licences and platforms
@@ -171,7 +175,9 @@ BuildKit's cache between builds; `slash` and `slashkit` name packages you supply
 Deleting `FINN_HOME` costs only rebuilds and downloads; deleting the build
 directory loses only build output. `finn resources clean` removes cached
 resources, XSim binding builds and golden references; `--unused` keeps those the current
-pins, installation and Vivado use. A site `FINN_GOLDEN_DIR` is never cleaned.
+pins, installation and Vivado use. It also removes what an interrupted fetch or build
+left beside an entry, such as a stage directory NFS would not let go. A site
+`FINN_GOLDEN_DIR` is never cleaned.
 FINN writes nothing into a checkout but the native `.venv` and the editable
 install's metadata.
 

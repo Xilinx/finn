@@ -4,10 +4,11 @@
 # FINN's container environment, sourced by the entrypoint, by login shells and, as
 # BASH_ENV, by every bash (so `docker exec` sessions get it too); once per process
 # tree. A home and identity for the caller's uid, and AMD's environment: the launcher
-# passes XILINX_VIVADO, and this sources that release's settings64.sh, as a user's
-# shell would natively (and the image's XRT setup, when it has XRT). A job that names
-# the release with run-docker.sh's FINN_XILINX_PATH and FINN_XILINX_VERSION instead
-# gets the same, in either of AMD's layouts, and the names run-docker.sh gave the
+# passes XILINX_VIVADO, XILINX_VITIS and XILINX_HLS, those that are set, and this
+# sources the settings64.sh of each, as a user's shell would natively (and the image's
+# XRT setup, when it has XRT). A job that names the release with run-docker.sh's
+# FINN_XILINX_PATH and FINN_XILINX_VERSION instead of XILINX_VIVADO gets the same, in
+# either of AMD's layouts, and the names run-docker.sh gave the
 # release (VIVADO_PATH, VITIS_PATH, HLS_PATH), which a site's LSF wrapper forwards:
 # scripts/xilinx-release.sh, which CI's native stage sources as well.
 #

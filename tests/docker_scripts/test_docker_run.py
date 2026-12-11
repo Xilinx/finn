@@ -3,6 +3,8 @@
 """docker/run: the variables it derives and the `docker run` command it starts."""
 import pytest
 
+import importlib.machinery
+import importlib.util
 import os
 import shlex
 import shutil
@@ -94,6 +96,76 @@ def test_a_release_selected_through_a_symlink_is_mounted_at_both_paths(tmp_path)
     assert f"{alias}:{alias}:ro" in volumes(argv)
 
 
+def test_vitis_and_hls_are_passed_and_their_install_roots_mounted(tmp_path):
+    root, vivado = release(tmp_path, "old", "2023.2")
+    # Vitis HLS in its own tree, as before 2024.2; Vitis and Vitis HLS each under a root
+    # of its own.
+    hls, vitis = tmp_path / "hls/Vitis_HLS/2023.2", tmp_path / "other/Vitis/2023.2"
+    for tree in (hls, vitis):
+        tree.mkdir(parents=True)
+    env = {"XILINX_VIVADO": str(vivado), "XILINX_VITIS": str(vitis), "XILINX_HLS": str(hls)}
+    variables, argv = dry_run(tmp_path, env=env)
+    other, hls_root = tmp_path / "other", tmp_path / "hls"
+    assert variables["FINN_XILINX_ROOT"] == str(root)
+    assert f"XILINX_VITIS={vitis}" in argv and f"XILINX_HLS={hls}" in argv
+    assert volumes(argv).count(f"{root}:{root}:ro") == 1 and f"{other}:{other}:ro" in volumes(argv)
+    assert f"{hls_root}:{hls_root}:ro" in volumes(argv)
+    # Unset, they stay unset; either alone brings the tools in.
+    _, argv = dry_run(tmp_path, env={"XILINX_VIVADO": str(vivado)})
+    assert not [a for a in argv if a.startswith(("XILINX_VITIS", "XILINX_HLS"))]
+    variables, argv = dry_run(tmp_path, env={"XILINX_VITIS": str(vitis)})
+    assert variables["FINN_XILINX_ROOT"] == str(other) and f"XILINX_VITIS={vitis}" in argv
+    variables, argv = dry_run(tmp_path, env={"XILINX_HLS": str(hls)})
+    assert variables["FINN_XILINX_ROOT"] == str(hls_root) and f"XILINX_HLS={hls}" in argv
+
+
+def test_docker_run_reads_the_release_as_finn_does(tmp_path, monkeypatch):
+    # docker/run cannot import finn: its copy of the release parse must not drift.
+    from finn.util import launcher  # noqa: PLC0415
+
+    monkeypatch.syspath_prepend(str(RUN.parent))
+    loader = importlib.machinery.SourceFileLoader("docker_run", str(RUN))
+    run = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(run)
+    (tmp_path / "2024.2/Vitis_HLS").mkdir(parents=True)
+    (tmp_path / "current").symlink_to(tmp_path / "2024.2", target_is_directory=True)
+    (tmp_path / "2025.1").symlink_to(tmp_path / "2024.2", target_is_directory=True)
+    paths = [
+        "/tools/Xilinx/2025.2/Vivado",
+        "/tools/Xilinx/Vivado/2024.1",
+        "/opt/builds/2022.2_0000_0000/lin64/Vivado/2022.2",
+        "/opt/builds/2023.1_0000_0000/lin64/Vivado",
+        "/tools/Xilinx/2025.12/Vivado",
+        "/tools/Xilinx/12025.2/Vivado",
+        "/tools/Xilinx/2025.3/Vivado",
+        "/opt/vivado",
+        str(tmp_path / "current/Vitis_HLS"),
+        str(tmp_path / "2025.1/Vitis_HLS"),
+        str(tmp_path / "missing/Vivado"),
+    ]
+    for name in launcher.AMD_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    for path in paths:
+        assert run.release_of(path) == launcher.release_of(path), path
+        monkeypatch.setenv("XILINX_HLS", path)
+        assert run.tool_release(path) == launcher.expected_release(), path
+    # Different releases stop docker/run before the container starts, as they stop FINN.
+    mixed = {
+        "XILINX_VIVADO": str(tmp_path / "2025.2/Vivado"),
+        "XILINX_HLS": str(tmp_path / "current/Vitis_HLS"),
+    }
+    for name, path in mixed.items():
+        monkeypatch.setenv(name, path)
+    with pytest.raises(launcher.ToolchainMismatch):
+        launcher.expected_release()
+    error = dry_run(tmp_path, env=mixed)
+    assert "different releases" in error and "one release's settings64.sh" in error
+    assert f"XILINX_HLS={mixed['XILINX_HLS']}" in error
+    # A path that names no release is not compared.
+    variables, _ = dry_run(tmp_path, env={**mixed, "XILINX_HLS": str(tmp_path / "hls")})
+    assert variables["FINN_XILINX_ROOT"] == str(tmp_path)
+
+
 def test_a_job_for_run_docker_sh_keeps_its_build_directory_and_workers(tmp_path):
     build = tmp_path / "farm scratch"
     env = {"FINN_BUILD_DIR": "", "FINN_HOST_BUILD_DIR": str(build), "NUM_DEFAULT_WORKERS": "1"}
@@ -109,9 +181,10 @@ def test_a_job_for_run_docker_sh_keeps_its_build_directory_and_workers(tmp_path)
 
 def test_no_tools_leaves_the_shells_tools_out(tmp_path):
     _, vivado = release(tmp_path)
-    variables, argv = dry_run(tmp_path, "--no-tools", env={"XILINX_VIVADO": str(vivado)})
+    env = {"XILINX_VIVADO": str(vivado), "XILINX_VITIS": str(vivado)}
+    variables, argv = dry_run(tmp_path, "--no-tools", env=env)
     assert "FINN_XILINX_ROOT" not in variables
-    assert not [a for a in argv if a.startswith("XILINX_VIVADO")]
+    assert not [a for a in argv if a.startswith(("XILINX_VIVADO", "XILINX_VITIS"))]
 
 
 def test_licence_files_and_platforms_are_mounted_servers_are_not(tmp_path):

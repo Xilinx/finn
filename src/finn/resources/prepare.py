@@ -37,12 +37,14 @@ def board_files() -> str:
     with _store.locked(entry.parent, entry.name) as entry:
         if not _store.complete(entry, digest):
             with tempfile.TemporaryDirectory(
-                dir=entry.parent, prefix=".board-files-", ignore_cleanup_errors=True
+                dir=entry.parent, prefix=f".{entry.name}.", ignore_cleanup_errors=True
             ) as work:
                 tree = Path(work) / "tree"
                 tree.mkdir()
                 for source, _ in sources:
-                    shutil.copytree(
+                    _store.copy_into(
+                        entry.parent,
+                        "the board files",
                         source,
                         tree,
                         dirs_exist_ok=True,
@@ -150,10 +152,12 @@ def golden() -> str:
     with _store.locked(output.parent, output.name) as entry:
         if not _store.complete(entry, digest):
             with tempfile.TemporaryDirectory(
-                dir=output.parent, prefix=".golden-", ignore_cleanup_errors=True
+                dir=output.parent, prefix=f".{output.name}.", ignore_cleanup_errors=True
             ) as work:
                 tree = Path(work) / "source"
-                shutil.copytree(source, tree, symlinks=True)
+                _store.copy_into(
+                    output.parent, "the golden reference's sources", source, tree, symlinks=True
+                )
                 # The Makefile calls bare `vivado`: the one FINN resolves (a site's wrapper
                 # in FINN_TOOL_DIR_OVERRIDE, say) comes first on its PATH.
                 vivado_dir = os.path.dirname(xilinx_tool("vivado"))

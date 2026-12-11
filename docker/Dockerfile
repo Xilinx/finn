@@ -125,9 +125,11 @@ ENV NUM_DEFAULT_WORKERS=4 \
 # /etc/passwd and /etc/group are writable inside the container: the entrypoint adds the
 # caller's uid/gid there, for tools that resolve it without the nss_wrapper preload
 # (batch-farm clients that run without the preload reject a nameless uid).
-# The Ubuntu base ships an `ubuntu` user at uid 1000; `agent` takes its place.
+# The Ubuntu base ships an `ubuntu` user at uid 1000; it goes, and `agent` takes a system
+# uid, so that a caller with uid 1000 gets its own name there as any other caller does.
 RUN userdel --remove ubuntu 2>/dev/null || true; \
-    useradd --create-home --uid 1000 --shell /bin/bash agent && \
+    groupadd --system --gid 999 agent && \
+    useradd --create-home --system --uid 999 --gid 999 --shell /bin/bash agent && \
     chmod 0755 /home/agent && \
     mkdir -p /home/agent/.local/bin /home/agent/.cache && \
     chown -R agent:agent /home/agent && \

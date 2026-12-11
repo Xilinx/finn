@@ -56,12 +56,18 @@ from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.util.basic import (
     make_build_dir,
     robust_rmtree,
+    verilog_sources,
     vitis_default_platform,
     vitis_part_map,
 )
 from finn.util.fpgadataflow import find_clk2x_nodes
 from finn.util.launcher import run_tool
-from finn_test_helpers import bd_nets, cppsim_reference, make_pumped_chain_model
+from finn_test_helpers import (
+    bd_nets,
+    cppsim_reference,
+    make_pumped_chain_model,
+    prj_word,
+)
 
 parts = {"versal": "xcvc1902-vsva2197-2MP-e-S", "zu3": "xczu3eg-sfvc784-2-e"}
 CLK2X_GEN_TCL = resources.join("rtllib", "clk2x_gen/clk2x_gen.tcl")
@@ -173,9 +179,7 @@ def test_clk2x_gen_stitched_rtlsim(part):
     model = model.transform(CreateStitchedIP(fpgapart, clk_ns, clk2x_gen=True))
     assert len(find_clk2x_nodes(model)) == 3
     check_ifnames(model)
-    proj = model.get_metadata_prop("vivado_stitch_proj")
-    with open(proj + "/all_verilog_srcs.txt") as f:
-        srcs = f.read().split()
+    srcs = verilog_sources(model.get_metadata_prop("vivado_stitch_proj"))
     assert any(s.endswith("/clk2x_domain.v") for s in srcs)
     assert len([s for s in srcs if re.search(r"/clk2x_gate_[sm]_axis_0\.v$", s)]) == 2
     assert not any("clk_wiz" in s for s in srcs), "no Clocking Wizard IP, the MMCM is a primitive"
@@ -641,22 +645,20 @@ def test_clk2x_gen_gates_axi_lite_and_mm():
     assert ifnames["axilite"] == ["s_axi_control_0", "s_axi_control_1"]
     assert [n for n, _ in ifnames["aximm"]] == ["m_axi_gmem0", "m_axi_gmem1"]
 
-    proj = model.get_metadata_prop("vivado_stitch_proj")
-    with open(proj + "/all_verilog_srcs.txt") as f:
-        srcs = f.read().split()
+    srcs = verilog_sources(model.get_metadata_prop("vivado_stitch_proj"))
     tb = resources.join("rtllib", "clk2x_gen/tb/clk2x_gate_tb.sv")
     sim_dir = make_build_dir("clk2x_gate_tb_")
     with open(sim_dir + "/tb.prj", "w") as f:
         for src in srcs + [tb]:
             if src.endswith(".v"):
-                f.write("verilog work %s\n" % src)
+                f.write("verilog work %s\n" % prj_word(src))
             elif src.endswith(".sv"):
-                f.write("sv work %s\n" % src)
+                f.write("sv work %s\n" % prj_word(src))
             elif src.endswith(".vhd"):
-                f.write("vhdl2008 work %s\n" % src)
+                f.write("vhdl2008 work %s\n" % prj_word(src))
     glbl = os.path.join(os.environ["XILINX_VIVADO"], "data/verilog/src/glbl.v")
     with open(sim_dir + "/tb.prj", "a") as f:
-        f.write("verilog work %s\n" % glbl)
+        f.write("verilog work %s\n" % prj_word(glbl))
     # The transcript goes outside sim_dir: a tool dispatcher may run xelab in a
     # copy of its working directory and copy that back afterwards, which would
     # replace the transcript written meanwhile by its stale copy (a batch-farm wrapper).
