@@ -1113,20 +1113,20 @@ class DotProd(HWCustomOp):
 
     def get_exp_cycles(self) -> int:
         """Cycles per inference in steady state (the initiation interval, as
-        for every HW layer): the composite's cycle model, the tree model of
-        the backend (fifo_sizing.tree_models.dotprod) between the last outputs
-        of two consecutive inferences, and at least the weights the layer
-        streams per inference (the fetch over AXI-MM, the dynamic loader's
-        input). The base layer, without a tree model, takes the larger of the
-        dot-product beats and the beats of the padded input."""
-        model = model_for(self)
-        if hasattr(model, "period") and not self.get_config_errors():
-            cycles = int(model.period(self))
-        elif self.uses_window():
-            cycles = self.get_window().cycles() * self.get_frames()
+        for every HW layer), analytically: the larger of the dot-product beats,
+        the input beats (the window's cycle model, or the padded input of the
+        read nest) and the weights the layer streams per inference (the fetch
+        over AXI-MM, the dynamic loader's input). The tree model of the backend
+        (fifo_sizing.tree_models.dotprod) reproduces this II but simulates the
+        inferences cycle by cycle, at a cost growing with the cycle count that
+        SetFolding's search over the foldings cannot afford; it serves FIFO
+        sizing, which needs the schedule."""
+        if self.uses_window():
+            inputs = self.get_window().cycles() * self.get_frames()
         else:
             nest = self.get_lowering().read_nest(self.get_nodeattr("SIMD"), self.get_nodeattr("PE"))
-            cycles = int(max(self.get_compute_beats(), self.get_frames() * nest.fm_size))
+            inputs = self.get_frames() * nest.fm_size
+        cycles = int(max(self.get_compute_beats(), inputs))
         return max(cycles, self.get_exp_weight_fetch_cycles(), self._dynamic_weight_words())
 
     def get_exp_latency(self) -> int:

@@ -23,6 +23,7 @@ from qonnx.util.cleanup import cleanup as qonnx_cleanup
 
 import finn.core.onnx_exec as oxe
 from finn.analysis.fpgadataflow.exp_cycles_per_layer import exp_cycles_per_layer
+from finn.custom_op.fpgadataflow import hlsbackend
 from finn.transformation.fpgadataflow.compile_cppsim import CompileCppSim
 from finn.transformation.fpgadataflow.convert_to_hw_layers import InferHWSoftmax
 from finn.transformation.fpgadataflow.create_stitched_ip import CreateStitchedIP
@@ -34,7 +35,8 @@ from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.set_fifo_depths import InsertAndSetFIFODepths
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.util.basic import make_build_dir, robust_rmtree
-from finn_test_helpers import tree_model_test
+from finn.util.launcher import expected_release
+from finn_test_helpers import assert_midstream_reset, tree_model_test
 
 test_fpga_part: str = "xcvc1902-vsva2197-2MP-e-S"
 target_clk_ns = 5
@@ -178,6 +180,48 @@ def _test_fpgadataflow_hwsoftmax(simd, idt, impl_style, sim_style, ifm_dim, buil
         assert np.allclose(
             y_ref, y_hw, atol=tolerance
         ), "Model output does not match expected output"
+
+
+# reset "release": as generated, with FINN_RESET in the top (effective before
+# Vitis HLS 2025.2); "class": the FINN_RESET line omitted, SoftMax's own reset
+# pragmas alone
+@pytest.mark.parametrize("reset", ["release", "class"])
+@pytest.mark.fpgadataflow
+@pytest.mark.slow
+@pytest.mark.vivado
+def test_fpgadataflow_hwsoftmax_hls_midstream_reset(reset, monkeypatch):
+    """HWSoftmax_hls restarts cleanly from a reset in the middle of a frame.
+    With the reset left to SoftMax's own reset pragmas, it fails on the
+    releases that ignore a reset pragma on a member."""
+    if reset == "class":
+        monkeypatch.setattr(hlsbackend, "reset_line", lambda name: [])
+    build_dir = make_build_dir(prefix="test_fpgadataflow_hwsoftmax_reset_")
+    try:
+        io_shape = (1, 4, 24)
+        idt = DataType["INT8"]
+        model = create_softmax_model(io_shape, idt, build_dir)
+        input_t = {model.graph.input[0].name: gen_finn_dt_tensor(idt, io_shape)}
+        out_name = model.graph.output[0].name
+        y_ref = oxe.execute_onnx(model, input_t)[out_name]
+        model = model.transform(InferHWSoftmax())
+        getCustomOp(model.graph.node[0]).set_nodeattr("preferred_impl_style", "hls")
+        model = model.transform(SpecializeLayers(test_fpga_part))
+        model = model.transform(GiveUniqueNodeNames())
+        getCustomOp(model.get_nodes_by_op_type("HWSoftmax_hls")[0]).set_nodeattr("SIMD", 2)
+        model = model.transform(SetExecMode("rtlsim"))
+        model = model.transform(PrepareIP(test_fpga_part, target_clk_ns))
+        model = model.transform(HLSSynthIP())
+        model = model.transform(PrepareRTLSim())
+        y_hw = oxe.execute_onnx(model, input_t)[out_name]
+        assert np.allclose(y_ref, y_hw, atol=1e-5)
+        release = expected_release()
+        if reset == "class" and release is not None and release < (2025, 2):
+            with pytest.raises(AssertionError):
+                assert_midstream_reset(model, "HWSoftmax_hls", input_t, y_hw)
+        else:
+            assert_midstream_reset(model, "HWSoftmax_hls", input_t, y_hw)
+    finally:
+        robust_rmtree(build_dir)
 
 
 def make_softmax_modelwrapper(ishape, simd, idt):

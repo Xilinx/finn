@@ -234,8 +234,15 @@ def _packaging_skips_in(xml_path):
 
 
 def hw_shards(boards=None):
-    """Flatten BOARDS into the ordered list of rows the Groovy HW pipeline expects."""
-    boards = boards if boards is not None else config.BOARDS
+    """Flatten BOARDS into the ordered list of rows the Groovy HW pipeline expects.
+
+    By default the boards in BOARDS_WITHOUT_AGENT are left out, since the HW
+    pipeline would wait on an agent that does not exist.
+    """
+    if boards is None:
+        boards = {
+            b: row for b, row in config.BOARDS.items() if b not in config.BOARDS_WITHOUT_AGENT
+        }
     return [dict(board=name, **fields) for name, fields in boards.items()]
 
 

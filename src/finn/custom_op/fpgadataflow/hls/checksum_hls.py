@@ -152,10 +152,19 @@ class CheckSum_hls(HWCustomOp, HLSBackend):
         self.code_gen_dict["$DEFINES$"] = [
             """static constexpr unsigned WORDS_PER_FRAME = {};
             static constexpr unsigned ITEMS_PER_WORD = {};
-            static constexpr unsigned WORD_SIZE = {};""".format(
+            static constexpr unsigned WORD_SIZE = {};
+            using  TW = tensor<{}, {}>;
+            // item j of a word
+            struct item_slicer {{
+                ap_uint<WORD_SIZE/ITEMS_PER_WORD> operator()(TW const &x, unsigned j) const {{
+                    return  x[j];
+                }}
+            }};""".format(
                 self.get_nodeattr("words_per_frame"),
                 self.get_nodeattr("items_per_word"),
                 self.get_instream_width(),
+                hls_datatype_str(self.get_input_datatype()),
+                self.get_folded_input_shape()[-1],
             )
         ]
 
@@ -190,12 +199,10 @@ class CheckSum_hls(HWCustomOp, HLSBackend):
         self.code_gen_dict["$STREAMDECLARATIONS$"].append("ap_uint<1> drain = false;")
 
     def docompute(self) -> None:
-        self.code_gen_dict["$DOCOMPUTE$"] = [
-            """checksum<WORDS_PER_FRAME, ITEMS_PER_WORD>(in0_V, out0_V, chk, drain,
-            [](auto const &x, unsigned j) -> ap_uint<WORD_SIZE/ITEMS_PER_WORD> {
-                return  x[j];
-            });"""
-        ]
+        cls = "finn::Checksum<WORDS_PER_FRAME, ITEMS_PER_WORD, TW, item_slicer>"
+        self.code_gen_dict["$DOCOMPUTE$"] = self.kernel_object(
+            cls, "chksum", ["in0_V", "out0_V", "chk", "drain"]
+        )
 
     def dataoutstrm(self) -> None:
         code_gen_dir = self.get_nodeattr("code_gen_dir_cppsim")

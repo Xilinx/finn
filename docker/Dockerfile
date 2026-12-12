@@ -50,7 +50,8 @@ RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 # Recommends stay on: dropping them changes the Vivado/XRT runtime in ways that
 # only a full synthesis run would show. python3-dev provides Python.h for the
 # XSI extension build; python3-venv lets users and tests create further venvs;
-# tcsh is required by LSF esub scripts (/bin/csh shebang).
+# tcsh is required by LSF esub scripts (/bin/csh shebang); tcl (tclsh) lets the
+# tests check FINN's generated Tcl outside Vivado.
 RUN apt-get update && \
     apt-get install -y \
     build-essential \
@@ -89,6 +90,7 @@ RUN apt-get update && \
     g++-13 \
     cmake \
     tcsh \
+    tcl \
     tini && \
     rm -rf /var/lib/apt/lists/*
 
@@ -125,9 +127,11 @@ ENV NUM_DEFAULT_WORKERS=4 \
 # /etc/passwd and /etc/group are writable inside the container: the entrypoint adds the
 # caller's uid/gid there, for tools that resolve it without the nss_wrapper preload
 # (batch-farm clients that run without the preload reject a nameless uid).
-# The Ubuntu base ships an `ubuntu` user at uid 1000; `agent` takes its place.
+# The Ubuntu base ships an `ubuntu` user at uid 1000; it goes, and `agent` takes a system
+# uid, so that a caller with uid 1000 gets its own name there as any other caller does.
 RUN userdel --remove ubuntu 2>/dev/null || true; \
-    useradd --create-home --uid 1000 --shell /bin/bash agent && \
+    groupadd --system --gid 999 agent && \
+    useradd --create-home --system --uid 999 --gid 999 --shell /bin/bash agent && \
     chmod 0755 /home/agent && \
     mkdir -p /home/agent/.local/bin /home/agent/.cache && \
     chown -R agent:agent /home/agent && \

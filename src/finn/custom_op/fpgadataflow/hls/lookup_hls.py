@@ -37,13 +37,27 @@ from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
 from finn.custom_op.fpgadataflow.lookup import Lookup
 from finn.util import releases
 from finn.util.basic import get_vivado_version, is_versal
-from finn.util.data_packing import (
-    hls_datatype_str,
-    numpy_to_hls_code,
-    pack_innermost_dim_as_hex_string,
-)
+from finn.util.data_packing import hls_datatype_str, numpy_to_hls_code
 
 RAM_STYLES = {"auto": "AUTO", "block": "BRAM", "distributed": "LUTRAM", "ultra": "URAM"}
+
+
+def pack_bytes_as_hex_lines(rows: np.ndarray, line_bits: int) -> str:
+    """The hex lines of 8-bit integer rows, one line of line_bits per row, as
+    ``pack_innermost_dim_as_hex_string(rows, <8-bit type>, line_bits, True, prefix="")``
+    writes them (element 0 in the least significant byte, two's complement), but
+    vectorized: the external embedding tables reach hundreds of thousands of rows,
+    which the generic packer converts element by element."""
+    nbytes = line_bits // 8
+    assert (
+        line_bits % 8 == 0 and rows.ndim == 2 and rows.shape[1] <= nbytes
+    ), "%d-element rows do not fit %d-bit lines" % (rows.shape[1], line_bits)
+    data = np.zeros((rows.shape[0], nbytes), dtype=np.uint8)
+    # the last element in the most significant byte, leading zeros above the row
+    data[:, nbytes - rows.shape[1] :] = (rows[:, ::-1].astype(np.int64) & 0xFF).astype(np.uint8)
+    text = data.tobytes().hex()
+    width = 2 * nbytes
+    return "".join(text[i : i + width] + "\n" for i in range(0, len(text), width))
 
 
 class Lookup_hls(Lookup, HLSBackend):
@@ -127,15 +141,14 @@ class Lookup_hls(Lookup, HLSBackend):
     def docompute(self) -> None:
         mem_mode = self.get_nodeattr("mem_mode")
         if mem_mode == "internal_embedded":
-            self.code_gen_dict["$DOCOMPUTE$"] = [
-                """StreamingLookup<NumEmbeddings, EmbeddingDim,
-                InputType, EmbeddingType>(in0_V, out0_V, embeddings);"""
-            ]
+            cls = "finn::Lookup<NumEmbeddings, EmbeddingDim, InputType, EmbeddingType>"
+            self.code_gen_dict["$DOCOMPUTE$"] = self.kernel_object(
+                cls, "lookup", ["in0_V", "out0_V", "embeddings"], reset=False
+            )
         elif mem_mode == "external":
-            self.code_gen_dict["$DOCOMPUTE$"] = [
-                """StreamingLookup_ext<EmbeddingSize>(in0_V, out0_V, mem, size, oob_count,
-                oob_irq);"""
-            ]
+            cls = "finn::LookupExt<EmbeddingSize, clog2(EmbeddingSize), T_SRC, T_DST>"
+            args = ["in0_V", "out0_V", "mem", "size", "oob_count", "oob_irq"]
+            self.code_gen_dict["$DOCOMPUTE$"] = self.kernel_object(cls, "lookup_ext", args)
 
     def blackboxfunction(self) -> None:
         mem_mode = self.get_nodeattr("mem_mode")
@@ -223,12 +236,8 @@ class Lookup_hls(Lookup, HLSBackend):
             # reshape for packing the innermost dim
             embeddings_padded = embeddings_padded.reshape(-1, emb_elems_per_ext_mem_width)
             weight_filename = "%s/%s.dat" % (path, self.onnx_node.name)
-            ret = pack_innermost_dim_as_hex_string(
-                embeddings_padded, edt, ext_mem_width, True, prefix=""
-            )
             with open(weight_filename, "w") as f:
-                for current_line in ret:
-                    f.write(current_line + "\n")
+                f.write(pack_bytes_as_hex_lines(embeddings_padded, ext_mem_width))
         else:
             raise Exception("Unrecognized mem_mode: " + mem_mode)
 

@@ -43,6 +43,7 @@ from qonnx.util.cleanup import cleanup as qonnx_cleanup
 from torch import nn
 
 from finn.core.onnx_exec import execute_onnx
+from finn.custom_op.fpgadataflow.hls.lookup_hls import pack_bytes_as_hex_lines
 from finn.transformation.fpgadataflow.compile_cppsim import CompileCppSim
 from finn.transformation.fpgadataflow.convert_to_hw_layers import InferLookupLayer
 from finn.transformation.fpgadataflow.create_stitched_ip import CreateStitchedIP
@@ -58,6 +59,7 @@ from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.transformation.qonnx.convert_qonnx_to_finn import ConvertQONNXtoFINN
 from finn.util import releases
 from finn.util.basic import get_vivado_version, make_build_dir, robust_rmtree
+from finn.util.data_packing import pack_innermost_dim_as_hex_string
 from finn_test_helpers import tree_model_test
 
 
@@ -270,3 +272,19 @@ def test_fpgadataflow_analytical_characterization_lookup(embedding_cfg, ishape):
         ), "characterized TAV does not match RTLsim'd one!"
     finally:
         robust_rmtree(build_dir)
+
+
+# 8-bit embedding type, elements per line, line width in bits (wider: leading zeros)
+@pytest.mark.parametrize(
+    "edt,elems,line_bits",
+    [("INT8", 64, 512), ("UINT8", 64, 512), ("INT8", 4, 32), ("INT8", 3, 64)],
+)
+@pytest.mark.fpgadataflow
+def test_lookup_external_packing_matches_generic(edt, elems, line_bits):
+    """The vectorized packing of the external embedding table writes exactly the
+    lines of the generic packer it replaces."""
+    dt = DataType[edt]
+    rows = gen_finn_dt_tensor(dt, (37, elems))
+    generic = pack_innermost_dim_as_hex_string(rows, dt, line_bits, True, prefix="")
+    expected = "".join(line + "\n" for line in generic)
+    assert pack_bytes_as_hex_lines(rows, line_bits) == expected

@@ -1,10 +1,10 @@
 # Copyright (C) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
-"""The HLS weight files of finn.util.weight_layout against finn-hlslib dotp().
+"""The HLS weight files of finn.util.weight_layout against finn-hlslib finn::Dotp.
 
 A small C++ program, compiled with g++ against dotp.hpp and the Vitis HLS
-headers as the cppsim executables are, runs dotp() (dense) or dotp_dw()
-(depthwise) twice: with the embedded weights of hls_header() and with the
+headers as the cppsim executables are, runs finn::Dotp (dense or depthwise
+lanes by the activation type) twice: with the embedded weights of hls_header() and with the
 weight stream of stream_npy() read by npy2tensorstream. Both must reproduce the
 reference products of the logical matrix, including XNOR popcounts for
 BIPOLAR x BIPOLAR. A mutated packer must make the program fail.
@@ -20,7 +20,7 @@ from qonnx.core.datatype import DataType
 from finn import resources
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.data_packing import hls_datatype_str
-from finn.util.launcher import hls_root
+from finn.util.launcher import hls_root, run_tool
 from finn.util.weight_layout import WeightLayout
 
 PASSES = 3
@@ -89,10 +89,14 @@ static unsigned run(char const *name, F &&dut) {
 	return  errors;
 }
 
+// the kernel objects at namespace scope
+static finn::Dotp<PE, SIMD, WMEM, TA>  embedded;
+static finn::Dotp<PE, SIMD, 1, TA>  streamed;
+
 int main() {
 	unsigned  errors = 0;
 	errors += run("embedded", [](auto &src, auto &dst) {
-		KERNEL<PE, SIMD, WMEM, TA>(weights, src, dst);
+		embedded.execute(weights, src, dst);
 	});
 	hls::stream<wgt_t>  wgt;
 	npy2tensorstream<float>("w.npy", wgt);
@@ -102,7 +106,7 @@ int main() {
 		errors++;
 	}
 	errors += run("streamed", [&wgt](auto &src, auto &dst) {
-		KERNEL<PE, SIMD, TA>(wgt, src, dst);
+		streamed.execute(wgt, src, dst);
 	});
 	if(!wgt.empty()) {
 		std::cerr << "streamed: weights left over" << std::endl;
@@ -176,10 +180,7 @@ def _run(cfg: tuple) -> str:
         ).items():
             f.write("constexpr unsigned  %s = %d;\n" % (key, value))
         f.write("constexpr bool  DW = %s;\n" % ("true" if dw else "false"))
-        f.write(
-            "#define ACT_T tensor<TI, SIMD%s>\n#define KERNEL %s\n"
-            % (", PE" if dw else "", "dotp_dw" if dw else "dotp")
-        )
+        f.write("#define ACT_T tensor<TI, SIMD%s>\n" % (", PE" if dw else ""))
         f.write(_c_array("A", "int", a.reshape(-1)))
         f.write(_c_array("Y", "long long", y.reshape(-1)))
     with open(os.path.join(build_dir, "main.cpp"), "w") as f:
@@ -190,8 +191,7 @@ def _run(cfg: tuple) -> str:
     hlslib = resources.path("hlslib")
     cmd = ["g++", "--std=c++17", "-O1", "-I", qnn_cpp, "-I", hlslib, "-I", hls_inc]
     cmd += ["main.cpp", os.path.join(qnn_cpp, "cnpy.cpp"), "-lz", "-o", "main"]
-    out = subprocess.run(cmd, cwd=build_dir, capture_output=True, text=True)
-    assert out.returncode == 0, out.stderr[-3000:]
+    run_tool(cmd, cwd=build_dir, replay=os.path.join(build_dir, "compile.sh"))
     out = subprocess.run(["./main"], cwd=build_dir, capture_output=True, text=True)
     robust_rmtree(build_dir)
     return out.stdout + out.stderr

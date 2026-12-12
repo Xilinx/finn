@@ -472,14 +472,22 @@ def test_clean_removes_keyed_state_but_not_site_state(state, tmp_path, capsys, m
         "golden": prepare.golden_dir(),
         "stale golden": state / "golden/vck190-0123456789abcdef",
         "unrelated": state / "xsi/notes",
+        # Left behind by a fetch or a build whose temporary directory NFS kept.
+        "stage": state / "resources/.hlslib-0123456789abcdef.k2_x9q0z",
+        "replaced": state / "golden/.vck190-0123456789abcdef.stale.0a_bc9de",
     }
     for entry in entries.values():
         entry.mkdir(parents=True)
+    (entries["stage"] / "tree").mkdir()
+    lock = state / "resources/.hlslib-0123456789abcdef.lock"
+    lock.touch()
     assert _cli.main(["clean", "--unused"]) == 0
     removed = capsys.readouterr().out.split("\n")
     assert sorted(line for line in removed if line) == sorted(
-        "removed %s" % entries[name] for name in ("resource", "stale xsi", "stale golden")
+        "removed %s" % entries[name]
+        for name in ("resource", "stale xsi", "stale golden", "stage", "replaced")
     )
+    assert lock.is_file()
     assert entries["xsi"].is_dir() and entries["golden"].is_dir()
     site = tmp_path / "site"
     (site / "vck190").mkdir(parents=True)

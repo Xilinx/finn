@@ -25,7 +25,7 @@ import tarfile
 import tempfile
 import urllib.request
 from pathlib import Path
-from typing import Iterator, Optional, Union, cast
+from typing import Any, Iterator, Optional, Union, cast
 
 from finn.util.paths import home
 
@@ -146,7 +146,7 @@ def fetch(resource: Resource, root: Path) -> Path:
                 except OSError as error:
                     if error.errno != errno.EXDEV:
                         raise
-                    shutil.copytree(tree, staged, symlinks=True)
+                    copy_into(root, f"resource {resource.name}", tree, staged, symlinks=True)
                     actual = tree_digest(staged)
                     if actual != resource.digest:
                         raise ResourceError(
@@ -156,6 +156,29 @@ def fetch(resource: Resource, root: Path) -> Path:
                         )
                 publish(staged, entry, cast(str, resource.digest))
     return entry
+
+
+def copy_into(where: Path, what: str, source: Union[str, Path], dest: Path, **options: Any) -> None:
+    """shutil.copytree into the directory where, with a short error when its file system
+    is full."""
+    try:
+        shutil.copytree(source, dest, **options)
+    except OSError as error:
+        # shutil.Error lists each file that failed, as text: thousands of lines.
+        failed = error.args[0] if isinstance(error, shutil.Error) else [error]
+        full = [os.strerror(errno.ENOSPC), os.strerror(errno.EDQUOT)]
+        if not any(reason in str(line) for line in failed for reason in full):
+            raise
+        needed = sum(p.lstat().st_size for p in Path(source).rglob("*") if not p.is_dir())
+        free = shutil.disk_usage(where).free
+        raise ResourceError(
+            "disk-full",
+            f"{where} is full: {what} needs {_size(needed)} there, {_size(free)} is free",
+        ) from None
+
+
+def _size(count: int) -> str:
+    return f"{count / 2**20:.0f} MiB"
 
 
 def _verified_tree(resource: Resource, work: Path) -> Path:
@@ -182,10 +205,12 @@ def _verified_tree(resource: Resource, work: Path) -> Path:
         try:
             if where == copy:
                 tree = work / f"copy{number}"
-                shutil.copytree(cast(Path, copy), tree, symlinks=True)
+                copy_into(work, f"resource {resource.name}", cast(Path, copy), tree, symlinks=True)
             else:
                 tree = assemble(resource, work / f"source{number}", cast(str, where))
         except ResourceError as error:
+            if error.code == "disk-full":
+                raise
             failures.append(str(error))
             continue
         actual = tree_digest(tree)
@@ -229,7 +254,9 @@ def assemble(resource: Resource, work: Path, url: Optional[str] = None) -> Path:
                 f"{resource.subdir} is not a directory in {url}",
             )
     tree = work / "tree"
-    shutil.copytree(
+    copy_into(
+        work,
+        f"resource {resource.name}",
         source,
         tree / resource.into if resource.into else tree,
         symlinks=True,

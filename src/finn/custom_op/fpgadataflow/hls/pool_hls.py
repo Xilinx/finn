@@ -36,7 +36,7 @@ from finn.util.data_packing import hls_datatype_str
 
 
 class Pool_hls(Pool, HLSBackend):
-    """Consolidated HLS pooling: fuses pad<> + input_gen<> + pool<F>()
+    """Consolidated HLS pooling: fuses finn::Pad + finn::InputGen + finn::Pool
     into a single HLS dataflow kernel.
 
     Input shape (BatchSize, IFMDim_H, IFMDim_W, Channels)  — raw feature map
@@ -112,9 +112,9 @@ class Pool_hls(Pool, HLSBackend):
 
         lines = []
 
-        # Pool functor type (template parameter F of pool<F>())
+        # Pool functor type (template parameter F of finn::Pool)
         if fxn == "MaxPool":
-            pool_type = "MaxPool<%s>" % o_tensor_dt
+            pool_type = "finn::MaxPool<%s>" % o_tensor_dt
         elif fxn == "QuantAvgPool":
             shift = self.get_nodeattr("Size")
             accum_bits = self.get_nodeattr("AccumBits")
@@ -123,7 +123,7 @@ class Pool_hls(Pool, HLSBackend):
                 accum_bits,
                 pe,
             )
-            pool_type = "QuantAvgPool<%s,%s,%d>" % (o_tensor_dt, act_tensor_dt, shift)
+            pool_type = "finn::QuantAvgPool<%s,%s,%d>" % (o_tensor_dt, act_tensor_dt, shift)
         else:
             raise Exception("Pool doesn't currently support " + fxn)
 
@@ -132,9 +132,10 @@ class Pool_hls(Pool, HLSBackend):
         #     addr = (oh*SH+kh)*W*CF + (ow*SW+kw)*CF + cf
         # M=2: flit_t last marker fires upon completion of 2 innermost loops
         #       (KW and KH), i.e. every KH*KW = K elements — one kernel window.
-        ig_call = "input_gen<2, H*W*CF, OH, SH*W*CF, OW, SW*CF, CF, 1, KH, W*CF, KW, CF>"
+        ig_nest = "2, H*W*CF, OH, SH*W*CF, OW, SW*CF, CF, 1, KH, W*CF, KW, CF"
+        ig_cls = "finn::InputGen<%s, %s>" % (i_tensor_dt, ig_nest)
         flit_dt = "flit_t<%s>" % i_tensor_dt
-        pool_call = "pool<%s>" % pool_type
+        pool_cls = "finn::Pool<%s>" % pool_type
 
         if has_padding:
             # Pad value expression
@@ -144,17 +145,18 @@ class Pool_hls(Pool, HLSBackend):
             lines.append('static hls::stream<%s>  feed("feed");' % flit_dt)
             lines.append("#pragma HLS stream depth=2 variable=feed")
             # Build pad value initializer (broadcasting constructor)
-            lines.append(
-                "pad<IFM_H, IFM_W, CF, PAD_N, PAD_E, PAD_S, PAD_W, 1, 1, EAGER>"
-                "(in0_V, padded, %s(%s(%d)));" % (i_tensor_dt, hls_datatype_str(idt), pad_val)
+            pad_cls = "finn::Pad<%s, IFM_H, IFM_W, CF, PAD_N, PAD_E, PAD_S, PAD_W, 1, 1, EAGER>" % (
+                i_tensor_dt
             )
-            lines.append("%s(padded, feed);" % ig_call)
-            lines.append("%s(feed, out0_V);" % pool_call)
+            pad_elem = "%s(%s(%d))" % (i_tensor_dt, hls_datatype_str(idt), pad_val)
+            lines += self.kernel_object(pad_cls, "padding", ["in0_V", "padded", pad_elem])
+            lines += self.kernel_object(ig_cls, "read_gen", ["padded", "feed"])
+            lines += self.kernel_object(pool_cls, "pooling", ["feed", "out0_V"])
         else:
             lines.append('static hls::stream<%s>  feed("feed");' % flit_dt)
             lines.append("#pragma HLS stream depth=2 variable=feed")
-            lines.append("%s(in0_V, feed);" % ig_call)
-            lines.append("%s(feed, out0_V);" % pool_call)
+            lines += self.kernel_object(ig_cls, "read_gen", ["in0_V", "feed"])
+            lines += self.kernel_object(pool_cls, "pooling", ["feed", "out0_V"])
 
         self.code_gen_dict["$DOCOMPUTE$"] = lines
 

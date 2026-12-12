@@ -36,7 +36,7 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
-from finn_test_helpers import tree_model_test
+from finn_test_helpers import assert_midstream_reset, tree_model_test
 
 FPGA_PART = "xc7z020clg400-1"
 CLK_NS = 10
@@ -153,6 +153,8 @@ def test_fpgadataflow_crop(config, idt, impl_style, exec_mode):
 
     y_produced = oxe.execute_onnx(model, input_dict)["outp"].reshape(y_expected.shape)
     assert np.array_equal(y_produced, y_expected), exec_mode + " failed"
+    if exec_mode == "rtlsim" and impl_style == "hls":
+        assert_midstream_reset(model, expected_op_type, input_dict, y_expected)
 
     if exec_mode == "rtlsim":
         node = model.get_nodes_by_op_type(expected_op_type)[0]

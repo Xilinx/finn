@@ -53,20 +53,16 @@ class HWSoftmax_hls(HWSoftmax, HLSBackend):
             constexpr unsigned  SIMD = {simd};
             constexpr unsigned  W = {w};
             using  TI = {hls_datatype_str(idtype)};
-            SoftMax<TI, float, W, SIMD>  sm_inst;
            """
         ]
 
     def docompute(self) -> None:
         self.code_gen_dict["$DOCOMPUTE$"] = [
-            """
-                static hls::stream<tensor<TI,SIMD>>  src0;
-                static hls::stream<tensor<float,SIMD>>  dst0;
-
-                move(in0_V, src0);
-                sm_inst.execute(src0, dst0);
-                move(dst0, out0_V);
-        """
+            "static hls::stream<tensor<TI,SIMD>>  src0;",
+            "static hls::stream<tensor<float,SIMD>>  dst0;",
+            *self.kernel_object("finn::Move", "move_in", ["in0_V", "src0"], reset=False),
+            *self.kernel_object("finn::SoftMax<TI, float, W, SIMD>", "sm_inst", ["src0", "dst0"]),
+            *self.kernel_object("finn::Move", "move_out", ["dst0", "out0_V"], reset=False),
         ]
 
     def blackboxfunction(self) -> None:

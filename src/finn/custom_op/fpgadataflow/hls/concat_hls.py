@@ -63,9 +63,9 @@ class StreamingConcat_hls(StreamingConcat, HLSBackend):
         input_folds = [str(self.get_folded_input_shape(i)[-2]) for i in range(n_inputs)]
         in_stream_names = ", ".join("in%d_V" % i for i in range(n_inputs))
         in_stream_folds = ", ".join(input_folds)
-        self.code_gen_dict["$DOCOMPUTE$"] = [
-            "StreamingConcat<{}>(out0_V, {});".format(in_stream_folds, in_stream_names)
-        ]
+        self.code_gen_dict["$DOCOMPUTE$"] = self.kernel_object(
+            "finn::Concat<%s>" % in_stream_folds, "concat", ["out0_V", in_stream_names]
+        )
 
     def blackboxfunction(self) -> None:
         n_inputs = self.get_n_inputs()

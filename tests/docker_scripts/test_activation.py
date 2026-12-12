@@ -82,6 +82,60 @@ def test_the_container_sources_the_release_it_is_given(tmp_path):
     assert again.count(f"{vivado}/bin") == 1
 
 
+def test_the_container_sources_each_tree_it_is_given(tmp_path):
+    # Separate trees per tool; Vitis HLS has its own before 2024.2.
+    trees = {
+        tool: tmp_path / "Xilinx" / tool / "2023.2" for tool in ("Vivado", "Vitis", "Vitis_HLS")
+    }
+    for tool, tree in trees.items():
+        tree.mkdir(parents=True)
+        # As AMD's, a tool's settings64.sh may set the other tool's variable too.
+        names = f"XILINX_VITIS={tree} XILINX_HLS={tree} " if tool == "Vitis_HLS" else ""
+        (tree / "settings64.sh").write_text(
+            f'export {names}PATH="{tree}/bin:$PATH" SOURCED="$SOURCED {tool}"\n'
+        )
+    given = {
+        "XILINX_VIVADO": str(trees["Vivado"]),
+        "XILINX_VITIS": str(trees["Vitis"]),
+        "XILINX_HLS": str(trees["Vitis_HLS"]),
+    }
+    probe = (
+        'echo "$XILINX_VITIS|$XILINX_HLS|$VITIS_PATH|$SOURCED|'
+        '${finn_vitis-unset}${finn_given_hls-unset}"'
+    )
+    vitis, hls, vitis_path, sourced, scratch = profile(tmp_path, probe, **given).strip().split("|")
+    assert (vitis, hls) == (given["XILINX_VITIS"], given["XILINX_HLS"])
+    assert vitis_path == given["XILINX_VITIS"]
+    assert sourced.split() == ["Vivado", "Vitis", "Vitis_HLS"] and scratch == "unset" * 2
+    # Natively too, as CI's Local Setup stage sources the release script on the agent.
+    native = source_release(tmp_path, 'echo "$SOURCED"', **given)
+    assert native.stdout.split() == ["Vivado", "Vitis", "Vitis_HLS"], native.stderr
+    # A tree without a settings64.sh keeps the name it was given.
+    out = profile(tmp_path, 'echo "$XILINX_HLS|$SOURCED"', XILINX_HLS=str(tmp_path))
+    assert out.strip() == f"{tmp_path}|"
+    # From 2025.1 one settings64.sh sets up all three: it is sourced once.
+    release = tmp_path / "2025.2"
+    for tool in ("Vivado", "Vitis"):
+        (release / tool).mkdir(parents=True)
+        (release / tool / "settings64.sh").write_text(
+            f"export XILINX_VIVADO={release}/Vivado XILINX_VITIS={release}/Vitis "
+            f'XILINX_HLS={release}/Vitis SOURCED="$SOURCED {tool}"\n'
+        )
+    given = {
+        "XILINX_VIVADO": f"{release}/Vivado",
+        "XILINX_VITIS": f"{release}/Vitis",
+        "XILINX_HLS": f"{release}/Vitis",
+    }
+    assert profile(tmp_path, 'echo "$SOURCED"', **given).split() == ["Vivado"]
+    # A tree given other than the one Vivado's sets up wins, with or without a settings64.sh.
+    other = tmp_path / "other/Vitis"
+    other.mkdir(parents=True)
+    (other / "settings64.sh").write_text('SOURCED="$SOURCED other"\n')
+    given.update(XILINX_VITIS=str(other), XILINX_HLS=str(tmp_path))
+    out = profile(tmp_path, 'echo "$XILINX_VITIS|$XILINX_HLS|$SOURCED"', **given)
+    assert out.split("|") == [str(other), str(tmp_path), " Vivado other\n"]
+
+
 def test_the_container_without_tools_sets_no_amd_variables(tmp_path):
     out = profile(tmp_path, 'echo "${XILINX_HLS:-none}|$FINN_HOME"', HOME="/")
     hls, home = out.strip().split("|")

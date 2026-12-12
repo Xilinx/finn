@@ -44,6 +44,7 @@ from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.general import GiveUniqueNodeNames
 from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
 from typing import Any
+from unittest import mock
 
 from finn import resources
 from finn.core.onnx_exec import execute_onnx
@@ -589,6 +590,45 @@ def assert_hls_ii(op_inst, ii: int = 1) -> None:
     intervals = get_hls_synth_intervals(op_inst)
     slow = {k: v for k, v in intervals.items() if v != ii}
     assert not slow, f"{op_inst.onnx_node.name}: II != {ii}: {slow}"
+
+
+def assert_midstream_reset(
+    model: ModelWrapper, op_type: str, inp: dict[str, Any], expected: np.ndarray
+) -> None:
+    """Asserts that the node of ``op_type`` (prepared for rtlsim) restarts
+    cleanly from a reset in the middle of a frame: the rtlsim of ``model`` on
+    ``inp``, in which the node first takes a little over half of each of its
+    input streams (outputs drained, as long as a whole frame takes), is reset
+    and only then runs its whole input as usual, must give ``expected``.
+
+    A kernel state without a reset keeps its value from the partial frame, so
+    the whole frame computes from a wrong state or stalls; every test that
+    resets only before the first frame passes regardless."""
+    op = getCustomOp(model.get_nodes_by_op_type(op_type)[0])
+    cls = type(op)
+    full_run = cls.rtlsim_multi_io
+
+    def midstream_reset_run(self, sim, io_dict, *args, **kwargs):
+        sname = kwargs.get("sname", "_V")
+        for name, beats in io_dict["inputs"].items():
+            # off the middle, so that the frame is not cut at a boundary of a
+            # regular period (e.g. after half of the vectors of a dense layer)
+            part = len(beats) // 2 + 1 if len(beats) > 2 else 1
+            sim.stream_input(name + sname, (f"{v:x}" for v in beats[:part]))
+        for name in io_dict["outputs"]:
+            sim.collect_output(name + sname, 1 << 62)  # drains, never completes
+        sim.run(int(self.get_exp_cycles()) + 100)
+        # abandon the partial frame: no stimulus or collector survives the reset
+        sim.tasks.clear()
+        for name in io_dict["inputs"]:
+            sim.get_bus_port(name + sname, "tvalid").set(0).write_back()
+        self.reset_rtlsim(sim)
+        return full_run(self, sim, io_dict, *args, **kwargs)
+
+    with mock.patch.object(cls, "rtlsim_multi_io", midstream_reset_run):
+        y = execute_onnx(model, inp)[model.graph.output[0].name]
+    y = np.reshape(y, np.shape(expected))
+    assert np.array_equal(y, expected), f"{op_type}: wrong output after a mid-frame reset"
 
 
 def assert_memory_inferred(util: dict, ram_style: str, bits: int) -> None:

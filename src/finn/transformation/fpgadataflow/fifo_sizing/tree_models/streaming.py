@@ -328,20 +328,20 @@ class GlobalAccPoolHlsModel(TreeModel):
 @register("Pool_hls")
 class PoolHlsModel(TreeModel):
     def schedule(self, op: Any) -> CharacteristicNode | None:
-        """The fused ``[pad<>] -> input_gen<> -> pool<F>`` kernel, see
+        """The fused ``[finn::Pad] -> finn::InputGen -> finn::Pool`` kernel, see
         ``finn.util.input_gen.pool_schedule``.
 
         The node reads the raw (unpadded) feature map; ``input_gen`` buffers it
-        and replays every window, ``pool<F>`` writes one folded word per window
+        and replays every window, ``finn::Pool`` writes one folded word per window
         when it consumes the window's last element. A frame thus takes
         max(input words, window reads) cycles: input-bound for floor remainders
         (pixels no window reads still stream in), read-bound for overlapping
         windows. Input acceptance follows the buffer's free pointer, which is
         exact as ``input_gen`` is sized for stall-free reads.
 
-        A lazy ``pad<>`` (``Eager`` = 0) holds its leading padding until the
+        A lazy ``finn::Pad`` (``Eager`` = 0) holds its leading padding until the
         first input word has passed the input register slice, which delays the
-        whole schedule without changing it. An eager ``pad<>`` emits that
+        whole schedule without changing it. An eager ``finn::Pad`` emits that
         padding from cycle 0 and is only held up when it reaches the first data
         word before the input is visible, so the shift of lazy against eager is
         ``min(LAZY_PAD_START_LATENCY, leading padding words)`` (see
@@ -375,7 +375,7 @@ class PoolHlsModel(TreeModel):
         return flat_characteristic_leaf(rd, wr, "Pool_hls schedule")
 
     def lazy_pad_start_latency(self, padded_width: int, padding: Sequence[int], cf: int) -> int:
-        """Shift of the lazy ``pad<>`` inside ``Pool_hls`` against an eager one,
+        """Shift of the lazy ``finn::Pad`` inside ``Pool_hls`` against an eager one,
         with the node input always valid.
 
         An eager pad emits its leading padding from cycle 0 and only waits for

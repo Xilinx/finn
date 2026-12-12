@@ -324,7 +324,7 @@ class WeightLayout:
         return -(-self.simd * self.elem_bits // 64)
 
     def hls_header(self, w: np.ndarray, name: str = "weights") -> str:
-        """C++ definition of the embedded weights of finn-hlslib dotp():
+        """C++ definition of the embedded weights of finn-hlslib finn::Dotp:
         ``name``, indexable as ``name[tile][pe][simd]``, one ROM per PE with
         the SIMD weights of a tile in one word, as the legacy HLS layer stored
         them, so that no ap_uint is wider than SIMD weights.

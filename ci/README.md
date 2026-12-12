@@ -158,7 +158,7 @@ choice quantization -> rows ['Quantization - Brevitas']
 
 1. Add the marker `bnn_<board>` to `pyproject.toml` under `[tool.pytest.ini_options]`.
 2. In [finn_ci/config.py](./finn_ci/config.py), add a `BOARDS` entry, plus a `STAGES` row that references the board in its `zipArtifacts.boards`. `tests/end2end/test_end2end_bnn_pynq.py` reads `BOARDS[board]["bnnMarker"]`, so the board's scenarios are parametrised automatically.
-3. Nothing else is needed. `validate_config()` sanity-checks each `STAGES`/`BOARDS` row, and `Jenkinsfile_HW` derives `HW_SHARDS`, the HW test types, and their labels from `BOARDS`/`STAGES` through a single `PYTHONPATH=ci python3 -m finn_ci hw-config-json` call.
+3. Nothing else is needed. `validate_config()` sanity-checks each `STAGES`/`BOARDS` row, and `Jenkinsfile_HW` derives `HW_SHARDS`, the HW test types, and their labels from `BOARDS`/`STAGES` through a single `PYTHONPATH=ci python3 -m finn_ci hw-config-json` call. A board whose Jenkins agent does not exist yet is also named in `BOARDS_WITHOUT_AGENT`: the build pipeline still builds its zips, and `HW_SHARDS` leaves it out until it is removed from there.
 
 ### Adding a new HW test type
 
@@ -289,6 +289,7 @@ These are the other env vars a job DSL typically sets for a build-pipeline job, 
 | Env var                | What it sets                                                                                                                                       |
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `XILINX_VIVADO`        | The Vivado release, e.g. `/tools/Xilinx/2025.2/Vivado` (`<root>/Vivado/<release>` before 2025.1). `docker/run` mounts its install root read-only and the container sources its `settings64.sh`; compiler test shards (and `ci/scripts/run.sh`) require it, checked with `finn doctor --require-tools` before their tests. |
+| `XILINX_VITIS`, `XILINX_HLS` | Vitis and Vitis HLS of the same release, when Vivado's `settings64.sh` does not set them up (before 2025.1), e.g. `/tools/Xilinx/Vitis/2024.2`. `docker/run` passes them and mounts their install roots read-only, and the container sources their `settings64.sh`. |
 | `XILINXD_LICENSE_FILE` | AMD's licence (`port@host` or a file, which `docker/run` mounts); `LM_LICENSE_FILE` works as well.                                                  |
 | `PLATFORM_REPO_PATHS`  | Vitis platform (DSA) files, required for Vitis-based Alveo cards.                                                                                  |
 | `FINN_SITE`            | The site file with the site's additions to the container: its mounts, variables, network and tool wrappers, such as a compute-farm kit's (`docker/README.md`, "Site settings"). A kit ships its own, so the job names it and nothing else. The pipeline's own additions, the agent's caches and the container's host name (the agent's: bsub fails on a generated one), are `docker/run` options (`agentDockerRunOptions` in [common.groovy](./common.groovy)), and come after the site's. Validate summarizes it without its values (`docker/run --explain-site`). |

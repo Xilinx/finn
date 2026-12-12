@@ -29,8 +29,8 @@ subdir = "qnn-data"
 kind = ["hls-include"]
 redistributable = true
 git = "https://github.com/Xilinx/finn-hlslib.git"
-commit = "536ed2dc32b7df75f85efe6ea938d58dba1cc8b9"
-digest = "sha256:649c4e445ab0fcd75a1a913d62b8962579987137b3fd61fe06517d959a449a29"
+commit = "7e76d3a2cae57aad69da6350e733fed3309a95cf"
+digest = "sha256:2d5ecee90d1e28b9e1ef6e4a5e9e36e281debbc26fad5dfa666cb1205613266d"
 
 # custom_hls: FINN's own HLS headers
 [resources.custom-hls]

@@ -219,16 +219,18 @@ class IODMA_hls(HWCustomOp, HLSBackend):
         mode = self.get_nodeattr("burstMode")
         if direction == "in":
             if mode == "wrap":
-                func = "Mem2Stream_Batch_external_wmem"
+                cls = "finn::Mem2StreamBatchExternalWmem"
             else:
-                func = "Mem2Stream_Batch"
+                cls = "finn::Mem2StreamBatch"
         elif direction == "out":
-            func = "Stream2Mem_Batch"
+            cls = "finn::Stream2MemBatch"
         else:
             raise ValueError("Invalid IODMA direction, please set to in or out")
         # Width conversion (if any) is handled by external DWC nodes inserted
         # by InsertIODMA._insert_iodma_dwc, so streamWidth == intfWidth here.
-        self.code_gen_dict["$DOCOMPUTE$"] = [func + "<DmaWord, NumBytes1>(in0_V, out0_V, numReps);"]
+        self.code_gen_dict["$DOCOMPUTE$"] = self.kernel_object(
+            cls + "<DmaWord, NumBytes1>", "dma", ["in0_V", "out0_V", "numReps"], reset=False
+        )
 
     def blackboxfunction(self) -> None:
         direction = self.get_nodeattr("direction")

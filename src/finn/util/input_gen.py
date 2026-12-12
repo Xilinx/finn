@@ -107,14 +107,14 @@ def pool_schedule(
     start_latency: int = 0,
 ) -> tuple[NDArray[np.int8], NDArray[np.int8]]:
     """Steady-state token schedule of the fused HLS pooling kernel
-    ``[pad<>] -> input_gen<> -> pool<F>`` (``Pool_hls``) with input always valid
+    ``[finn::Pad] -> finn::InputGen -> finn::Pool`` (``Pool_hls``) with input always valid
     and output always ready.
 
     The read schedule of ``input_gen`` with its stall-free buffer equals the
     unbounded one, tau_k = max(tau_{k-1} + 1, A_k + 3), a running maximum over
     the read addresses A_k. Input word y is accepted once the free pointer --
     the base address of the current unit of the deepest free-pointer level --
-    has passed y - BUF_SIZE. pool<F> emits a window's result when it consumes
+    has passed y - BUF_SIZE. finn::Pool emits a window's result when it consumes
     the window's last element. ``start_latency`` delays the whole schedule, it
     does not change the steady state, only its phase in the stored window.
 

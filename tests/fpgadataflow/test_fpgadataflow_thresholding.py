@@ -61,7 +61,11 @@ from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.transformation.streamline.round_thresholds import RoundAndClipThresholds
 from finn.util.basic import make_build_dir
 from finn.util.create import hw_mlp_maker
-from finn_test_helpers import make_runtime_weight_stream, tree_model_test
+from finn_test_helpers import (
+    assert_midstream_reset,
+    make_runtime_weight_stream,
+    tree_model_test,
+)
 
 test_fpga_part = "xczu3eg-sbva484-1-e"
 target_clk_ns = 5
@@ -462,6 +466,8 @@ def test_fpgadataflow_thresholding(
         exp_cycles = exp_cycles_dict[node.name]
         assert np.isclose(exp_cycles, cycles_rtlsim, atol=15)
         assert exp_cycles != 0
+        if impl_style == "hls":
+            assert_midstream_reset(model, "Thresholding_hls", input_dict, y_produced)
 
 
 @pytest.mark.parametrize("num_input_channels", [6])
