@@ -42,6 +42,7 @@ from finn.util.data_packing import (
     npy_to_rtlsim_input,
     numpy_to_hls_code,
     packed_bytearray_to_finnpy,
+    weight_stream_to_memory_image,
 )
 from finn.util.launcher import hls_root, run_tool
 
@@ -206,3 +207,22 @@ def test_driver_pack_unpack(dtype, reverse_inner, reverse_endian, simd):
     assert input.shape == input_unpacked.shape
     # Check values
     assert np.all(input == input_unpacked)
+
+
+@pytest.mark.util
+@pytest.mark.parametrize(
+    "dtype,beats,image",
+    [
+        # lane 0 in the least significant bits: 01 | 11 << 2 | 00 << 4 | 10 << 6
+        (DataType["INT2"], [[1, -1, 0, -2], [-2, 0, -1, 1]], "8d 72"),
+        # 12-bit beats padded to two bytes, least significant byte first
+        (DataType["UINT4"], [[1, 2, 3], [15, 0, 10]], "21 03 0f 0a"),
+        # one lane above the int64 range keeps all its bits
+        (DataType["UINT64"], [[3 * 2**62], [2**63]], "00000000000000c0 0000000000000080"),
+    ],
+)
+def test_weight_stream_to_memory_image(dtype, beats, image):
+    """Weight beats in stream order packed into the image a weight IODMA reads."""
+    packed = weight_stream_to_memory_image(np.asarray(beats, dtype=np.float32), dtype)
+    assert packed.dtype == np.uint8 and packed.ndim == 1
+    assert packed.tobytes() == bytes.fromhex(image)
