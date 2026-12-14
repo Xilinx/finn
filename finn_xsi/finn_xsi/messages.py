@@ -28,14 +28,15 @@ class SimulationError(RuntimeError):
 _FRAME = re.compile(r'@?"(.*?)"\n(?=@"|"(?!\n)|\Z)', re.DOTALL)
 
 
-def split_messages(info):
+def split_messages(info: str | None) -> list[str]:
     """Split the output of xsi_get_error_info() into individual messages.
 
     The frames are not escaped, so splitting is best effort: a message that
     itself contains a frame boundary is split in two. Anything from the first
     incomplete frame on is kept verbatim.
     """
-    msgs, pos = [], 0
+    msgs: list[str] = []
+    pos = 0
     while info and pos < len(info):
         m = _FRAME.match(info, pos)
         if m is None:
@@ -50,6 +51,6 @@ def split_messages(info):
 _ERROR_PREFIXES = ("Error:", "Fatal:", "ERROR:", "FATAL_ERROR:")
 
 
-def is_error_message(msg):
+def is_error_message(msg: str) -> bool:
     "Whether a message reports an error."
     return msg.startswith(_ERROR_PREFIXES)
