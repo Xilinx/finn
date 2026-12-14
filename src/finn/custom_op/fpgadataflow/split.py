@@ -32,7 +32,7 @@ from onnx import GraphProto, NodeProto, helper
 from qonnx.core.datatype import BaseDataType, DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.util.basic import roundup_to_integer_multiple
-from typing import Any
+from typing import Any, cast
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
@@ -129,11 +129,11 @@ class StreamingSplit(HWCustomOp):
 
     def get_instream_width(self, ind: int = 0) -> int:
         ibits = self.get_input_datatype().bitwidth()
-        return ibits * self.get_nodeattr("SIMD")
+        return cast(int, ibits * self.get_nodeattr("SIMD"))
 
     def get_outstream_width(self, ind: int = 0) -> int:
         obits = self.get_output_datatype().bitwidth()
-        out_width = obits * self.get_nodeattr("SIMD")
+        out_width: int = obits * self.get_nodeattr("SIMD")
         return out_width
 
     def get_number_output_values(self) -> dict[str, int]:
@@ -143,7 +143,7 @@ class StreamingSplit(HWCustomOp):
         return out_val
 
     def get_exp_cycles(self) -> int:
-        return np.prod(self.get_folded_input_shape()[:-1])
+        return cast(int, np.prod(self.get_folded_input_shape()[:-1]))
 
     def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         node = self.onnx_node
@@ -157,7 +157,7 @@ class StreamingSplit(HWCustomOp):
         in_width = self.get_instream_width()
         return roundup_to_integer_multiple(in_width, 8)
 
-    def get_tav_io_dict(self) -> dict[str, dict[str, list]]:
+    def get_tav_io_dict(self) -> dict[str, dict[str, list[int]]]:
         # rtlsim has to drain every output: the round-robin stalls on the first
         # one that is not read
         n_inps = np.prod(self.get_folded_input_shape()[:-1])

@@ -30,7 +30,7 @@ import warnings
 from onnx import GraphProto, NodeProto
 from qonnx.core.datatype import BaseDataType, DataType
 from qonnx.core.modelwrapper import ModelWrapper
-from typing import Any
+from typing import Any, cast
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 from finn.util.basic import is_versal
@@ -137,13 +137,13 @@ class StreamingFIFO(HWCustomOp):
     def get_instream_width(self, ind: int = 0) -> int:
         dtype = DataType[self.get_nodeattr("dataType")]
         folded_shape = self.get_nodeattr("folded_shape")
-        in_width = folded_shape[-1] * dtype.bitwidth()
+        in_width: int = folded_shape[-1] * dtype.bitwidth()
         return in_width
 
     def get_outstream_width(self, ind: int = 0) -> int:
         dtype = DataType[self.get_nodeattr("dataType")]
         folded_shape = self.get_nodeattr("folded_shape")
-        in_width = folded_shape[-1] * dtype.bitwidth()
+        in_width: int = folded_shape[-1] * dtype.bitwidth()
         return in_width
 
     def get_input_datatype(self, ind: int = 0) -> BaseDataType:
@@ -192,7 +192,7 @@ class StreamingFIFO(HWCustomOp):
         if bram_est == 0:
             return 1
         wbits = self.get_instream_width_padded() * self.get_nodeattr("depth")
-        return wbits / (bram_est * 18 * 1024)
+        return cast(float, wbits / (bram_est * 18 * 1024))
 
     def uram_efficiency_estimation(self, fpgapart: str) -> float:
         # every URAM288 aspect holds 288 Kib, so this capacity is correct on the
@@ -201,4 +201,4 @@ class StreamingFIFO(HWCustomOp):
         if uram_est == 0:
             return 1
         wbits = self.get_instream_width_padded() * self.get_nodeattr("depth")
-        return wbits / (uram_est * 72 * 4096)
+        return cast(float, wbits / (uram_est * 72 * 4096))

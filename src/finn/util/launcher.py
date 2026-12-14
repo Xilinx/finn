@@ -35,7 +35,7 @@ from finn.util.build_log import FILE_ONLY, in_run
 from finn.util.releases import Release
 from finn.util.releases import name as release_name
 
-StrPath = Union[str, os.PathLike]
+StrPath = Union[str, os.PathLike[str]]
 
 log = logging.getLogger(__name__)
 
@@ -64,7 +64,7 @@ def transcript_files(stem: StrPath) -> Tuple[Path, Path]:
     return Path(stem + ".stdout.log"), Path(stem + ".stderr.log")
 
 
-class ToolRun(subprocess.CompletedProcess):
+class ToolRun(subprocess.CompletedProcess[bytes]):
     """A finished run. Like ``subprocess.CompletedProcess``, with ``transcript``: the
     file that received the standard output (the standard error file is beside it), or
     None if the output was kept in memory only."""
@@ -243,7 +243,7 @@ def xilinx_tool(name: str) -> str:
     return path
 
 
-def _popen(command: Sequence[str], **kwargs: Any) -> subprocess.Popen:
+def _popen(command: Sequence[str], **kwargs: Any) -> subprocess.Popen[bytes]:
     try:
         return subprocess.Popen(command, **kwargs)
     except OSError as exc:
@@ -254,7 +254,7 @@ def _popen(command: Sequence[str], **kwargs: Any) -> subprocess.Popen:
     return subprocess.Popen(["bash", *command], **kwargs)
 
 
-def _kill_group(proc: subprocess.Popen) -> None:
+def _kill_group(proc: subprocess.Popen[bytes]) -> None:
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:
@@ -267,7 +267,7 @@ _TERMINATING_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 
 
 @contextlib.contextmanager
-def _killed_on_termination(started: List[subprocess.Popen]) -> Iterator[None]:
+def _killed_on_termination(started: List[subprocess.Popen[bytes]]) -> Iterator[None]:
     """While the body runs, SIGTERM and SIGHUP first kill the process group of the
     process in ``started`` (a list that holds it once it runs), then have the effect
     of the handler that was installed before. A signal that is ignored (SIGHUP under
@@ -361,7 +361,7 @@ def run_process(
         "none" if files is None else files[0],
     )
     started = time.monotonic()
-    running: List[subprocess.Popen] = []
+    running: List[subprocess.Popen[bytes]] = []
 
     def printed(paths: Tuple[Path, Path]) -> Tuple[bytes, bytes]:
         return paths[0].read_bytes(), paths[1].read_bytes()
@@ -440,7 +440,9 @@ def _text(stream: str | bytes | None) -> str:
     return stream or ""
 
 
-def emit_output(result: subprocess.CompletedProcess, logger: logging.Logger) -> Tuple[str, str]:
+def emit_output(
+    result: subprocess.CompletedProcess[Any], logger: logging.Logger
+) -> Tuple[str, str]:
     """Decode captured output, log it in a build or write it through outside one.
 
     Output is emitted before the caller checks the status, so failed runs retain
@@ -565,7 +567,7 @@ class ToolFailed(RuntimeError):
         )
 
     @classmethod
-    def of_run(cls, tool: str, result: subprocess.CompletedProcess) -> "ToolFailed":
+    def of_run(cls, tool: str, result: subprocess.CompletedProcess[Any]) -> "ToolFailed":
         """The failure of a run of ``tool`` that exited with a nonzero status."""
         transcript = getattr(result, "transcript", None)
         if transcript is not None and not result.stdout and result.stderr:

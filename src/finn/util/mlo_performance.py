@@ -162,8 +162,8 @@ def region_fps(stats: dict[str, Any]) -> float:
     """Sustained FPS of an outer region: the steady-state rate if the run had
     one, the overall rate (including pipeline fill, so lower) otherwise."""
     if stats["stable_throughput_valid"]:
-        return stats["stable_throughput[images/s]"]
-    return stats["throughput[images/s]"]
+        return cast(float, stats["stable_throughput[images/s]"])
+    return cast(float, stats["throughput[images/s]"])
 
 
 def measure_mlo_rtlsim_performance(

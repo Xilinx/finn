@@ -41,7 +41,7 @@ class HWTopK_hls(HWTopK, HLSBackend):
     def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
 
-    def get_nodeattr_types(self) -> dict[str, tuple]:
+    def get_nodeattr_types(self) -> dict[str, tuple[Any, ...]]:
         my_attrs = {}
         my_attrs.update(HWTopK.get_nodeattr_types(self))
         my_attrs.update(HLSBackend.get_nodeattr_types(self))

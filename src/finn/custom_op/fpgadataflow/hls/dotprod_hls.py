@@ -16,7 +16,7 @@ import math
 import numpy as np
 from onnx import GraphProto
 from qonnx.core.modelwrapper import ModelWrapper
-from typing import Any
+from typing import Any, cast
 
 from finn.custom_op.fpgadataflow.dotprod import STREAMED_MEM_MODES, DotProd
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
@@ -661,7 +661,7 @@ class DotProd_hls(DotProd, HLSBackend):
         else:
             wgt = 64 * layout.hls_words
             assert wgt <= 8191, f"{name}: embedded PE word of {wgt} bits exceeds 8191"
-        return max(ret, wgt)
+        return cast(int, max(ret, wgt))
 
     def timeout_value(self) -> None:
         """Calls without output before cppsim stops: the input the first dot

@@ -6,7 +6,7 @@ import warnings
 from onnx import GraphProto, NodeProto
 from qonnx.core.datatype import BaseDataType, DataType
 from qonnx.core.modelwrapper import ModelWrapper
-from typing import Any
+from typing import Any, cast
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
@@ -77,10 +77,10 @@ class SelectToken(HWCustomOp):
         return self.get_input_datatype(ind) if odt == "" else DataType[odt]
 
     def get_instream_width(self, ind: int = 0) -> int:
-        return self.get_input_datatype().bitwidth() * self.get_nodeattr("SIMD")
+        return cast(int, self.get_input_datatype().bitwidth() * self.get_nodeattr("SIMD"))
 
     def get_outstream_width(self, ind: int = 0) -> int:
-        return self.get_output_datatype().bitwidth() * self.get_nodeattr("SIMD")
+        return cast(int, self.get_output_datatype().bitwidth() * self.get_nodeattr("SIMD"))
 
     def get_exp_cycles(self) -> int:
         return int(np.prod(self.get_folded_input_shape()[:-1]))

@@ -6,7 +6,7 @@ import numpy as np
 from onnx import GraphProto, NodeProto
 from qonnx.core.datatype import BaseDataType, DataType
 from qonnx.core.modelwrapper import ModelWrapper
-from typing import Any
+from typing import Any, cast
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 from finn.custom_op.general.pwpolyfunction import (
@@ -54,7 +54,7 @@ class PWPolyF(HWCustomOp):
         return my_attrs
 
     def get_num_segments(self) -> int:
-        K = self.get_nodeattr("K")
+        K: int = self.get_nodeattr("K")
         return 1 + 2 * NUM_OCTAVES * (1 << K)
 
     def make_shape_compatible_op(self, model: ModelWrapper) -> NodeProto:
@@ -114,10 +114,10 @@ class PWPolyF(HWCustomOp):
         return DataType[self.get_nodeattr("outputDataType")]
 
     def get_instream_width(self, ind: int = 0) -> int:
-        return self.get_input_datatype().bitwidth() * self.get_nodeattr("PE")
+        return cast(int, self.get_input_datatype().bitwidth() * self.get_nodeattr("PE"))
 
     def get_outstream_width(self, ind: int = 0) -> int:
-        return self.get_output_datatype().bitwidth() * self.get_nodeattr("PE")
+        return cast(int, self.get_output_datatype().bitwidth() * self.get_nodeattr("PE"))
 
     def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         pe = self.get_nodeattr("PE")
@@ -139,16 +139,16 @@ class PWPolyF(HWCustomOp):
 
     def get_exp_cycles(self) -> int:
         # II=1, latency amortised over stream length
-        return np.prod(self.get_folded_output_shape()[:-1])
+        return cast(int, np.prod(self.get_folded_output_shape()[:-1]))
 
     def lut_estimation(self, fpgapart: str) -> int:
-        pe = self.get_nodeattr("PE")
-        degree = self.get_nodeattr("degree")
+        pe: int = self.get_nodeattr("PE")
+        degree: int = self.get_nodeattr("degree")
         return 100 * degree * pe
 
     def bram_estimation(self, fpgapart: str) -> int:
-        pe = self.get_nodeattr("PE")
-        degree = self.get_nodeattr("degree")
+        pe: int = self.get_nodeattr("PE")
+        degree: int = self.get_nodeattr("degree")
         num_segs = self.get_num_segments()
 
         if degree <= 1:
@@ -168,8 +168,8 @@ class PWPolyF(HWCustomOp):
         return 0
 
     def dsp_estimation(self, fpgapart: str) -> int:
-        pe = self.get_nodeattr("PE")
-        degree = self.get_nodeattr("degree")
+        pe: int = self.get_nodeattr("PE")
+        degree: int = self.get_nodeattr("degree")
         return degree * pe
 
     def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:

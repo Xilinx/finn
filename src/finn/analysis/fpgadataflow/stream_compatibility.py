@@ -32,7 +32,7 @@ def _same_stream_encoding(odt_name: Optional[str], idt_name: Optional[str]) -> b
     return odt_name == idt_name or {odt_name, idt_name} <= _ONE_BIT_ENCODING
 
 
-def stream_compatibility(model: ModelWrapper) -> dict:
+def stream_compatibility(model: ModelWrapper) -> dict[str, list[str]]:
     """Checks every stream between two hardware nodes: the padded output stream width
     of the producer must equal the padded input stream width of the consumer, and the
     output datatype of the producer the input datatype of the consumer. BINARY and

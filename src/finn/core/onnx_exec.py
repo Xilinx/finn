@@ -35,7 +35,7 @@ from onnx import NodeProto
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.core.onnx_exec import execute_onnx as execute_onnx_base
 from qonnx.custom_op.registry import getCustomOp
-from typing import Any
+from typing import Any, cast
 
 from finn.core.rtlsim_exec import rtlsim_exec
 
@@ -136,7 +136,7 @@ def execute_onnx(
         expected = expect_node_simulations(model, start_node, end_node)
         ret = execute_onnx_base(model, input_dict, return_full_exec_context, start_node, end_node)
         check_node_simulations(expected)
-        return ret
+        return cast(dict[str, Any], ret)
     elif model_exec_mode == "rtlsim":
         # check sanity of model and then use stitched IP for rtlsim
         if not model.check_all_tensor_shapes_specified():

@@ -108,10 +108,10 @@ class LayerNorm(HWCustomOp):
 
     def get_instream_width(self, ind: int = 0) -> int:
         i_bits = self.get_input_datatype().bitwidth()
-        in_width = i_bits * self.get_nodeattr("SIMD")
+        in_width: int = i_bits * self.get_nodeattr("SIMD")
         return in_width
 
     def get_outstream_width(self, ind: int = 0) -> int:
         o_bits = self.get_output_datatype().bitwidth()
-        out_width = o_bits * self.get_nodeattr("SIMD")
+        out_width: int = o_bits * self.get_nodeattr("SIMD")
         return out_width

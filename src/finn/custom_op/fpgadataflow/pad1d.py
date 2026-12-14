@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from onnx import GraphProto, NodeProto
 from qonnx.core.datatype import BaseDataType, DataType
 from qonnx.core.modelwrapper import ModelWrapper
-from typing import Any
+from typing import Any, cast
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
@@ -43,9 +43,9 @@ class Pad1D(HWCustomOp):
 
     def _get_pad_count(self, ind: int) -> int:
         if ind == 1:
-            return self.get_nodeattr("PadLeft")
+            return cast(int, self.get_nodeattr("PadLeft"))
         elif ind == 2:
-            return self.get_nodeattr("PadRight")
+            return cast(int, self.get_nodeattr("PadRight"))
         else:
             raise Exception("Pad1D pad inputs are indices 1 and 2")
 
@@ -178,10 +178,10 @@ class Pad1D(HWCustomOp):
     def get_instream_width(self, ind: int = 0) -> int:
         if ind != 0:
             return 0
-        return self.get_input_datatype().bitwidth() * self.get_nodeattr("SIMD")
+        return cast(int, self.get_input_datatype().bitwidth() * self.get_nodeattr("SIMD"))
 
     def get_outstream_width(self, ind: int = 0) -> int:
-        return self.get_output_datatype().bitwidth() * self.get_nodeattr("SIMD")
+        return cast(int, self.get_output_datatype().bitwidth() * self.get_nodeattr("SIMD"))
 
     def get_exp_cycles(self) -> int:
         return int(np.prod(self.get_folded_output_shape()[:-1]))

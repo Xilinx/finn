@@ -99,10 +99,10 @@ class PytorchMetadataNode:
         self._node = node
 
         if self.check_node_metadata_exists():
-            self.instance_metadata = ast.literal_eval(
+            self.instance_metadata: list[str] = ast.literal_eval(
                 self._node.metadata_props["pkg.torch.onnx.name_scopes"]
             )
-            self.class_metadata = ast.literal_eval(
+            self.class_metadata: list[str] = ast.literal_eval(
                 self._node.metadata_props["pkg.torch.onnx.class_hierarchy"]
             )
 

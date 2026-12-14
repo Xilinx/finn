@@ -11,18 +11,14 @@ import os
 from onnx import GraphProto, NodeProto
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
+from qonnx.util.basic import roundup_to_integer_multiple
 from typing import Any
 
 from finn import resources
 from finn.custom_op.fpgadataflow import elementwise_binary
 from finn.custom_op.fpgadataflow.elementwise_binary import ElementwiseBinaryOperation
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
-from finn.util.basic import (
-    arith_rtl_files,
-    fifo_rtl_files,
-    roundup_to_integer_multiple,
-    tcl_list,
-)
+from finn.util.basic import arith_rtl_files, fifo_rtl_files, tcl_list
 from finn.util.data_packing import (
     npy_to_rtlsim_input,
     pack_innermost_dim_as_hex_string,
@@ -192,7 +188,7 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
             + fifo_rtl_files(abspath)
         )
 
-    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
+    def get_verilog_top_module_intf_names(self) -> dict[str, list[Any]]:
         """
         Return the interface names for the Verilog top module.
 
@@ -200,7 +196,7 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
         where the rhs parameter may be streamed as an input.
         """
         # Start collecting interface names in a dictionary starting with clock and reset
-        intf_names: dict[str, list] = {"clk": ["ap_clk"], "rst": ["ap_rst_n"]}
+        intf_names: dict[str, list[Any]] = {"clk": ["ap_clk"], "rst": ["ap_rst_n"]}
 
         # AXI stream input interfaces
         intf_names["s_axis"] = []
@@ -366,7 +362,7 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
             "create_bd_cell -type hier -reference %s /%s/%s" % (top_module, node_name, node_name)
         )
 
-    def get_tav_io_dict(self) -> dict[str, dict[str, list]]:
+    def get_tav_io_dict(self) -> dict[str, dict[str, list[int]]]:
         n_inps = np.prod(self.get_folded_input_shape(0)[:-1])
         # fewer than beats if the core replays them itself
         n_rhs = self.calc_wmem() * self.calc_wmem_reps()

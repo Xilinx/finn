@@ -117,7 +117,7 @@ class LayerNorm_rtl(LayerNorm, RTLBackend):
         three 4-cycle DSP passes per Newton-Raphson iteration and, for the
         interleaving structures, 2 cycles of input skid and up to 3 cycles waiting
         for a slot. A single iteration keeps its historic flat 14 cycles."""
-        refinements = self.get_nodeattr("numRsqrtRefinements")
+        refinements: int = self.get_nodeattr("numRsqrtRefinements")
         if refinements == 1:
             return 14
         nn = self.get_normal_input_shape()[-1] // self.get_nodeattr("SIMD")
@@ -157,7 +157,7 @@ class LayerNorm_rtl(LayerNorm, RTLBackend):
         ceil(passes / interval) DSPs where they do not, and the two paired DSPs
         of a single iteration at an interval of 2.
         """
-        simd = self.get_nodeattr("SIMD")
+        simd: int = self.get_nodeattr("SIMD")
         nn = self.get_normal_input_shape()[-1] // simd
         passes = 3 * self.get_nodeattr("numRsqrtRefinements")
         if nn >= passes:

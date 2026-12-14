@@ -35,7 +35,7 @@ from onnx import GraphProto, NodeProto, TensorProto, helper
 from qonnx.core.datatype import BaseDataType, DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.util.basic import qonnx_make_model
-from typing import Any
+from typing import Any, cast
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
@@ -203,7 +203,7 @@ class Lookup(HWCustomOp):
         if mem_mode == "internal_embedded" and ram_style in ["auto", "block"]:
             width_factor = ceil(self.get_outstream_width() / 16)
             depth_factor = ceil(self.get_nodeattr("NumEmbeddings") / 1024)
-            return width_factor * depth_factor
+            return cast(int, width_factor * depth_factor)
         else:
             # TODO can we estimate BRAMs for the DMA engine?
             return 0
@@ -214,7 +214,7 @@ class Lookup(HWCustomOp):
         if mem_mode == "internal_embedded" and ram_style == "ultra":
             width_factor = ceil(self.get_outstream_width() / 72)
             depth_factor = ceil(self.get_nodeattr("NumEmbeddings") / 4096)
-            return width_factor * depth_factor
+            return cast(int, width_factor * depth_factor)
         else:
             # TODO can we estimate URAMs for the DMA engine?
             return 0
@@ -225,7 +225,7 @@ class Lookup(HWCustomOp):
             return 1
         ebits = self.get_outstream_width() * self.get_nodeattr("NumEmbeddings")
         bram16_est_capacity = bram16_est * 18 * 1024
-        return ebits / bram16_est_capacity
+        return cast(float, ebits / bram16_est_capacity)
 
     def uram_efficiency_estimation(self, fpgapart: str) -> float:
         # TODO: Versal URAM supports flexible bit widths (9/18/36/72) unlike
@@ -236,14 +236,14 @@ class Lookup(HWCustomOp):
             return 1
         ebits = self.get_outstream_width() * self.get_nodeattr("NumEmbeddings")
         uram_est_capacity = uram_est * 72 * 4096
-        return ebits / uram_est_capacity
+        return cast(float, ebits / uram_est_capacity)
 
     def lut_estimation(self, fpgapart: str) -> int:
         mem_mode = self.get_nodeattr("mem_mode")
         ram_style = self.get_nodeattr("ram_style")
         if mem_mode == "internal_embedded" and ram_style == "distributed":
             width = self.get_outstream_width()
-            depth = self.get_nodeattr("NumEmbeddings")
+            depth: int = self.get_nodeattr("NumEmbeddings")
             return width * ceil(depth / 64)
         else:
             return 0
@@ -281,7 +281,7 @@ class Lookup(HWCustomOp):
         model.set_tensor_datatype(self.onnx_node.input[1], edt)
         return edt
 
-    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
+    def get_verilog_top_module_intf_names(self) -> dict[str, list[Any]]:
         intf_names = super().get_verilog_top_module_intf_names()
         mem_mode = self.get_nodeattr("mem_mode")
         if mem_mode == "external":

@@ -57,7 +57,7 @@ class StreamingDataflowPartition(CustomOp):
             "return_full_exec_context": ("i", False, 0),
         }
 
-    def make_shape_compatible_op(self, model: ModelWrapper) -> None:  # type: ignore[override]
+    def make_shape_compatible_op(self, model: ModelWrapper) -> None:
         pass
 
     def infer_node_datatype(self, model: ModelWrapper) -> None:

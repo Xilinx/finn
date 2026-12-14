@@ -1136,7 +1136,7 @@ def _to_channels_last(t: str, model: ModelWrapper, idx: int, reverse: bool = Fal
     """nchw_to_nhwc for 4D tensors, its NCW <-> NWC counterpart for 3D ones:
     inserts the Transpose at idx and returns the new tensor."""
     if len(model.get_tensor_shape(t)) == 4:
-        return nchw_to_nhwc(t, model, idx, reverse)
+        return cast(str, nchw_to_nhwc(t, model, idx, reverse))
     bs, ch, width = model.get_tensor_shape(t)
     t_trans = helper.make_tensor_value_info(
         model.make_new_valueinfo_name(), TensorProto.FLOAT, (bs, width, ch)
@@ -1146,7 +1146,7 @@ def _to_channels_last(t: str, model: ModelWrapper, idx: int, reverse: bool = Fal
     model.set_tensor_layout(t_trans.name, DataLayout.NWC)
     src, dst = (t_trans.name, t) if reverse else (t, t_trans.name)
     model.graph.node.insert(idx, helper.make_node("Transpose", [src], [dst], perm=[0, 2, 1]))
-    return t_trans.name
+    return cast(str, t_trans.name)
 
 
 class InferGlobalAccPoolLayer(Transformation):
@@ -1930,7 +1930,7 @@ def skip_first_node_transpose(model: ModelWrapper, node: NodeProto) -> bool:
     """Default filter for InferShuffle: skip Transpose if it's the first node in the graph.
     This is useful for image classification networks where the first transpose converts
     NCHW to NHWC layout for data preprocessing."""
-    return node != model.graph.node[0]
+    return cast(bool, node != model.graph.node[0])
 
 
 class InferShuffle(Transformation):
@@ -2613,7 +2613,7 @@ class InferStreamingReshape(Transformation):
         oshape = model.get_tensor_shape(node.output[0])
         if not ishape or not oshape:
             return False
-        return np.prod(ishape) == np.prod(oshape)
+        return cast(bool, np.prod(ishape) == np.prod(oshape))
 
     def _single_consumer(self, model: ModelWrapper, tensor: str) -> NodeProto | None:
         consumers = model.find_consumers(tensor)

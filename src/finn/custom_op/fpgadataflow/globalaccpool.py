@@ -134,14 +134,14 @@ class GlobalAccPool(HWCustomOp):
         """Returns input stream width."""
         ibits = self.get_input_datatype().bitwidth()
         pe = self.get_nodeattr("PE")
-        in_width = pe * ibits
+        in_width: int = pe * ibits
         return in_width
 
     def get_outstream_width(self, ind: int = 0) -> int:
         """Returns output stream width."""
         obits = self.get_output_datatype().bitwidth()
         pe = self.get_nodeattr("PE")
-        out_width = pe * obits
+        out_width: int = pe * obits
         return out_width
 
     def get_exp_cycles(self) -> int:

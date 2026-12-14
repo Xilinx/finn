@@ -17,8 +17,8 @@ tests/fpgadataflow/test_fifo_ram_style_mirror.py fails if it drifts from the RTL
 """
 
 import math
-from collections import namedtuple
 from functools import lru_cache
+from typing import NamedTuple
 
 # fifo.sv's own RAM_STYLE_EFF threshold, not a cost comparison. Change it there first.
 URAM_DEPTH_THRESHOLD = 2028
@@ -45,7 +45,13 @@ RAMB18E5_SDP = ((36, 512), (18, 1024), (9, 2048))
 # never splits a word across URAM configurations, so a 37 bit word costs a 72.
 URAM288_SDP = ((72, 4096), (36, 8192), (18, 16384), (9, 32768))
 
-FifoCost = namedtuple("FifoCost", "bram uram lut")
+
+class FifoCost(NamedTuple):
+    """The BRAM, URAM and LUT count of a FIFO as fifo.sv implements it."""
+
+    bram: int
+    uram: int
+    lut: int
 
 
 def _clog2(x: int) -> int:

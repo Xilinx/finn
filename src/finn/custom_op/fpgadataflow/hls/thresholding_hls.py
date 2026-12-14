@@ -33,7 +33,7 @@ from collections.abc import Callable
 from onnx import GraphProto, NodeProto
 from qonnx.core.datatype import BaseDataType, DataType, FixedPointType
 from qonnx.core.modelwrapper import ModelWrapper
-from typing import Any
+from typing import Any, cast
 
 from finn import resources
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
@@ -84,8 +84,8 @@ class Thresholding_hls(Thresholding, HLSBackend):
         """Channels with own thresholds: NumChannels, or PE for thresholds shared
         by all channels (a single row), which are then stored once per PE."""
         if model.get_tensor_shape(self.onnx_node.input[1])[0] == 1:
-            return self.get_nodeattr("PE")
-        return self.get_nodeattr("NumChannels")
+            return cast(int, self.get_nodeattr("PE"))
+        return cast(int, self.get_nodeattr("NumChannels"))
 
     def _check_types(self) -> None:
         idt = self.get_input_datatype(0)
@@ -128,7 +128,7 @@ class Thresholding_hls(Thresholding, HLSBackend):
             self.generate_axilite_bridge(model)
 
     def get_axilite_bridge_name(self) -> str:
-        return self.onnx_node.name + "_axilite"
+        return cast(str, self.onnx_node.name + "_axilite")
 
     def generate_axilite_bridge(self, model: ModelWrapper) -> None:
         """Fill the Verilog wrapper of axilite_stream that turns AXI-lite accesses
@@ -432,6 +432,6 @@ class Thresholding_hls(Thresholding, HLSBackend):
         # thresholds are called weights in this layer
         return {"param_threshold_%db" % weight_bits: thres_count}
 
-    def get_tav_io_dict(self) -> dict[str, dict[str, list]]:
+    def get_tav_io_dict(self) -> dict[str, dict[str, list[int]]]:
         n_inps = np.prod(self.get_folded_input_shape()[:-1])
         return {"inputs": {"in0": [0 for i in range(n_inps)]}, "outputs": {"out0": []}}

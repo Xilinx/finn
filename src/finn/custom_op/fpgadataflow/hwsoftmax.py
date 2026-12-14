@@ -73,12 +73,12 @@ class HWSoftmax(HWCustomOp):
 
     def get_instream_width(self, ind: int = 0) -> int:
         ibits = self.get_input_datatype().bitwidth()
-        simd = self.get_nodeattr("SIMD")
+        simd: int = self.get_nodeattr("SIMD")
         return ibits * simd
 
     def get_outstream_width(self, ind: int = 0) -> int:
         obits = self.get_output_datatype().bitwidth()
-        simd = self.get_nodeattr("SIMD")
+        simd: int = self.get_nodeattr("SIMD")
         return obits * simd
 
     def get_output_datatype(self, ind: int = 0) -> BaseDataType:

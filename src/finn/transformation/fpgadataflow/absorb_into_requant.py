@@ -159,7 +159,10 @@ class AbsorbElementwiseOpsIntoRequant(Transformation):
         """True if a constant can be absorbed into the Requant's scale/bias, i.e. it is
         a scalar or a per-channel (last axis) parameter."""
         const = np.asarray(const)
-        return const.size == 1 or (const.size == num_channels and const.shape[-1] == num_channels)
+        return cast(
+            bool,
+            const.size == 1 or (const.size == num_channels and const.shape[-1] == num_channels),
+        )
 
     def _get_const_and_input(
         self, model: ModelWrapper, node: NodeProto, node_inst: CustomOp

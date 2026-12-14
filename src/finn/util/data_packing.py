@@ -35,7 +35,7 @@ from bitstring import BitArray
 from numpy.typing import ArrayLike, NDArray
 from qonnx.core.datatype import BaseDataType, DataType, FixedPointType
 from qonnx.util.basic import roundup_to_integer_multiple
-from typing import Any, Sequence
+from typing import Any, Sequence, cast
 
 
 def hls_datatype_str(dtype: BaseDataType) -> str:
@@ -119,7 +119,7 @@ def array2hexstring(
     else:
         raise Exception("Number of bits is greater than pad_to_nbits")
     # represent as hex
-    return prefix + lineval.hex
+    return cast(str, prefix + lineval.hex)
 
 
 def hexstring2npbytearray(hexstring: str, remove_prefix: str = "0x") -> np.ndarray:
@@ -319,7 +319,7 @@ def numpy_to_hls_code(
         ret = strarr + ";"
     else:
         ret = ret + " = \n" + strarr + ";"
-    return ret
+    return cast(str, ret)
 
 
 def npy_to_rtlsim_input(

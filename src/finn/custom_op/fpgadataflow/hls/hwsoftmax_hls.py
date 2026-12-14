@@ -9,7 +9,7 @@
 
 import numpy as np
 from onnx import GraphProto, NodeProto
-from typing import Any
+from typing import Any, cast
 
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
 from finn.custom_op.fpgadataflow.hwsoftmax import HWSoftmax
@@ -37,7 +37,7 @@ class HWSoftmax_hls(HWSoftmax, HLSBackend):
         beats_per_vec = max(1, n // simd)
         num_vectors = n_beats // beats_per_vec
         # Per-vector stalls (max/sum reads) + pipeline fill + FP operation latencies
-        return n_beats + 2 * num_vectors + 2 * beats_per_vec + 30
+        return cast(int, n_beats + 2 * num_vectors + 2 * beats_per_vec + 30)
 
     def global_includes(self) -> None:
         self.code_gen_dict["$GLOBALS$"] = [

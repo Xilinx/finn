@@ -34,7 +34,7 @@ from onnx import GraphProto, NodeProto
 from onnx import helper as oh
 from qonnx.core.datatype import BaseDataType, DataType, FixedPointType
 from qonnx.core.modelwrapper import ModelWrapper
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 from finn.custom_op.fpgadataflow import register_custom_op
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
@@ -56,7 +56,7 @@ class ElementwiseBinaryOperation(HWCustomOp):
     # Numpy operation available as property
     @property
     def npy_op(self) -> NpyOp:
-        return self._operation[1]
+        return cast(NpyOp, self._operation[1])
 
     # C++ operation template available as property
     @property
@@ -142,27 +142,27 @@ class ElementwiseBinaryOperation(HWCustomOp):
     # Shape attribute as property for convenience
     @property
     def lhs_shape(self) -> list[int]:
-        return self.get_nodeattr("lhs_shape")
+        return cast(list[int], self.get_nodeattr("lhs_shape"))
 
     # Shape attribute as property for convenience
     @property
     def rhs_shape(self) -> list[int]:
-        return self.get_nodeattr("rhs_shape")
+        return cast(list[int], self.get_nodeattr("rhs_shape"))
 
     # Shape attribute as property for convenience
     @property
     def out_shape(self) -> list[int]:
-        return self.get_nodeattr("out_shape")
+        return cast(list[int], self.get_nodeattr("out_shape"))
 
     # Style attribute as property for convenience
     @property
     def lhs_style(self) -> str:
-        return self.get_nodeattr("lhs_style")
+        return cast(str, self.get_nodeattr("lhs_style"))
 
     # Style attribute as property for convenience
     @property
     def rhs_style(self) -> str:
-        return self.get_nodeattr("rhs_style")
+        return cast(str, self.get_nodeattr("rhs_style"))
 
     def adapt_for_loop_body(self, input_types: Sequence[LoopBodyInputType]) -> None:
         """
@@ -187,7 +187,7 @@ class ElementwiseBinaryOperation(HWCustomOp):
     # Number of parallel processed elements as property for convenience
     @property
     def pe(self) -> int:
-        return self.get_nodeattr("PE")
+        return cast(int, self.get_nodeattr("PE"))
 
     # Checks whether the last axis is broadcast
     @property
@@ -309,7 +309,7 @@ class ElementwiseBinaryOperation(HWCustomOp):
     def calc_wmem(self) -> int:
         """Calculates and returns WMEM."""
         folded_shape = self.get_folded_input_shape(ind=1)
-        return np.prod(folded_shape[:-1])
+        return cast(int, np.prod(folded_shape[:-1]))
 
     # Widths of the input data stream of the input at index ind
     def get_instream_width(self, ind: int = 0) -> int:
@@ -472,7 +472,7 @@ class ElementwiseBinaryOperation(HWCustomOp):
     def get_exp_cycles(self) -> int:
         # Number of iterations required to process the whole folded input stream
         #   Note: This is all but the PE (last, parallelized) dimension
-        return np.prod(self.get_folded_output_shape()[:-1])
+        return cast(int, np.prod(self.get_folded_output_shape()[:-1]))
 
     def _parameter_memory_specs(self) -> list[tuple[int, int]]:
         """Return (width, depth) specs for constant/loop parameter memories."""
@@ -919,7 +919,9 @@ class ElementwiseBitShift(ElementwiseBinaryOperation):
 
     @property
     def npy_op(self) -> NpyOp:
-        return {"LEFT": np.left_shift, "RIGHT": np.right_shift}[self.get_nodeattr("direction")]
+        return cast(
+            NpyOp, {"LEFT": np.left_shift, "RIGHT": np.right_shift}[self.get_nodeattr("direction")]
+        )
 
     # C++ operation template available as property
     @property

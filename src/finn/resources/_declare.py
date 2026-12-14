@@ -43,7 +43,7 @@ class DeclarationError(ResourceError):
 class Resource:
     name: str
     origin: str
-    kind: tuple = ()
+    kind: tuple[str, ...] = ()
     redistributable: bool = False
     git: Optional[str] = None
     commit: Optional[str] = None

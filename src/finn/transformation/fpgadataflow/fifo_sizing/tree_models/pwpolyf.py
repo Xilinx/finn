@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import numpy as np
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from finn.transformation.fpgadataflow.fifo_sizing.tav import (
     CharacteristicNode,
@@ -55,7 +55,7 @@ class PWPolyFModel(TreeModel):
         """Cycles from accepting an input word to emitting its result:
         ``degree`` DSP stages plus the input and output registers (node rtlsim:
         10 cycles at degree 2, 34 at degree 8)."""
-        return op.get_nodeattr("degree") * self.DSP_LATENCY + self.IO_LATENCY
+        return cast(int, op.get_nodeattr("degree") * self.DSP_LATENCY + self.IO_LATENCY)
 
     def extra_latency(self, op: HWCustomOp) -> int:
         """The pipeline depth beyond ``TAV_PIPELINE_LATENCY``, which a high

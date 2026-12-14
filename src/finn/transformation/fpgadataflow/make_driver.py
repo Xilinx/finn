@@ -218,7 +218,7 @@ class MakeCPPDriver(Transformation):
         """
         Build a configuration for the Vitis/XRT driver application
         """
-        driver_shapes: Dict = get_driver_shapes(model)
+        driver_shapes: Dict[str, Any] = get_driver_shapes(model)
         bitfile_path = model.get_metadata_prop("bitfile")
 
         # Path of the xclbin in the finn compiler project
@@ -299,7 +299,7 @@ class MakeCPPDriver(Transformation):
         """
         Build a configuration for the Slash/VRT driver application
         """
-        driver_shapes: Dict = get_driver_shapes(model)
+        driver_shapes: Dict[str, Any] = get_driver_shapes(model)
         bitfile_path = model.get_metadata_prop("bitfile")
         assert bitfile_path is not None, "Bitfile missing, please run SlashLink first!"
 
@@ -340,7 +340,7 @@ class MakeCPPDriver(Transformation):
         ]
 
     def apply(self, model: ModelWrapper) -> Tuple[ModelWrapper, bool]:
-        driver_shapes: Dict = get_driver_shapes(model)
+        driver_shapes: Dict[str, Any] = get_driver_shapes(model)
         ext_weight_dma_cnt: int  # noqa
         weights_dir: str  # noqa
         # ext_weight_dma_cnt, weights_dir = write_weights(model, cpp_driver_dir)
@@ -509,7 +509,7 @@ class MakePYNQDriver(Transformation):
             MINIMAL_DATA_PACKING_IMPORTS,
         )
 
-        driver_shapes: Dict = get_driver_shapes(model)
+        driver_shapes: Dict[str, Any] = get_driver_shapes(model)
 
         weights_base_dir = pynq_driver_dir + "/weights"
         runtime_weights_dir = weights_base_dir + "/runtime_weights"

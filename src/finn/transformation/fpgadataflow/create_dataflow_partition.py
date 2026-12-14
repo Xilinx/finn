@@ -34,6 +34,7 @@ from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
 from qonnx.transformation.create_generic_partitions import PartitionFromLambda
 from qonnx.util.basic import get_by_name
+from typing import cast
 
 from finn.transformation.fpgadataflow.externalize_params import ExternalizeParams
 from finn.util.basic import make_build_dir
@@ -59,7 +60,7 @@ class CreateDataflowPartition(Transformation):
                 burst_mode = get_by_name(x.attribute, "burstMode")
                 if burst_mode is not None:
                     burst_mode = burst_mode.s.decode("UTF-8")
-                    return burst_mode == "wrap"
+                    return cast(bool, burst_mode == "wrap")
             return None
 
         extw_dma_nodes = list(filter(filter_fc_extw, model.graph.node))
@@ -74,7 +75,7 @@ class CreateDataflowPartition(Transformation):
                 if backend is not None and backend.s.decode("UTF-8") == "fpgadataflow":
                     assigned_partition = get_by_name(node.attribute, "partition_id")
                     if assigned_partition is not None:
-                        return assigned_partition.i
+                        return cast(int, assigned_partition.i)
                     else:
                         return 0
                 else:
