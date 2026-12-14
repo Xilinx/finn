@@ -3,6 +3,7 @@
 
 import pytest
 
+import numpy as np
 import os
 from onnx import TensorProto, helper
 from qonnx.core.datatype import DataType
@@ -10,16 +11,23 @@ from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.general import GiveReadableTensorNames, GiveUniqueNodeNames
 from qonnx.transformation.infer_data_layouts import InferDataLayouts
-from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
+from qonnx.util.basic import (
+    gen_finn_dt_tensor,
+    qonnx_make_model,
+    roundup_to_integer_multiple,
+)
 
 from finn.transformation.fpgadataflow.create_dataflow_partition import (
     CreateDataflowPartition,
 )
 from finn.transformation.fpgadataflow.floorplan import Floorplan
 from finn.transformation.fpgadataflow.insert_dwc import InsertDWC
+from finn.transformation.fpgadataflow.insert_fifo import InsertFIFO
 from finn.transformation.fpgadataflow.insert_iodma import InsertIODMA
 from finn.transformation.fpgadataflow.make_driver import MakePYNQDriver
+from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.util.basic import robust_rmtree
+from finn.util.data_packing import npy_to_rtlsim_input
 
 
 def _make_dotprod(inp, outp, wname, mem_mode):
@@ -93,3 +101,126 @@ def test_make_pynq_driver_external_runtime_writeable_weights():
     assert len(npy_files) == 1, files
     assert npy_files[0][: -len(".npy")] in [n.name for n in model.graph.node]
     robust_rmtree(driver_dir)
+
+
+def _external_weight_driver_image(pe, simd, wdt, impl, w=None):
+    """Build a DotProd with external weights w (by default an 8x8 matrix of
+    random wdt weights), run the passes of PYNQBuild that need no tools and
+    then MakePYNQDriver. Returns the image written for the weight IODMA, the
+    simulation stimulus of the weight stream (DotProd.execute_rtlsim) and the
+    width of its beats in bits."""
+    w_dtype = DataType[wdt]
+    if w is None:
+        rng = np.random.default_rng(pe * 10 + simd)
+        w = rng.integers(w_dtype.min(), w_dtype.max() + 1, (8, 8)).astype(np.float32)
+    mw, mh = w.shape
+    node = helper.make_node(
+        "DotProd_" + impl,
+        ["inp", "w"],
+        ["outp"],
+        domain="finn.custom_op.fpgadataflow." + impl,
+        backend="fpgadataflow",
+        Kind="fc",
+        IFMChannels=mw,
+        OFMChannels=mh,
+        SIMD=simd,
+        PE=pe,
+        inputDataType="INT8",
+        weightDataType=wdt,
+        outputDataType="INT32",
+        mem_mode="external",
+    )
+    graph = helper.make_graph(
+        nodes=[node],
+        name="external_weights",
+        inputs=[helper.make_tensor_value_info("inp", TensorProto.FLOAT, [1, mw])],
+        outputs=[helper.make_tensor_value_info("outp", TensorProto.FLOAT, [1, mh])],
+    )
+    model = ModelWrapper(qonnx_make_model(graph, producer_name="driver-model"))
+    model.set_tensor_datatype("inp", DataType["INT8"])
+    model.set_tensor_datatype("outp", DataType["INT32"])
+    model.set_tensor_datatype("w", w_dtype)
+    model.set_initializer("w", w)
+
+    inst = getCustomOp(model.graph.node[0])
+    width = inst.get_kernel_instream_width(1)
+    stimulus = npy_to_rtlsim_input(inst.get_weight_stream(w), w_dtype, width)
+
+    # shallow FIFOs too, so that a FIFO sits between the weight IODMA and the DotProd
+    part = "xczu7ev-ffvc1156-2-e"
+    model = model.transform(InferDataLayouts())
+    for trn in [
+        InsertIODMA(64),
+        InsertDWC(),
+        SpecializeLayers(part),
+        Floorplan(),
+        CreateDataflowPartition(),
+    ]:
+        model = model.transform(trn)
+        model = model.transform(GiveUniqueNodeNames())
+        model = model.transform(GiveReadableTensorNames())
+    for node in model.graph.node:
+        sdp = getCustomOp(node)
+        body = ModelWrapper(sdp.get_nodeattr("model"))
+        body = body.transform(InsertFIFO(create_shallow_fifos=True))
+        body = body.transform(SpecializeLayers(part))
+        body = body.transform(GiveUniqueNodeNames(node.name + "_"))
+        body.save(sdp.get_nodeattr("model"))
+        sdp.set_nodeattr("instance_name", node.name)
+    model = model.transform(MakePYNQDriver("pynq-iodma"))
+    driver_dir = model.get_metadata_prop("pynq_driver_dir")
+    rt_dir = os.path.join(driver_dir, "weights", "runtime_weights")
+    (npy_file,) = [f for f in os.listdir(rt_dir) if f.endswith(".npy")]
+    image = np.load(os.path.join(rt_dir, npy_file))
+    robust_rmtree(driver_dir)
+    return image, stimulus, width
+
+
+def _assert_image_is_stream(image, stimulus, width):
+    """Read the image as the weight IODMA delivers it (each beat padded to
+    whole bytes, the lowest address first, the first byte in the least
+    significant bits) and compare it with the stimulus: one pass of the
+    stream, which the IODMA replays."""
+    assert image.dtype == np.uint8 and image.ndim == 1
+    stride = roundup_to_integer_multiple(width, 8) // 8
+    assert len(image) % stride == 0
+    words = [
+        int.from_bytes(image[i : i + stride].tobytes(), "little")
+        for i in range(0, len(image), stride)
+    ]
+    assert len(stimulus) % len(words) == 0
+    passes = len(stimulus) // len(words)
+    assert [hex(x) for x in words * passes] == [hex(x) for x in stimulus]
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.parametrize("impl", ["hls", "rtl"])
+@pytest.mark.parametrize("wdt", ["INT2", "INT4"])
+@pytest.mark.parametrize("pe,simd", [(1, 4), (2, 2), (4, 1), (4, 2), (4, 4)])
+def test_make_pynq_driver_external_weight_image_is_weight_stream(pe, simd, wdt, impl):
+    """The image the driver writes for the weight IODMA of a DotProd with
+    external weights, read from memory as the IODMA delivers it (each beat
+    padded to whole bytes, the lowest address first, the first byte in the
+    least significant bits), holds the words the DotProd receives in
+    simulation: npy_to_rtlsim_input of get_weight_stream."""
+    image, stimulus, width = _external_weight_driver_image(pe, simd, wdt, impl)
+    _assert_image_is_stream(image, stimulus, width)
+
+
+@pytest.mark.fpgadataflow
+def test_make_pynq_driver_external_weight_image_keeps_uint64():
+    """UINT64 weights above the int64 range keep all their bits in the image."""
+    w = np.tile(np.array([0, 1, 2**63, 3 * 2**62], dtype=np.float32), (4, 1))
+    image, stimulus, width = _external_weight_driver_image(1, 1, "UINT64", "hls", w)
+    _assert_image_is_stream(image, stimulus, width)
+    assert {3 * 2**62, 2**63} <= set(stimulus)
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.parametrize("pe,simd,wdt", [(1, 1, "INT2"), (2, 1, "INT2"), (1, 1, "INT4")])
+def test_make_pynq_driver_external_weight_beats_not_whole_bytes(pe, simd, wdt):
+    """Weight beats narrower than a byte would be padded to a byte in the image
+    while the weight IODMA moves the weights' logical bits, so it would replay
+    a short pass: the driver refuses to write such an image."""
+    with pytest.raises(ValueError, match="not a whole number of bytes"):
+        _external_weight_driver_image(pe, simd, wdt, "hls")

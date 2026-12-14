@@ -774,6 +774,20 @@ def packed_bytearray_to_finnpy_float(
     return unpacked_float
 
 
+def weight_stream_to_memory_image(beats: np.ndarray, w_dtype: BaseDataType) -> np.ndarray:
+    """Pack weight beats of shape (beats, lanes), in stream order, into a flat
+    uint8 memory image, the lowest-addressed byte first. Lane k occupies bits
+    k*W +: W of its beat, where W is the bit width of w_dtype. Each beat is
+    zero-padded to whole bytes and stored least significant byte first; the
+    beats keep their order. Packs through hex strings, so values of any integer
+    width (e.g. UINT64 above the int64 range) keep their bits."""
+    width = roundup_to_integer_multiple(beats.shape[1] * w_dtype.bitwidth(), 8)
+    lines = pack_innermost_dim_as_hex_string(beats, w_dtype, width, reverse_inner=True, prefix="0x")
+    return np.asarray(
+        [hexstring2npbytearray(line)[::-1] for line in lines], dtype=np.uint8
+    ).reshape(-1)
+
+
 def to_external_tensor(init: np.ndarray, w_dtype: BaseDataType) -> np.ndarray:
     """Return an appropriately formatted and packed numpy byte array for given
     external parameter tensor."""
