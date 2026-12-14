@@ -3,8 +3,11 @@
 
 import pytest
 
+import importlib.util
 import numpy as np
 import os
+import sys
+import types
 from onnx import TensorProto, helper
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
@@ -17,6 +20,7 @@ from qonnx.util.basic import (
     roundup_to_integer_multiple,
 )
 
+from finn import resources
 from finn.transformation.fpgadataflow.create_dataflow_partition import (
     CreateDataflowPartition,
 )
@@ -224,3 +228,39 @@ def test_make_pynq_driver_external_weight_beats_not_whole_bytes(pe, simd, wdt):
     a short pass: the driver refuses to write such an image."""
     with pytest.raises(ValueError, match="not a whole number of bytes"):
         _external_weight_driver_image(pe, simd, wdt, "hls")
+
+
+def _load_driver_base(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
+    """The driver template's base module, with stand-ins for the board-only pynq."""
+    pynq = types.ModuleType("pynq")
+    pynq.Overlay = object  # type: ignore[attr-defined]
+    pynq.allocate = None  # type: ignore[attr-defined]
+    ps = types.ModuleType("pynq.ps")
+    ps.Clocks = None  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pynq", pynq)
+    monkeypatch.setitem(sys.modules, "pynq.ps", ps)
+    path = resources.join("qnn-data", "templates/driver/driver_base.py")
+    spec = importlib.util.spec_from_file_location("finn_driver_base", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.parametrize("hw_ext_weights", [0, 2])
+def test_driver_missing_weight_dir_with_external_weights(monkeypatch, tmp_path, hw_ext_weights):
+    """Without its weight directory, a driver whose accelerator reads external
+    weights must fail on loading instead of waiting for the weight streams."""
+    driver_base = _load_driver_base(monkeypatch)
+    overlay = types.SimpleNamespace(
+        runtime_weight_dir=str(tmp_path / "runtime_weights"),
+        _io_shape_dict={"number_of_external_weights": hw_ext_weights},
+        ip_dict={},
+    )
+    if hw_ext_weights:
+        with pytest.raises(AssertionError, match="external weight tensors"):
+            driver_base.FINNExampleOverlay.load_external_weights(overlay)
+    else:
+        driver_base.FINNExampleOverlay.load_external_weights(overlay)
+        assert overlay.external_weights == []

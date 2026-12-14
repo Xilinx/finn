@@ -135,6 +135,13 @@ class FINNExampleOverlay(Overlay):
         self.external_weights = []
         w_filenames = []
         if not os.path.isdir(self.runtime_weight_dir):
+            # without its weight images the design would wait for the weight
+            # streams forever: fail here, as the count check below would
+            hw_ext_weights = self._io_shape_dict.get("number_of_external_weights", 0)
+            assert hw_ext_weights == 0, (
+                f"The accelerator reads {hw_ext_weights} external weight tensors, "
+                f"but the weight directory {self.runtime_weight_dir} does not exist."
+            )
             return
         for dirpath, dirnames, filenames in os.walk(self.runtime_weight_dir):
             w_filenames.extend(filenames)
