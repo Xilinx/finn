@@ -1,6 +1,5 @@
 import numpy as np
 import onnx
-from _typeshed import Incomplete
 from onnx import GraphProto as GraphProto
 from onnx import ModelProto
 from onnx import NodeProto as NodeProto
@@ -8,6 +7,7 @@ from onnx import ValueInfoProto as ValueInfoProto
 from pathlib import Path
 from qonnx.core.datatype import BaseDataType as BaseDataType
 from qonnx.core.datatype import DataType as DataType
+from qonnx.custom_op.base import CustomOp
 from qonnx.custom_op.registry import getCustomOp as getCustomOp
 from qonnx.custom_op.registry import is_custom_op as is_custom_op
 from qonnx.transformation.base import Transformation as Transformation
@@ -28,7 +28,7 @@ from qonnx.transformation.general import SortGraph as SortGraph
 from typing import Any, Callable, Literal, Sequence, TypeVar, overload
 
 class ModelWrapper:
-    fix_float64: Incomplete
+    fix_float64: bool
     def __init__(
         self,
         onnx_model_proto: str | bytes | ModelProto,
@@ -121,6 +121,8 @@ class ModelWrapper:
     def set_tensor_layout(self, tensor_name: str, data_layout: list[str]) -> None: ...
     def get_tensor_sparsity(self, tensor_name: str) -> dict[str, Any] | None: ...
     def set_tensor_sparsity(self, tensor_name: str, sparsity_dict: dict[str, Any]) -> None: ...
-    def get_opset_imports(self): ...
-    def get_customop_wrapper(self, node, fallback_customop_version=...): ...
-    def set_opset_import(self, domain, version) -> None: ...
+    def get_opset_imports(self) -> dict[str, int]: ...
+    def get_customop_wrapper(
+        self, node: NodeProto, fallback_customop_version: int = ...
+    ) -> CustomOp: ...
+    def set_opset_import(self, domain: str, version: int) -> None: ...
