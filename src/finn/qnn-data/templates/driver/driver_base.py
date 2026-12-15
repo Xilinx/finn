@@ -165,12 +165,7 @@ class FINNExampleOverlay(Overlay):
                 # weight_buf.sync_to_device()
                 weight_buf.flush()
 
-                input_shape = self._io_shape_dict["external_weights_input_shapes"][idma_name]
-                # NHWC input?
-                if len(input_shape) == 4:
-                    num_repeats = input_shape[1] * input_shape[2]
-                else:
-                    num_repeats = 1
+                num_repeats = self._io_shape_dict["external_weights_passes"][idma_name]
                 self.external_weights += [(iwdma, weight_buf, idma_name, num_repeats)]
 
         if "number_of_external_weights" in self._io_shape_dict:

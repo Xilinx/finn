@@ -517,7 +517,7 @@ class MakePYNQDriver(Transformation):
 
         idma_idx = 0
         ext_weight_dma_cnt = 0
-        ext_weight_shapes_dict = {}
+        ext_weight_passes_dict: Dict[str, int] = {}
 
         for node in model.graph.node:
             assert (
@@ -543,20 +543,26 @@ class MakePYNQDriver(Transformation):
                     dma_target_model = ModelWrapper(dma_target_sdp.get_nodeattr("model"))
                     # follow the partition output, as a DWC may sit after the IODMA
                     dma_consumer = dma_target_model.find_consumer(df_model.graph.output[0].name)
-                    # skip FIFOs/DWCs: the driver repeats the weights once per output
-                    # pixel, so it needs the output shape of the consuming layer
+                    # skip FIFOs/DWCs: the driver replays the weight image as often
+                    # per inference as the consuming layer reads its weights
                     while dma_consumer.op_type.startswith(
                         ("StreamingFIFO", "StreamingDataWidthConverter")
                     ):
                         dma_consumer = dma_target_model.find_consumer(dma_consumer.output[0])
-                    ext_weight_shapes_dict[idma_name] = dma_target_model.get_tensor_shape(
-                        dma_consumer.output[0]
-                    )
+                    consumer_inst = getCustomOp(dma_consumer)
+                    if hasattr(consumer_inst, "get_weight_passes"):
+                        # a tiled, lane-parallel or transposed DotProd serves several
+                        # output pixels per pass
+                        passes = int(consumer_inst.get_weight_passes())
+                    else:
+                        oshape = dma_target_model.get_tensor_shape(dma_consumer.output[0])
+                        passes = int(oshape[1] * oshape[2]) if len(oshape) == 4 else 1
+                    ext_weight_passes_dict[idma_name] = passes
 
                     init_tensor = df_model.get_initializer(iodma_node.onnx_node.input[0])
                     ext_weight_dma_cnt += 1
                     w_dtype = df_model.get_tensor_datatype(iodma_node.onnx_node.input[0])
-                    if hasattr(getCustomOp(dma_consumer), "get_iodma_weight_image"):
+                    if hasattr(consumer_inst, "get_iodma_weight_image"):
                         # beats of the consumer's weight stream, lane 0 first
                         # (InsertIODMA): lane 0 at the least significant bits,
                         # the least significant byte first
@@ -645,7 +651,7 @@ class MakePYNQDriver(Transformation):
         driver = driver.replace("$NUM_INPUTS$", str(len(driver_shapes["idma_names"])))
         driver = driver.replace("$NUM_OUTPUTS$", str(len(driver_shapes["odma_names"])))
         driver = driver.replace("$EXT_WEIGHT_NUM$", str(ext_weight_dma_cnt))
-        driver = driver.replace("$EXT_WEIGHT_INPUT_SHAPES$", str(ext_weight_shapes_dict))
+        driver = driver.replace("$EXT_WEIGHT_PASSES$", str(ext_weight_passes_dict))
         mlo_config_str = json.dumps(mlo_config, indent=4).replace("\n", "\n    ")
         driver = driver.replace("$MLO_WEIGHT_CONFIG$", mlo_config_str)
 

@@ -3,6 +3,7 @@
 
 import pytest
 
+import ast
 import importlib.util
 import numpy as np
 import os
@@ -150,6 +151,17 @@ def _external_weight_driver_image(pe, simd, wdt, impl, w=None):
     width = inst.get_kernel_instream_width(1)
     stimulus = npy_to_rtlsim_input(inst.get_weight_stream(w), w_dtype, width)
 
+    driver_dir = _make_driver(model)
+    rt_dir = os.path.join(driver_dir, "weights", "runtime_weights")
+    (npy_file,) = [f for f in os.listdir(rt_dir) if f.endswith(".npy")]
+    image = np.load(os.path.join(rt_dir, npy_file))
+    robust_rmtree(driver_dir)
+    return image, stimulus, width
+
+
+def _make_driver(model: ModelWrapper) -> str:
+    """Run the passes of PYNQBuild that need no tools, then MakePYNQDriver;
+    returns the driver directory."""
     # shallow FIFOs too, so that a FIFO sits between the weight IODMA and the DotProd
     part = "xczu7ev-ffvc1156-2-e"
     model = model.transform(InferDataLayouts())
@@ -172,12 +184,7 @@ def _external_weight_driver_image(pe, simd, wdt, impl, w=None):
         body.save(sdp.get_nodeattr("model"))
         sdp.set_nodeattr("instance_name", node.name)
     model = model.transform(MakePYNQDriver("pynq-iodma"))
-    driver_dir = model.get_metadata_prop("pynq_driver_dir")
-    rt_dir = os.path.join(driver_dir, "weights", "runtime_weights")
-    (npy_file,) = [f for f in os.listdir(rt_dir) if f.endswith(".npy")]
-    image = np.load(os.path.join(rt_dir, npy_file))
-    robust_rmtree(driver_dir)
-    return image, stimulus, width
+    return model.get_metadata_prop("pynq_driver_dir")
 
 
 def _assert_image_is_stream(image, stimulus, width):
@@ -264,3 +271,52 @@ def test_driver_missing_weight_dir_with_external_weights(monkeypatch, tmp_path, 
     else:
         driver_base.FINNExampleOverlay.load_external_weights(overlay)
         assert overlay.external_weights == []
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.parametrize("th", [1, 2])
+def test_make_pynq_driver_external_weight_passes(th):
+    """The driver replays the weight image as often per inference as the
+    DotProd reads its weights: once per tile of TH output pixels, not once
+    per output pixel (a 3x3 convolution of a 4x4 map, 2x2 output pixels)."""
+    node = helper.make_node(
+        "DotProd_rtl",
+        ["inp", "w"],
+        ["outp"],
+        domain="finn.custom_op.fpgadataflow.rtl",
+        backend="fpgadataflow",
+        Kind="conv",
+        IFMChannels=4,
+        OFMChannels=4,
+        IFMDim=[4, 4],
+        KernelSize=[3, 3],
+        SIMD=2,
+        PE=2,
+        TH=th,
+        inputDataType="INT8",
+        weightDataType="INT4",
+        outputDataType="INT32",
+        mem_mode="external",
+    )
+    graph = helper.make_graph(
+        nodes=[node],
+        name="external_weights_conv",
+        inputs=[helper.make_tensor_value_info("inp", TensorProto.FLOAT, [1, 4, 4, 4])],
+        outputs=[helper.make_tensor_value_info("outp", TensorProto.FLOAT, [1, 2, 2, 4])],
+    )
+    model = ModelWrapper(qonnx_make_model(graph, producer_name="driver-model"))
+    model.set_tensor_datatype("inp", DataType["INT8"])
+    model.set_tensor_datatype("outp", DataType["INT32"])
+    model.set_tensor_datatype("w", DataType["INT4"])
+    model.set_initializer("w", gen_finn_dt_tensor(DataType["INT4"], (4, 4, 3, 3)))
+    inst = getCustomOp(model.graph.node[0])
+    assert inst.get_config_errors() == []
+    assert inst.get_weight_passes() == 4 // th
+
+    driver_dir = _make_driver(model)
+    with open(os.path.join(driver_dir, "driver.py")) as f:
+        driver = f.read()
+    robust_rmtree(driver_dir)
+    line = next(ln for ln in driver.splitlines() if '"external_weights_passes"' in ln)
+    passes = list(ast.literal_eval(line.split(":", 1)[1].strip().rstrip(",")).values())
+    assert passes == [4 // th]
