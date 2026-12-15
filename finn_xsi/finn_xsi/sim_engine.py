@@ -183,7 +183,7 @@ class SimEngine:
     # Standard Tasks
     def do_reset(self) -> None:
         "Schedule a reset sequence."
-        self.enlist(Reset(self.top))
+        self.enlist(_Reset(self.top))
 
     def stream_input(
         self,
@@ -192,7 +192,7 @@ class SimEngine:
         throttle: tuple[float, int] = (float("inf"), 0),
     ) -> None:
         "Stream all values from the passed iterator into the specified stream."
-        self.enlist(InputStreamer(self, istream, values, throttle))
+        self.enlist(_InputStreamer(self, istream, values, throttle))
 
     def collect_output(
         self,
@@ -224,7 +224,7 @@ class SimEngine:
 
     def write_axilite(self, m_axilite: str, writes: Iterator[tuple[int, str]]) -> None:
         "Execute writes specified as a list of (addr, val)-tuples to AXI-lite interface"
-        self.enlist(AxiLiteWriter(self, m_axilite, writes))
+        self.enlist(_AxiLiteWriter(self, m_axilite, writes))
 
     def read_axilite(self, m_axilite: str, reads: Iterator[int]) -> AxiLiteReader:
         ret = AxiLiteReader(self, m_axilite, reads)
@@ -239,7 +239,7 @@ class SimEngine:
     def aximm_queue(self, mm_axi: str) -> None:
         "Pick up all write requests to carry them over to complete"
         " a later read request with the same address and size."
-        self.enlist(AximmQueue(self, mm_axi))
+        self.enlist(_AximmQueue(self, mm_axi))
 
 
 # ----------------------------------------------------------------------------
@@ -267,7 +267,7 @@ class Watchdog:
         self.ticks = 0
 
 
-class Reset:
+class _Reset:
     "Task: hold ap_rst_n low for 16 cycles."
 
     def __init__(self, top: xsi.Design) -> None:
@@ -287,7 +287,7 @@ class Reset:
         return None
 
 
-class InputStreamer:
+class _InputStreamer:
     "Task: feed hex values into an AXI-Stream input, optionally throttled."
 
     def __init__(
@@ -393,7 +393,7 @@ class StreamTracer:
         return self.trace
 
 
-class AxiLiteWriter:
+class _AxiLiteWriter:
     "Task: issue (addr, val) writes on an AXI-Lite interface."
 
     INIT = 0
@@ -643,7 +643,7 @@ class AximmRoImage:
         return ret
 
 
-class AximmQueue:
+class _AximmQueue:
     "Task: serve AXI-MM reads from the data written to the same address before."
 
     # write and read channel ports, set from their names in __init__
