@@ -13,9 +13,11 @@ from qonnx.transformation.general import GiveUniqueNodeNames
 from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
 
 import finn.core.onnx_exec as oxe
+from finn.custom_op.fpgadataflow.hlsbackend import _get_cnpy_object
 from finn.transformation.fpgadataflow.compile_cppsim import CompileCppSim
 from finn.transformation.fpgadataflow.prepare_cppsim import PrepareCppSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
+from finn.util.launcher import hls_root
 
 
 def _make_model():
@@ -87,3 +89,25 @@ def test_compile_cppsim_skips_up_to_date_nodes():
     for n in "ab":
         for s in ["_0", "_1"]:
             assert np.array_equal(out[n + s], inp[n])
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.vivado
+def test_cnpy_object_per_fingerprint(monkeypatch, tmp_path):
+    """Builds of the cppsim npy library with different fingerprints (here a
+    different Vitis HLS include path, as in runs from another checkout or
+    release sharing FINN_BUILD_DIR) get objects of their own: one never
+    rebuilds the object another links, and a repeated build reuses it."""
+    monkeypatch.setenv("FINN_BUILD_DIR", str(tmp_path / "build"))
+    hls = hls_root()
+    other = tmp_path / "hls_other"
+    other.mkdir()
+    (other / "include").symlink_to(os.path.join(hls, "include"))
+
+    first = _get_cnpy_object(hls)
+    stamp = os.stat(first).st_mtime_ns
+    second = _get_cnpy_object(str(other))
+    assert second != first and os.path.isfile(second)
+    assert _get_cnpy_object(hls) == first
+    assert os.stat(first).st_mtime_ns == stamp
+    assert not [f for f in os.listdir(os.path.dirname(first)) if f.endswith(".tmp")]
