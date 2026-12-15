@@ -14,7 +14,11 @@ Vivado also ships libraries the process may already have its own copy of: Python
 hashlib loads the system's libcrypto.so.3. A library loaded later binds to that copy
 by name, so Vivado 2024.2's libssl.so.3, built against OpenSSL 3.1, cannot load over
 a system's 3.0. Such a library comes from the system too where it has one, as it did
-with the system's directories first on LD_LIBRARY_PATH."""
+with the system's directories first on LD_LIBRARY_PATH.
+
+Loading one library at a time also exposes a library that uses another's symbols
+without needing it (_UNDERLINKED): the dynamic loader resolves a whole tree in the
+scope of all its members, which hides the omission when Vivado starts itself."""
 import ctypes
 import functools
 import os
@@ -63,6 +67,14 @@ def needed(path: str) -> List[str]:
 _MODE = os.RTLD_GLOBAL | os.RTLD_LAZY
 _from_vivado: Set[str] = set()
 
+# Vivado libraries that use symbols of a system library without a DT_NEEDED entry
+# for it, with that library, loaded before them while they still omit it.
+# libXil_lmgr11.so uses libstdc++'s (e.g. __cxxabiv1::__class_type_info's vtable) but
+# needs only libgcc_s.so.1, in every release from 2024.2 to 2027.1; it loaded only
+# where an earlier library had brought libstdc++ in, which 2026.1's kernel, needing
+# it first, does not.
+_UNDERLINKED: Dict[str, List[str]] = {"libXil_lmgr11.so": ["libstdc++.so.6"]}
+
 
 def _present(name: str) -> bool:
     try:
@@ -89,6 +101,9 @@ def _load(lib_dir: str, name: str, loaded: Dict[str, bool]) -> bool:
             return True
         except OSError:
             pass
+    for omitted in _UNDERLINKED.get(name, []):
+        if omitted not in needed(path):
+            ctypes.CDLL(omitted, mode=_MODE)
     ctypes.CDLL(path, mode=_MODE)
     _from_vivado.add(name)
     return False
