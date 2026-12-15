@@ -26,7 +26,7 @@ def float32_literal(value: float) -> str:
     that it is valid in C++ and as a SystemVerilog real literal alike."""
     value = np.float32(value)
     assert np.isfinite(value), "Requant parameters must be finite, got %s" % value
-    return np.format_float_scientific(value, unique=True, trim="0")
+    return cast(str, np.format_float_scientific(value, unique=True, trim="0"))
 
 
 class Requant(HWCustomOp):
@@ -109,7 +109,7 @@ class Requant(HWCustomOp):
         """Check if scale/bias are per-channel (vs per-tensor)."""
         scale = self.get_scale(model)
         bias = self.get_bias(model)
-        return scale.size > 1 or bias.size > 1
+        return cast(bool, scale.size > 1 or bias.size > 1)
 
     @staticmethod
     def _derive_mul_widths(version: int, k: int) -> tuple[int, int]:
@@ -340,7 +340,7 @@ class Requant(HWCustomOp):
     def get_instream_width(self, ind: int = 0) -> int:
         """Returns input stream width."""
         if ind == 0:
-            pe = self.get_nodeattr("PE")
+            pe: int = self.get_nodeattr("PE")
             idt = self.get_input_datatype(0)
             return pe * idt.bitwidth()
         else:
@@ -349,6 +349,6 @@ class Requant(HWCustomOp):
 
     def get_outstream_width(self, ind: int = 0) -> int:
         """Returns output stream width."""
-        pe = self.get_nodeattr("PE")
+        pe: int = self.get_nodeattr("PE")
         odt = self.get_output_datatype()
         return pe * odt.bitwidth()

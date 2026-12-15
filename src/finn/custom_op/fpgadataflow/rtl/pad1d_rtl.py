@@ -45,7 +45,7 @@ class Pad1D_rtl(Pad1D, RTLBackend):
     def _get_pad_data_width(self, ind: int) -> int:
         dtype = self.get_input_datatype()
         pad_count = self._get_pad_count(ind)
-        num_channels = self.get_nodeattr("NumChannels")
+        num_channels: int = self.get_nodeattr("NumChannels")
         return max(1, pad_count) * num_channels * dtype.bitwidth()
 
     def _get_pad_values(self, model: ModelWrapper, ind: int) -> np.ndarray:

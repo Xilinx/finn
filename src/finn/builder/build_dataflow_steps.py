@@ -127,6 +127,7 @@ from finn.transformation.fpgadataflow.fifo_sizing.derive_fifo_sizes import (
 )
 from finn.transformation.fpgadataflow.fifo_sizing.tav import cleanup_characterization
 from finn.transformation.fpgadataflow.hlssynth_ip import HLSSynthIP
+from finn.transformation.fpgadataflow.infer_dotprod import InferDotProd
 from finn.transformation.fpgadataflow.insert_dwc import InsertDWC
 from finn.transformation.fpgadataflow.insert_fifo import InsertFIFO
 from finn.transformation.fpgadataflow.loop_rolling import LoopExtraction, LoopRolling
@@ -519,7 +520,7 @@ def step_streamline(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapp
     # which the passes below cancel. Convolutions are not lowered to MatMul.
     model = model.transform(ConvertBipolarToXnorPopcount())
     model = model.transform(Streamline())
-    model = model.transform(to_hw.InferDotProd())
+    model = model.transform(InferDotProd())
     model = model.transform(MakeMaxPoolNHWC())
     model = model.transform(absorb.AbsorbTransposeIntoMultiThreshold())
     model = model.transform(MakeMaxPoolNHWC())
@@ -565,7 +566,7 @@ def step_convert_to_hw(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWr
     model = apply_if_relevant(
         model,
         ["MatMul", "XnorPopcountMatMul", "Conv", "ConvTranspose", "Im2Col"],
-        to_hw.InferDotProd(),
+        InferDotProd(),
         "dot-product layers",
     )
 

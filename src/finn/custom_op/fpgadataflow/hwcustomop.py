@@ -38,7 +38,7 @@ from qonnx.core.datatype import BaseDataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.base import CustomOp
 from qonnx.util.basic import roundup_to_integer_multiple
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from finn import resources, xsi
 from finn.transformation.fpgadataflow.fifo_sizing.tav import (
@@ -142,7 +142,7 @@ class HWCustomOp(CustomOp):
         "Return the Verilog top module name for this node."
 
         node = self.onnx_node
-        prefixed_top_name = node.name
+        prefixed_top_name: str = node.name
 
         return prefixed_top_name
 
@@ -162,7 +162,7 @@ class HWCustomOp(CustomOp):
         rather than going unnoticed. A module gets at most one file."""
         return []
 
-    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
+    def get_verilog_top_module_intf_names(self) -> dict[str, list[Any]]:
         """Return a dict of names of input and output interfaces.
         The keys reflect the protocols each interface implements:
         'clk', 'rst', 'm_axis', 's_axis', 'aximm', 'axilite'.
@@ -172,7 +172,7 @@ class HWCustomOp(CustomOp):
         axilite always assumed to be 32 bits and is not tuple (name only).
         Each block must have at most one aximm and one axilite."""
         node = self.onnx_node
-        intf_names: dict[str, list] = {}
+        intf_names: dict[str, list[Any]] = {}
         intf_names["clk"] = ["ap_clk"]
         intf_names["rst"] = ["ap_rst_n"]
         intf_names["s_axis"] = []
@@ -323,7 +323,7 @@ class HWCustomOp(CustomOp):
         """Function to get the number of expected output values,
         is member function of HWCustomOp class but has to be filled
         by every node."""
-        return np.prod(self.get_folded_output_shape()[:-1])
+        return cast(int, np.prod(self.get_folded_output_shape()[:-1]))
 
     @abstractmethod
     def get_input_datatype(self, ind: int = 0) -> BaseDataType:
@@ -388,7 +388,7 @@ class HWCustomOp(CustomOp):
         else:
             self.derive_token_access_vectors_using_rtlsim()
 
-    def get_tav_io_dict(self) -> dict[str, dict[str, list]]:
+    def get_tav_io_dict(self) -> dict[str, dict[str, list[int]]]:
         """The rtlsim stimulus for one period of characterization, in the
         ``io_dict`` format of ``rtlsim_multi_io``. By default ``in0`` gets one
         folded input frame and ``out0`` is drained. Nodes that need other
@@ -425,8 +425,10 @@ class HWCustomOp(CustomOp):
 
     def supports_memstream(self) -> bool:
         """Whether this layer can stream parameters from an on-chip memstream."""
-        return self.onnx_node.op_type == "Requant_rtl" or self.onnx_node.op_type.startswith(
-            "Elementwise"
+        return cast(
+            bool,
+            self.onnx_node.op_type == "Requant_rtl"
+            or self.onnx_node.op_type.startswith("Elementwise"),
         )
 
     def get_mem_high_performance(self, clk_ns: float, pumped_memory: int = 0) -> int:

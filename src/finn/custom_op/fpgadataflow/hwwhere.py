@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from onnx import GraphProto, NodeProto
 from qonnx.core.datatype import BaseDataType, DataType
 from qonnx.core.modelwrapper import ModelWrapper
-from typing import Any
+from typing import Any, cast
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 from finn.util.input_gen import input_gen_buffer_depth
@@ -87,7 +87,7 @@ class HWWhere(HWCustomOp):
         shape = self._rtl_shape(self.get_normal_output_shape())
         if shape[-1] == 1:
             return 1
-        return self.get_nodeattr("PE")
+        return cast(int, self.get_nodeattr("PE"))
 
     def _folded_shape(self, shape: Sequence[int], stream_pe: int) -> tuple[int, ...]:
         rtl_shape = self._rtl_shape(shape)
@@ -195,7 +195,7 @@ class HWWhere(HWCustomOp):
         output_cycles = self.get_number_output_values()
         return input_cycles + output_cycles + 4
 
-    def get_tav_io_dict(self) -> dict[str, dict[str, list]]:
+    def get_tav_io_dict(self) -> dict[str, dict[str, list[int]]]:
         # rtlsim has to feed every input: the selection waits on all three
         return {
             "inputs": {

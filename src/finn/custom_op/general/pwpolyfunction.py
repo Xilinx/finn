@@ -252,8 +252,7 @@ class PWPolyFunction(CustomOp):
 
         context[node.output[0]] = y.reshape(orig_shape).astype(np.float32)
 
-    # FINN ops report their checks as messages; qonnx's base declares None
-    def verify_node(self) -> list[str]:  # type: ignore[override]
+    def verify_node(self) -> list[str]:
         """Verify node attributes are valid."""
         info_messages: list[str] = []
 

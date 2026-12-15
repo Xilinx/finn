@@ -1,5 +1,4 @@
 import abc
-from _typeshed import Incomplete
 from abc import ABC, abstractmethod
 from onnx import NodeProto as NodeProto
 from qonnx.core.modelwrapper import ModelWrapper as ModelWrapper
@@ -13,6 +12,6 @@ class Transformation(ABC, metaclass=abc.ABCMeta):
 class NodeLocalTransformation(Transformation, metaclass=abc.ABCMeta):
     def __init__(self, num_workers: int | None = None) -> None: ...
     @abstractmethod
-    def applyNodeLocal(self, node) -> tuple[NodeProto, bool]: ...
-    ref_input_model: Incomplete
+    def applyNodeLocal(self, node: NodeProto) -> tuple[NodeProto, bool]: ...
+    ref_input_model: ModelWrapper
     def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]: ...

@@ -31,7 +31,7 @@ from onnx import GraphProto, NodeProto, TensorProto, helper
 from qonnx.core.datatype import BaseDataType, DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.util.basic import qonnx_make_model, roundup_to_integer_multiple
-from typing import Any
+from typing import Any, cast
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
@@ -56,7 +56,7 @@ class HWTopK(HWCustomOp):
             odt_name = odt.name
             self.set_nodeattr("outputDataType", odt_name)
 
-    def get_nodeattr_types(self) -> dict[str, tuple]:
+    def get_nodeattr_types(self) -> dict[str, tuple[Any, ...]]:
         my_attrs = {
             "Labels": ("i", True, 0),
             "PE": ("i", True, 0),
@@ -123,7 +123,7 @@ class HWTopK(HWCustomOp):
         """Returns input stream width."""
         ibits = self.get_input_datatype().bitwidth()
         pe = self.get_nodeattr("PE")
-        in_width = pe * ibits
+        in_width: int = pe * ibits
         return in_width
 
     def get_outstream_width(self, ind: int = 0) -> int:
@@ -131,7 +131,7 @@ class HWTopK(HWCustomOp):
         return self.get_output_datatype().bitwidth()
 
     def get_number_output_values(self) -> int:
-        return self.get_nodeattr("K")
+        return cast(int, self.get_nodeattr("K"))
 
     def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         # create a standard add node to help calculate the result

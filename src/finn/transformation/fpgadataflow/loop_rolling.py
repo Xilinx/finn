@@ -26,7 +26,7 @@ from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp, is_custom_op
 from qonnx.transformation.base import Transformation
 from qonnx.transformation.fold_constants import FoldConstants
-from typing import Any, List, Tuple
+from typing import Any, List, Tuple, cast
 
 from finn.util import onnxscript_helpers as osh
 from finn.util.basic import make_build_dir
@@ -384,11 +384,11 @@ def finn_datatypes_match(datatype_a: str, datatype_b: str) -> bool:
 
 
 def tensor_types_match(value_a: ir.Value, value_b: ir.Value) -> bool:
-    return value_a.type == value_b.type
+    return cast(bool, value_a.type == value_b.type)
 
 
 def tensor_shapes_match(value_a: ir.Value, value_b: ir.Value) -> bool:
-    return value_a.shape == value_b.shape
+    return cast(bool, value_a.shape == value_b.shape)
 
 
 def validate_loop_io_tensor_pair(tensor_a: ir.Value, tensor_b: ir.Value) -> None:

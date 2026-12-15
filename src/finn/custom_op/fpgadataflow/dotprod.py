@@ -46,7 +46,7 @@ from qonnx.util.basic import (
     get_by_name,
     roundup_to_integer_multiple,
 )
-from typing import Any
+from typing import Any, cast
 
 from finn import resources
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
@@ -419,7 +419,7 @@ class DotProd(HWCustomOp):
         return self.get_elem_channels() * self.get_input_datatype(0).bitwidth()
 
     def get_outstream_width(self, ind: int = 0) -> int:
-        return self.get_nodeattr("PE") * self.get_output_datatype().bitwidth()
+        return cast(int, self.get_nodeattr("PE") * self.get_output_datatype().bitwidth())
 
     def get_number_output_values(self) -> int:
         return int(np.prod(self.get_folded_output_shape()[:-1]))
@@ -652,11 +652,11 @@ class DotProd(HWCustomOp):
         """Whether the layer takes ap_clk2x (pumped compute or memory)."""
         return bool(self.get_pumped_memory() or self.get_kernel_clk2x())
 
-    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
+    def get_verilog_top_module_intf_names(self) -> dict[str, list[Any]]:
         """The interfaces of the layer: in0 and out0; in1 for weights from
         outside (external, dynamic); AXI-lite for runtime-writeable weights in
         a memstream."""
-        intf: dict[str, list] = {
+        intf: dict[str, list[Any]] = {
             "clk": ["ap_clk"],
             "rst": ["ap_rst_n"],
             "s_axis": [("in0_V", self.get_instream_width_padded(0))],
@@ -735,7 +735,7 @@ class DotProd(HWCustomOp):
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
         for fname in sorted(os.listdir(code_gen_dir)):
             if fname.endswith(suffix + ".v"):
-                return fname[: -len(".v")]
+                return cast(str, fname[: -len(".v")])
         raise FileNotFoundError(f"{self.onnx_node.name}: no {suffix} in {code_gen_dir}")
 
     def get_server_files(self) -> list[str]:
@@ -887,7 +887,7 @@ class DotProd(HWCustomOp):
             )
             for i in streams
         }
-        io_dict: dict[str, dict[str, list]] = {"inputs": inputs, "outputs": {"out0": []}}
+        io_dict: dict[str, dict[str, list[int]]] = {"inputs": inputs, "outputs": {"out0": []}}
         sim = self.get_rtlsim()
         self.reset_rtlsim(sim)
         self.rtlsim_multi_io(sim, io_dict)
@@ -905,7 +905,7 @@ class DotProd(HWCustomOp):
         y = np.load(out_npy).astype(np.float32)
         context[node.output[0]] = y.reshape(context[node.output[0]].shape)
 
-    def get_tav_io_dict(self) -> dict[str, dict[str, list]]:
+    def get_tav_io_dict(self) -> dict[str, dict[str, list[int]]]:
         """The rtlsim stimulus of a characterization period: the input frame
         and the weight beats the kernel takes (a dynamic layer's kernel is
         simulated without its loader, see derive_token_access_vectors)."""
@@ -942,7 +942,9 @@ class DotProd(HWCustomOp):
     # -----------------------------------------------------------------------
     # Accumulator and weight width
 
-    def get_accumulator_range(self, model: ModelWrapper, datatype_only: bool = False) -> tuple:
+    def get_accumulator_range(
+        self, model: ModelWrapper, datatype_only: bool = False
+    ) -> tuple[int | float, int | float]:
         """(min, max) of the dot products: from the weight values unless they
         may change (datatype_only, runtime-writeable or streamed from outside),
         then from the weight datatype."""

@@ -32,7 +32,7 @@ import warnings
 from onnx import GraphProto, NodeProto
 from qonnx.core.datatype import BaseDataType, DataType
 from qonnx.core.modelwrapper import ModelWrapper
-from typing import Any
+from typing import Any, cast
 
 from finn.custom_op.fpgadataflow import templates
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
@@ -169,28 +169,28 @@ class IODMA_hls(HWCustomOp, HLSBackend):
 
     def get_instream_width(self, ind: int = 0) -> int:
         if self.get_nodeattr("direction") == "in":
-            return self.get_nodeattr("intfWidth")
+            return cast(int, self.get_nodeattr("intfWidth"))
         elif self.get_nodeattr("direction") == "out":
-            return self.get_nodeattr("streamWidth")
+            return cast(int, self.get_nodeattr("streamWidth"))
         else:
             raise ValueError("Invalid IODMA direction, please set to in or out")
 
     def get_outstream_width(self, ind: int = 0) -> int:
         if self.get_nodeattr("direction") == "out":
-            return self.get_nodeattr("intfWidth")
+            return cast(int, self.get_nodeattr("intfWidth"))
         elif self.get_nodeattr("direction") == "in":
-            return self.get_nodeattr("streamWidth")
+            return cast(int, self.get_nodeattr("streamWidth"))
         else:
             raise ValueError("Invalid IODMA direction, please set to in or out")
 
-    def get_number_output_values(self) -> dict[str, int]:
+    def get_number_output_values(self) -> int:
         oshape = self.get_normal_output_shape()
         itype_bits = self.get_input_datatype().bitwidth()
         stream_width = self.get_nodeattr("streamWidth")
         nelems = np.prod(oshape)
         nbits = nelems * itype_bits
         assert nbits % stream_width == 0, "DMA: total transfer size must be word multiple"
-        ovalues = nbits // stream_width
+        ovalues: int = nbits // stream_width
         return ovalues
 
     def global_includes(self) -> None:
@@ -212,7 +212,7 @@ class IODMA_hls(HWCustomOp, HLSBackend):
 
     def get_ap_int_max_w(self) -> int:
         "Return the maximum width of any ap_int used in this module."
-        return self.get_nodeattr("intfWidth")
+        return cast(int, self.get_nodeattr("intfWidth"))
 
     def docompute(self) -> None:
         direction = self.get_nodeattr("direction")
@@ -309,7 +309,7 @@ class IODMA_hls(HWCustomOp, HLSBackend):
     def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         pass
 
-    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
+    def get_verilog_top_module_intf_names(self) -> dict[str, list[Any]]:
         intf_names = super().get_verilog_top_module_intf_names()
         if self.get_nodeattr("direction") == "out":
             intf_names["m_axis"] = []

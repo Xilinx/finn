@@ -213,7 +213,7 @@ def synth_ooc_utilization(
     part: str,
     build_dir: str,
     generics: Optional[Mapping[str, Union[int, str]]] = None,
-) -> dict:
+) -> dict[str, int]:
     """Synthesizes the module ``top`` out of context and returns its resource
     counts as parsed by ``_parse_vivado_utilization_report`` (LUT, LUTRAM, SRL,
     FF, DSP, BRAM_18K, BRAM_36K, URAM).

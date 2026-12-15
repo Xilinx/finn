@@ -46,7 +46,7 @@ def showSrc(what: Any) -> None:
 _CSP = "connect-src 'self' data: blob:; img-src 'self' data: blob:"
 
 
-def _netron_files() -> dict:
+def _netron_files() -> dict[str, Any]:
     """Netron's web app as installed by the netron package, with three changes kept in memory:
     version 0.0.0 turns off its telemetry (Google Analytics, error reports); without a build date
     it never locks itself behind "Please update" (180 days after the build); and the cookie

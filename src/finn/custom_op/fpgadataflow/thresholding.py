@@ -37,7 +37,7 @@ from qonnx.util.basic import (
     interleave_matrix_outer_dim_from_partitions,
     roundup_to_integer_multiple,
 )
-from typing import Any
+from typing import Any, cast
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 from finn.util.basic import get_memutil_alternatives, mem_primitives_versal
@@ -222,11 +222,11 @@ class Thresholding(HWCustomOp):
             width = 0
         else:
             raise Exception("Index out of range")
-        return width
+        return cast(int, width)
 
     def get_outstream_width(self, ind: int = 0) -> int:
         o_bits = self.get_output_datatype().bitwidth()
-        return o_bits * self.get_nodeattr("PE")
+        return cast(int, o_bits * self.get_nodeattr("PE"))
 
     def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         pe = self.get_nodeattr("PE")
@@ -251,7 +251,7 @@ class Thresholding(HWCustomOp):
 
     def get_exp_cycles(self) -> int:
         # Channels/PE * batch size * fmdim * fmdim
-        return np.prod(self.get_folded_output_shape()[:-1])
+        return cast(int, np.prod(self.get_folded_output_shape()[:-1]))
 
     def get_hw_compatible_threshold_tensor(self, orig_thres_matrix: np.ndarray) -> np.ndarray:
         """Convert the original numpy weight matrix orig_weight_matrix into
@@ -313,13 +313,13 @@ class Thresholding(HWCustomOp):
 
     def calc_tmem(self) -> int:
         """Calculates and returns TMEM."""
-        num_channels = self.get_nodeattr("NumChannels")
-        pe = self.get_nodeattr("PE")
+        num_channels: int = self.get_nodeattr("NumChannels")
+        pe: int = self.get_nodeattr("PE")
         return num_channels // pe
 
-    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
+    def get_verilog_top_module_intf_names(self) -> dict[str, list[Any]]:
         """Return dict of names of input and output interfaces for MLO support."""
-        intf_names: dict[str, list] = {}
+        intf_names: dict[str, list[Any]] = {}
         intf_names["clk"] = ["ap_clk"]
         intf_names["rst"] = ["ap_rst_n"]
         intf_names["s_axis"] = []
@@ -446,7 +446,7 @@ class Thresholding(HWCustomOp):
             * self.get_input_datatype(1).bitwidth()
             // 2
         )
-        return res_dict.get("LUTRAM", 0) + logic
+        return cast(int, res_dict.get("LUTRAM", 0) + logic)
 
     def bram_efficiency_estimation(self, fpgapart: str) -> float:
         """return BRAM parameter storage efficiency for this node"""

@@ -8,6 +8,7 @@ import os
 from collections.abc import Sequence
 from onnx import GraphProto, NodeProto
 from qonnx.core.modelwrapper import ModelWrapper
+from qonnx.util.basic import roundup_to_integer_multiple
 from typing import TYPE_CHECKING, Any, SupportsInt
 
 from finn import resources
@@ -18,7 +19,6 @@ from finn.util.basic import (
     fifo_rtl_files,
     make_build_dir,
     resolve_dsp_block,
-    roundup_to_integer_multiple,
     tcl_list,
 )
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
@@ -99,7 +99,7 @@ class Requant_rtl(Requant, RTLBackend):
         """
         return mlo_set_select_bits(self.get_nodeattr("mlo_max_iter"))
 
-    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
+    def get_verilog_top_module_intf_names(self) -> dict[str, list[Any]]:
         """Interface names for the Requant top module.
 
         Base case exposes only the activation stream ``in0_V`` and output
@@ -108,7 +108,7 @@ class Requant_rtl(Requant, RTLBackend):
         by a FINNLoop stream_tap and selects the active parameter set in the
         unified param memstream.
         """
-        intf_names: dict[str, list] = {"clk": ["ap_clk"], "rst": ["ap_rst_n"]}
+        intf_names: dict[str, list[Any]] = {"clk": ["ap_clk"], "rst": ["ap_rst_n"]}
         intf_names["s_axis"] = [("in0_V", self.get_instream_width_padded(0))]
         if (
             self.get_nodeattr("mlo_max_iter") > 0

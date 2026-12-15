@@ -88,7 +88,10 @@ def is_stream_join(node: NodeProto | None) -> bool:
     if len(node.input) < 2:
         return False
     inst = get_hw_custom_op(node)
-    return inst.get_nodeattr("lhs_style") == "input" and inst.get_nodeattr("rhs_style") == "input"
+    return cast(
+        bool,
+        inst.get_nodeattr("lhs_style") == "input" and inst.get_nodeattr("rhs_style") == "input",
+    )
 
 
 def needs_rtlsim_characterization(node: NodeProto, only_without_tree_model: bool = False) -> bool:

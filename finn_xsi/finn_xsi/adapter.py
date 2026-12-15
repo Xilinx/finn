@@ -13,10 +13,11 @@ import os
 import os.path
 import shutil
 import xsi
+from collections.abc import Collection
 from finn_xsi.kernel_loader import load_kernel, load_needed
 from finn_xsi.sim_engine import SimEngine
 from finn_xsi.srcutil import DATA_SUFFIXES, prj_text
-from typing import Optional
+from typing import Optional, cast
 
 from finn.util.basic import get_rtlsim_timeout_error_message
 from finn.util.launcher import ToolUnavailable, amd_path, not_set_up, run_tool
@@ -36,7 +37,13 @@ def locate_glbl() -> Optional[str]:
     return None
 
 
-def compile_sim_obj(top_module_name, source_list, sim_out_dir, debug=False, behav=False):
+def compile_sim_obj(
+    top_module_name: str,
+    source_list: Collection[str],
+    sim_out_dir: str,
+    debug: bool = False,
+    behav: bool = False,
+) -> tuple[str, str]:
     for src in source_list:
         if src.endswith(DATA_SUFFIXES):
             shutil.copy(src, sim_out_dir)
@@ -115,7 +122,7 @@ def compile_sim_obj(top_module_name, source_list, sim_out_dir, debug=False, beha
     return (sim_out_dir, out_so_relative_path)
 
 
-def get_simkernel_so():
+def get_simkernel_so() -> str:
     """Return the file name of the XSI simulation kernel library of the Vivado
     installation in XILINX_VIVADO. Vivado 2024.2 renamed it from
     librdi_simulator_kernel.so to libxv_simulator_kernel.so."""
@@ -129,7 +136,12 @@ def get_simkernel_so():
     raise ToolUnavailable("vivado", f"no XSI simulation kernel library in {lib_dir}")
 
 
-def load_sim_obj(sim_out_dir, out_so_relative_path, tracefile=None, simkernel_so=None):
+def load_sim_obj(
+    sim_out_dir: str,
+    out_so_relative_path: str,
+    tracefile: str | None = None,
+    simkernel_so: str | None = None,
+) -> SimEngine:
     if simkernel_so is None:
         simkernel_so = get_simkernel_so()
     load_kernel(amd_path("XILINX_VIVADO"), simkernel_so)
@@ -171,13 +183,18 @@ def load_sim_obj(sim_out_dir, out_so_relative_path, tracefile=None, simkernel_so
 
 
 def reset_rtlsim(
-    sim, rst_name="ap_rst_n", active_low=True, clk_name="ap_clk", clk2x_name="ap_clk2x", n_cycles=16
-):
+    sim: SimEngine,
+    rst_name: str = "ap_rst_n",
+    active_low: bool = True,
+    clk_name: str = "ap_clk",
+    clk2x_name: str = "ap_clk2x",
+    n_cycles: int = 16,
+) -> None:
     sim.do_reset()
     sim.run()
 
 
-def close_rtlsim(sim):
+def close_rtlsim(sim: SimEngine) -> None:
     try:
         sim_finish = sim.top.getPort("sim_finish")
         if sim_finish is not None:
@@ -198,14 +215,14 @@ def close_rtlsim(sim):
 
 
 def rtlsim_multi_io(
-    sim,
-    io_dict,
-    num_out_values,
-    sname="_V_V",
-    liveness_threshold=10000,
-    liveness_estimate=None,
-    output_frame_sizes=None,
-):
+    sim: SimEngine,
+    io_dict: dict[str, dict[str, list[int]]],
+    num_out_values: int | dict[str, int],
+    sname: str = "_V_V",
+    liveness_threshold: int = 10000,
+    liveness_estimate: int | None = None,
+    output_frame_sizes: int | dict[str, int] | None = None,
+) -> int | tuple[int, dict[str, list[int]]]:
     if len(io_dict["outputs"]) > 1:
         assert isinstance(
             num_out_values, dict
@@ -214,7 +231,7 @@ def rtlsim_multi_io(
         # num_out_values is provided as integer (indicating the expected
         # outputs from the single output stream) - make into dict
         oname = list(io_dict["outputs"].keys())[0]
-        num_out_values = {oname: num_out_values}
+        num_out_values = {oname: cast(int, num_out_values)}
 
     if output_frame_sizes is not None and not isinstance(output_frame_sizes, dict):
         assert (

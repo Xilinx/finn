@@ -31,7 +31,7 @@ import warnings
 from onnx import GraphProto, NodeProto
 from qonnx.core.datatype import BaseDataType, DataType
 from qonnx.core.modelwrapper import ModelWrapper
-from typing import Any
+from typing import Any, cast
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
@@ -60,7 +60,7 @@ class DuplicateStreams(HWCustomOp):
         return my_attrs
 
     def get_num_output_streams(self) -> int:
-        return self.get_nodeattr("NumOutputStreams")
+        return cast(int, self.get_nodeattr("NumOutputStreams"))
 
     def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         ch = self.get_nodeattr("NumChannels")
@@ -119,14 +119,14 @@ class DuplicateStreams(HWCustomOp):
         """Returns input stream width."""
         ibits = self.get_input_datatype().bitwidth()
         pe = self.get_nodeattr("PE")
-        in_width = pe * ibits
+        in_width: int = pe * ibits
         return in_width
 
     def get_outstream_width(self, ind: int = 0) -> int:
         """Returns output stream width."""
         obits = self.get_output_datatype().bitwidth()
         pe = self.get_nodeattr("PE")
-        out_width = pe * obits
+        out_width: int = pe * obits
         return out_width
 
     def get_number_output_values(self) -> dict[str, int]:
@@ -137,9 +137,9 @@ class DuplicateStreams(HWCustomOp):
 
     def get_exp_cycles(self) -> int:
         # Channels/PE * batch size * fmdim * fmdim
-        return np.prod(self.get_folded_output_shape()[:-1])
+        return cast(int, np.prod(self.get_folded_output_shape()[:-1]))
 
-    def get_tav_io_dict(self) -> dict[str, dict[str, list]]:
+    def get_tav_io_dict(self) -> dict[str, dict[str, list[int]]]:
         # rtlsim has to drain every output: a word leaves on all outputs
         # together, so one that is not read stalls the node
         n_inps = np.prod(self.get_folded_input_shape()[:-1])

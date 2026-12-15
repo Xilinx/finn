@@ -89,7 +89,7 @@ def golden_root() -> Path:
     return home() / "golden"
 
 
-def _golden_identity() -> dict:
+def _golden_identity() -> dict[str, str | None]:
     """The inputs of a golden reference, known without fetching or building."""
     pynq = resources.status("pynq")
     vivado = amd_path("XILINX_VIVADO") or ""
@@ -107,7 +107,7 @@ def _golden_identity() -> dict:
     }
 
 
-def _golden_digest(identity: dict) -> str:
+def _golden_digest(identity: dict[str, str | None]) -> str:
     return "sha256:" + hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 

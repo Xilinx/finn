@@ -31,7 +31,7 @@ import warnings
 from onnx import GraphProto
 from qonnx.core.datatype import BaseDataType, DataType
 from qonnx.core.modelwrapper import ModelWrapper
-from typing import Any
+from typing import Any, cast
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
@@ -176,7 +176,7 @@ class Pool(HWCustomOp):
         def slack(oh: int, ow: int, c: int, kh: int, kw: int) -> int:
             addr = ((oh * s_h + kh) * w_padded + (ow * s_w + kw)) * cf + c
             idx = (((oh * ofm_dim_w + ow) * cf + c) * k_h + kh) * k_w + kw
-            return addr - idx
+            return cast(int, addr - idx)
 
         max_slack = max(
             slack(oh, ow, c, kh, kw)

@@ -32,12 +32,13 @@ from onnx import NodeProto
 from onnx import helper as oh
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.base import Transformation
+from typing import cast
 
 from finn.util.fpgadataflow import get_hw_custom_op, is_fpgadataflow_node
 
 
 def _is_dwc_node(node: NodeProto) -> bool:
-    return node.op_type.startswith("StreamingDataWidthConverter")
+    return cast(bool, node.op_type.startswith("StreamingDataWidthConverter"))
 
 
 def _suitable_node(node: NodeProto | None) -> bool:
