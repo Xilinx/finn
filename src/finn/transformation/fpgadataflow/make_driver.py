@@ -52,6 +52,7 @@ import finn.util
 from finn import resources
 from finn.util.basic import get_driver_shapes, make_build_dir
 from finn.util.data_packing import to_external_tensor, weight_stream_to_memory_image
+from finn.util.fpgadataflow import get_hw_custom_op
 from finn.util.launcher import ToolFailed, run_tool
 from finn.util.rtlsim import dat_file_to_numpy_array
 
@@ -549,7 +550,7 @@ class MakePYNQDriver(Transformation):
                         ("StreamingFIFO", "StreamingDataWidthConverter")
                     ):
                         dma_consumer = dma_target_model.find_consumer(dma_consumer.output[0])
-                    consumer_inst = getCustomOp(dma_consumer)
+                    consumer_inst = get_hw_custom_op(dma_consumer)
                     if hasattr(consumer_inst, "get_weight_passes"):
                         # a tiled, lane-parallel or transposed DotProd serves several
                         # output pixels per pass
@@ -565,7 +566,10 @@ class MakePYNQDriver(Transformation):
                     if hasattr(consumer_inst, "get_iodma_weight_image"):
                         # beats of the consumer's weight stream, lane 0 first
                         # (InsertIODMA): lane 0 at the least significant bits,
-                        # the least significant byte first
+                        # the least significant byte first; packed in the datatype
+                        # of the stream, which differs from the tensor's for an
+                        # XNOR popcount (BIPOLAR values, BINARY tensor)
+                        w_dtype = consumer_inst.get_input_datatype(1)
                         beat_bits = init_tensor.shape[-1] * w_dtype.bitwidth()
                         if beat_bits % 8 != 0:
                             # the image pads each beat to whole bytes, while

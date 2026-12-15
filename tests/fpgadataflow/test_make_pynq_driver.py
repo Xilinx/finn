@@ -108,16 +108,19 @@ def test_make_pynq_driver_external_runtime_writeable_weights():
     robust_rmtree(driver_dir)
 
 
-def _external_weight_driver_image(pe, simd, wdt, impl, w=None):
+def _external_weight_driver_image(pe, simd, wdt, impl, w=None, idt="INT8"):
     """Build a DotProd with external weights w (by default an 8x8 matrix of
     random wdt weights), run the passes of PYNQBuild that need no tools and
     then MakePYNQDriver. Returns the image written for the weight IODMA, the
     simulation stimulus of the weight stream (DotProd.execute_rtlsim) and the
-    width of its beats in bits."""
+    width of its beats in bits. An XNOR popcount (BIPOLAR idt and wdt) gets
+    its weight tensor in the BINARY encoding of ConvertBipolarToXnorPopcount."""
     w_dtype = DataType[wdt]
+    xnor = idt == wdt == "BIPOLAR"
     if w is None:
         rng = np.random.default_rng(pe * 10 + simd)
-        w = rng.integers(w_dtype.min(), w_dtype.max() + 1, (8, 8)).astype(np.float32)
+        lo, hi = (0, 1) if xnor else (w_dtype.min(), w_dtype.max())
+        w = rng.integers(lo, hi + 1, (8, 8)).astype(np.float32)
     mw, mh = w.shape
     node = helper.make_node(
         "DotProd_" + impl,
@@ -130,7 +133,7 @@ def _external_weight_driver_image(pe, simd, wdt, impl, w=None):
         OFMChannels=mh,
         SIMD=simd,
         PE=pe,
-        inputDataType="INT8",
+        inputDataType=idt,
         weightDataType=wdt,
         outputDataType="INT32",
         mem_mode="external",
@@ -142,9 +145,9 @@ def _external_weight_driver_image(pe, simd, wdt, impl, w=None):
         outputs=[helper.make_tensor_value_info("outp", TensorProto.FLOAT, [1, mh])],
     )
     model = ModelWrapper(qonnx_make_model(graph, producer_name="driver-model"))
-    model.set_tensor_datatype("inp", DataType["INT8"])
+    model.set_tensor_datatype("inp", DataType["BINARY" if xnor else idt])
     model.set_tensor_datatype("outp", DataType["INT32"])
-    model.set_tensor_datatype("w", w_dtype)
+    model.set_tensor_datatype("w", DataType["BINARY"] if xnor else w_dtype)
     model.set_initializer("w", w)
 
     inst = getCustomOp(model.graph.node[0])
@@ -320,3 +323,14 @@ def test_make_pynq_driver_external_weight_passes(th):
     line = next(ln for ln in driver.splitlines() if '"external_weights_passes"' in ln)
     passes = list(ast.literal_eval(line.split(":", 1)[1].strip().rstrip(",")).values())
     assert passes == [4 // th]
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.parametrize("impl", ["hls", "rtl"])
+@pytest.mark.parametrize("pe,simd", [(2, 4), (4, 4)])
+def test_make_pynq_driver_external_weight_image_xnor(pe, simd, impl):
+    """An XNOR popcount streams its weights as BIPOLAR (+-1, one bit each)
+    while its weight tensor holds them in the BINARY encoding: the driver packs
+    the image in the datatype of the stream, as the layer reads it."""
+    image, stimulus, width = _external_weight_driver_image(pe, simd, "BIPOLAR", impl, idt="BIPOLAR")
+    _assert_image_is_stream(image, stimulus, width)
