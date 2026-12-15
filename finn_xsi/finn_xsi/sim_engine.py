@@ -24,7 +24,8 @@ from typing import cast
 # Port values (hex strings) a task schedules for after the clock cycle
 Updates = dict[xsi.Port, str]
 # A task is called once per cycle until it returns None; tasks that are all false
-# (bool) do not keep the simulation running on their own.
+# (bool) do not keep the simulation running on their own. The tasks SimEngine returns
+# offer their callers what the class docstring says; the rest serves the engine.
 Task = Callable[["SimEngine"], Updates | None]
 
 
@@ -128,7 +129,7 @@ class SimEngine:
             # Execute Cycle
             self.ticks += 1
             if self.ticks % 10000 == 0:
-                status = "  ".join(f"{w.name}: {w.ticks}/{w.timeout}" for w in self.watchdogs)
+                status = "  ".join(f"{w.name}: {w._ticks}/{w._timeout}" for w in self.watchdogs)
                 print(f"Cycle {self.ticks}  {status}" if status else f"Cycle {self.ticks}")
                 self.drain_messages()
             strong = False
@@ -231,10 +232,9 @@ class SimEngine:
         self.enlist(ret)
         return ret
 
-    def aximm_ro_image(self, mm_axi: str, base: int, img: np.ndarray) -> AximmRoImage:
-        ret = AximmRoImage(self, mm_axi, base, img)
-        self.enlist(ret)
-        return ret
+    def aximm_ro_image(self, mm_axi: str, base: int, img: np.ndarray) -> None:
+        "Serve AXI-MM read bursts on mm_axi from the byte image img at address base."
+        self.enlist(_AximmRoImage(self, mm_axi, base, img))
 
     def aximm_queue(self, mm_axi: str) -> None:
         "Pick up all write requests to carry them over to complete"
@@ -247,24 +247,27 @@ class SimEngine:
 
 
 class Watchdog:
-    "A cycle counter that turns false once it reaches its timeout; reset() restarts it."
+    """A cycle counter that turns false once it reaches its timeout.
+
+    For callers: ``bool()`` is whether it is still alive, ``reset()`` restarts it,
+    ``name`` (also its ``repr``) names it in the timeout report of ``SimEngine.run``."""
 
     def __init__(self, name: str, timeout: int) -> None:
         self.name = name
-        self.ticks = 0
-        self.timeout = timeout
+        self._ticks = 0
+        self._timeout = timeout
 
     def __bool__(self) -> bool:
-        return self.ticks < self.timeout
+        return self._ticks < self._timeout
 
     def __repr__(self) -> str:
         return self.name
 
     def __call__(self) -> None:
-        self.ticks += 1
+        self._ticks += 1
 
     def reset(self) -> None:
-        self.ticks = 0
+        self._ticks = 0
 
 
 class _Reset:
@@ -333,7 +336,11 @@ class _InputStreamer:
 
 
 class OutputCollector:
-    "Task: accept a number of transactions from an AXI-Stream output; iterates their values."
+    """Task: accept a number of transactions from an AXI-Stream output.
+
+    For callers: iterating yields the accepted words as hex strings, and
+    ``completion_ticks`` the cycle at which each complete frame was accepted (with a
+    frame size)."""
 
     def __init__(
         self,
@@ -343,54 +350,57 @@ class OutputCollector:
         watchdog: Watchdog | None,
         frame_size: int | None,
     ) -> None:
-        self.size = size
-        self.vld = top.get_bus_port(ostream, "tvalid")
-        self.rdy = top.get_bus_port(ostream, "tready")
-        self.dat = top.get_bus_port(ostream, "tdata")
-        self.buf: list[str] = []
-        self.watchdog = watchdog
-        self.frame_size = frame_size
+        self._size = size
+        self._vld = top.get_bus_port(ostream, "tvalid")
+        self._rdy = top.get_bus_port(ostream, "tready")
+        self._dat = top.get_bus_port(ostream, "tdata")
+        self._buf: list[str] = []
+        self._watchdog = watchdog
+        self._frame_size = frame_size
         self.completion_ticks: list[int] = []
 
     def __iter__(self) -> Iterator[str]:
-        return iter(self.buf)
+        return iter(self._buf)
 
     def __call__(self, sim: SimEngine) -> Updates | None:
-        if self.rdy.as_bool():
-            if self.vld.read().as_bool():
+        if self._rdy.as_bool():
+            if self._vld.read().as_bool():
                 # Have a n Output Transaction
-                if self.watchdog is not None:
-                    self.watchdog.reset()
-                val = self.dat.read().as_hexstr()
-                self.buf.append(val)
-                if self.frame_size is not None and len(self.buf) % self.frame_size == 0:
+                if self._watchdog is not None:
+                    self._watchdog.reset()
+                val = self._dat.read().as_hexstr()
+                self._buf.append(val)
+                if self._frame_size is not None and len(self._buf) % self._frame_size == 0:
                     self.completion_ticks.append(sim.ticks)
-                if len(self.buf) == self.size:
-                    return {self.rdy: "0"}
+                if len(self._buf) == self._size:
+                    return {self._rdy: "0"}
             return {}
 
-        if len(self.buf) < self.size:
-            return {self.rdy: "1"}
+        if len(self._buf) < self._size:
+            return {self._rdy: "1"}
         return None
 
 
 class StreamTracer:
-    "Task: record the transactions on an AXI-Stream, one character per cycle."
+    """Task: record the transactions on an AXI-Stream.
+
+    For callers: ``str()`` is the trace, one character per cycle: ``1`` for a
+    transaction (tvalid and tready), ``0`` otherwise."""
 
     def __init__(self, sim: SimEngine, stream: str) -> None:
-        self.vld = sim.get_bus_port(stream, "tvalid")
-        self.rdy = sim.get_bus_port(stream, "tready")
-        self.trace = ""
+        self._vld = sim.get_bus_port(stream, "tvalid")
+        self._rdy = sim.get_bus_port(stream, "tready")
+        self._trace = ""
 
     def __call__(self, sim: SimEngine) -> Updates | None:
-        self.trace += "1" if self.vld.read().as_bool() and self.rdy.read().as_bool() else "0"
+        self._trace += "1" if self._vld.read().as_bool() and self._rdy.read().as_bool() else "0"
         return {}
 
     def __bool__(self) -> bool:
         return False
 
     def __str__(self) -> str:
-        return self.trace
+        return self._trace
 
 
 class _AxiLiteWriter:
@@ -488,58 +498,61 @@ class _AxiLiteWriter:
 
 
 class AxiLiteReader:
-    "Task: issue reads on an AXI-Lite interface; maps the addresses to their replies."
+    """Task: issue reads on an AXI-Lite interface.
+
+    For callers: ``reader[addr]`` is the reply to the read of ``addr`` (a hex string),
+    and iterating yields the addresses read."""
 
     def __init__(self, top: SimEngine, m_axilite: str, reads: Iterator[int]) -> None:
-        self.arready = top.get_bus_port(m_axilite, "arready")
-        self.arvalid = top.get_bus_port(m_axilite, "arvalid")
-        self.araddr = top.get_bus_port(m_axilite, "araddr")
-        self.rready = top.get_bus_port(m_axilite, "rready")
-        self.rvalid = top.get_bus_port(m_axilite, "rvalid")
-        self.rdata = top.get_bus_port(m_axilite, "rdata")
-        self.reads = reads
-        self.pending: list[int] = []
-        self.draining = False
-        self.replies: dict[int, str] = {}
+        self._arready = top.get_bus_port(m_axilite, "arready")
+        self._arvalid = top.get_bus_port(m_axilite, "arvalid")
+        self._araddr = top.get_bus_port(m_axilite, "araddr")
+        self._rready = top.get_bus_port(m_axilite, "rready")
+        self._rvalid = top.get_bus_port(m_axilite, "rvalid")
+        self._rdata = top.get_bus_port(m_axilite, "rdata")
+        self._reads = reads
+        self._pending: list[int] = []
+        self._draining = False
+        self._replies: dict[int, str] = {}
 
     def __call__(self, sim: SimEngine) -> Updates | None:
         ret: Updates = {}
 
-        # Address Stream Feed: assert self.draining when done
-        if not self.draining:
-            if self.arready.read().as_bool() or not self.arvalid.as_bool():
-                addr = next(self.reads, None)
+        # Address Stream Feed: assert self._draining when done
+        if not self._draining:
+            if self._arready.read().as_bool() or not self._arvalid.as_bool():
+                addr = next(self._reads, None)
                 if addr is None:
-                    ret[self.arvalid] = "0"
-                    self.draining = True
+                    ret[self._arvalid] = "0"
+                    self._draining = True
                 else:
-                    ret[self.arvalid] = "1"
-                    ret[self.araddr] = f"{addr:x}"
-                    self.pending.append(addr)
+                    ret[self._arvalid] = "1"
+                    ret[self._araddr] = f"{addr:x}"
+                    self._pending.append(addr)
 
         # Reply Collection
-        if not self.rready.as_bool():
+        if not self._rready.as_bool():
             # Termination
-            if self.draining:
+            if self._draining:
                 return None
             # Activation
-            ret[self.rready] = "1"
-        elif self.rvalid.read().as_bool():
-            assert len(self.pending) > 0, "Spurious reply."
-            self.replies[self.pending.pop(0)] = self.rdata.read().as_hexstr()
-            if self.draining and len(self.pending) == 0:
-                ret[self.rready] = "0"
+            ret[self._rready] = "1"
+        elif self._rvalid.read().as_bool():
+            assert len(self._pending) > 0, "Spurious reply."
+            self._replies[self._pending.pop(0)] = self._rdata.read().as_hexstr()
+            if self._draining and len(self._pending) == 0:
+                ret[self._rready] = "0"
 
         return ret
 
     def __iter__(self) -> Iterator[int]:
-        return iter(self.replies)
+        return iter(self._replies)
 
     def __getitem__(self, addr: int) -> str:
-        return self.replies[addr]
+        return self._replies[addr]
 
 
-class AximmRoImage:
+class _AximmRoImage:
     "Task: serve AXI-MM read bursts from a byte image starting at address base."
 
     # read channel ports, set from their names in __init__
