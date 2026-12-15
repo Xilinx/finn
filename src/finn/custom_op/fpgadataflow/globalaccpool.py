@@ -35,6 +35,9 @@ from typing import Any
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
+# cycles from the last input beat to the last output beat (rtlsim)
+_PIPELINE_LATENCY = 7
+
 
 class GlobalAccPool(HWCustomOp):
     """Sum over all spatial positions per channel: a GlobalAveragePool without
@@ -145,11 +148,11 @@ class GlobalAccPool(HWCustomOp):
         return out_width
 
     def get_exp_cycles(self) -> int:
-        # Channels/PE * batch size * idim * idim + Channels/PE
-        ch = self.get_nodeattr("NumChannels")
-        pe = self.get_nodeattr("PE")
-        folds = int(ch / pe)
-        return int(np.prod(self.get_folded_input_shape()[:-1]) + folds)
+        # One input beat per channel fold and pixel; the sums of the last pixel's
+        # folds leave as that pixel's beats arrive, so only the kernel's constant
+        # pipeline latency follows (6-8 cycles measured in rtlsim across channel
+        # folds 1-64, PE 1-64 and 1D/2D maps).
+        return int(np.prod(self.get_folded_input_shape()[:-1])) + _PIPELINE_LATENCY
 
     def minimize_accumulator_width(
         self, model: ModelWrapper, datatype_only: bool = False
