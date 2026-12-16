@@ -72,8 +72,7 @@ class XnorPopcountConv(CustomOp):
             y = y.reshape(y.shape[0], y.shape[1], -1)
         context[node.output[0]] = y.astype(np.float32)
 
-    # FINN ops report their checks as messages; qonnx's base declares None
-    def verify_node(self) -> list[str]:  # type: ignore[override]
+    def verify_node(self) -> list[str]:
         if len(self.onnx_node.input) == 2:
             return ["The number of inputs is correct"]
         return ["XnorPopcountConv needs 2 inputs (data and weights)"]

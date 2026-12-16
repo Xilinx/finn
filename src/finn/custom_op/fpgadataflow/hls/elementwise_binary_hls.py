@@ -621,10 +621,10 @@ out0_V.write(out_t);
         self.code_gen_dict["$PRAGMAS$"].append("#pragma HLS INTERFACE ap_ctrl_none port=return")
 
     # Returns the names of input and output interfaces grouped by protocol
-    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
+    def get_verilog_top_module_intf_names(self) -> dict[str, list[Any]]:
         # Start collecting interface names in a dictionary starting with clock
         # and reset
-        intf_names: dict[str, list] = {"clk": ["ap_clk"], "rst": ["ap_rst_n"]}
+        intf_names: dict[str, list[Any]] = {"clk": ["ap_clk"], "rst": ["ap_rst_n"]}
         # AXI stream input interfaces
         intf_names["s_axis"] = []
         # If the left-hand-side is provided as runtime input interface names

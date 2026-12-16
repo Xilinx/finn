@@ -87,7 +87,7 @@ class CheckSum_hls(HWCustomOp, HLSBackend):
     def get_instream_width(self, ind: int = 0) -> int:
         dtype = DataType[self.get_nodeattr("inputDataType")]
         folded_shape = self.get_nodeattr("folded_shape")
-        in_width = folded_shape[-1] * dtype.bitwidth()
+        in_width: int = folded_shape[-1] * dtype.bitwidth()
         return in_width
 
     def get_outstream_width(self, ind: int = 0) -> int:
@@ -246,7 +246,7 @@ class CheckSum_hls(HWCustomOp, HLSBackend):
         self.code_gen_dict["$PRAGMAS$"].append("#pragma HLS interface ap_ctrl_none port=return")
         self.code_gen_dict["$PRAGMAS$"].append("#pragma HLS DATAFLOW disable_start_propagation")
 
-    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
+    def get_verilog_top_module_intf_names(self) -> dict[str, list[Any]]:
         intf_names = super().get_verilog_top_module_intf_names()
         # expose axilite interface
         intf_names["axilite"] = ["s_axi_checksum"]

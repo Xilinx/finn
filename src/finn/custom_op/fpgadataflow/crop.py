@@ -15,7 +15,7 @@ import warnings
 from onnx import GraphProto
 from qonnx.core.datatype import BaseDataType, DataType
 from qonnx.core.modelwrapper import ModelWrapper
-from typing import Any
+from typing import Any, cast
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
@@ -98,12 +98,12 @@ class Crop(HWCustomOp):
 
     def get_instream_width(self, ind: int = 0) -> int:
         ibits = self.get_input_datatype().bitwidth()
-        simd = self.get_nodeattr("SIMD")
+        simd: int = self.get_nodeattr("SIMD")
         return ibits * simd
 
     def get_outstream_width(self, ind: int = 0) -> int:
         obits = self.get_output_datatype().bitwidth()
-        simd = self.get_nodeattr("SIMD")
+        simd: int = self.get_nodeattr("SIMD")
         return obits * simd
 
     def get_output_datatype(self, ind: int = 0) -> BaseDataType:
@@ -126,16 +126,17 @@ class Crop(HWCustomOp):
         return tuple(folded_ishape)
 
     def get_exp_cycles(self) -> int:
-        simd = self.get_nodeattr("SIMD")
-        num_vec = self.get_nodeattr("numInputVectors")
+        simd: int = self.get_nodeattr("SIMD")
+        num_vec: list[int] = self.get_nodeattr("numInputVectors")
         height, width = self.get_nodeattr("ImgDim")
-        ch = self.get_nodeattr("NumChannels")
+        ch: int = self.get_nodeattr("NumChannels")
         if height == 0:
             # pretend that height is 1 for code generation
             height = 1
 
-        return (
+        return cast(
+            int,
             np.prod(num_vec) * height * width * (ch // simd)
             if num_vec != [0]
-            else height * width * (ch // simd)
+            else height * width * (ch // simd),
         )

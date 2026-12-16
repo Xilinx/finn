@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import os.path
+from collections.abc import Collection, Iterable
 
 # these helpers live in a separate module from adapter.py so they can be
 # imported without the xsi C-extension (pulled in via sim_engine), keeping them
@@ -22,7 +23,7 @@ def is_pkg_src(path: str) -> bool:
     return base.endswith("_pkg.sv") or base.endswith("_pkg.v")
 
 
-def order_pkg_first(source_list):
+def order_pkg_first(source_list: Iterable[str]) -> list[str]:
     """Return ``source_list`` reordered so ``*_pkg.{sv,v}`` files come first.
 
     The partition is stable, so files keep their original relative order within
@@ -30,8 +31,8 @@ def order_pkg_first(source_list):
     imports another package still depends on ``source_list`` already listing
     them in dependency order.
     """
-    pkg_srcs = []
-    other_srcs = []
+    pkg_srcs: list[str] = []
+    other_srcs: list[str] = []
     for src in source_list:
         (pkg_srcs if is_pkg_src(src) else other_srcs).append(src)
     return pkg_srcs + other_srcs
@@ -49,7 +50,7 @@ def prj_word(path: str) -> str:
     return '"%s"' % path if any(c.isspace() for c in path) else path
 
 
-def prj_text(source_list, glbl=None) -> str:
+def prj_text(source_list: Collection[str], glbl: str | None = None) -> str:
     """The rtlsim.prj that ``compile_sim_obj`` gives xelab for ``source_list``."""
     lines = []
     if glbl is not None:

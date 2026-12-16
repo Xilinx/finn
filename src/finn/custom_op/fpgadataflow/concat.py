@@ -33,7 +33,7 @@ import warnings
 from onnx import GraphProto, NodeProto
 from qonnx.core.datatype import BaseDataType, DataType
 from qonnx.core.modelwrapper import ModelWrapper
-from typing import Any
+from typing import Any, cast
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
@@ -138,15 +138,15 @@ class StreamingConcat(HWCustomOp):
 
     def get_instream_width(self, ind: int = 0) -> int:
         ibits = self.get_input_datatype(ind).bitwidth()
-        return ibits * self.get_nodeattr("SIMD")
+        return cast(int, ibits * self.get_nodeattr("SIMD"))
 
     def get_outstream_width(self, ind: int = 0) -> int:
         obits = self.get_output_datatype().bitwidth()
-        out_width = obits * self.get_nodeattr("SIMD")
+        out_width: int = obits * self.get_nodeattr("SIMD")
         return out_width
 
     def get_exp_cycles(self) -> int:
-        return np.prod(self.get_folded_output_shape()[:-1])
+        return cast(int, np.prod(self.get_folded_output_shape()[:-1]))
 
     def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         node = self.onnx_node
@@ -156,7 +156,7 @@ class StreamingConcat(HWCustomOp):
         result = np.concatenate(inp_values, axis=-1)
         context[node.output[0]] = result
 
-    def get_tav_io_dict(self) -> dict[str, dict[str, list]]:
+    def get_tav_io_dict(self) -> dict[str, dict[str, list[int]]]:
         # rtlsim has to feed every input: the round-robin stalls on the first
         # one that runs dry
         return {

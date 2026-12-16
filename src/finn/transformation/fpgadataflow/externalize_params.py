@@ -33,6 +33,7 @@ from onnx import NodeProto
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.base import Transformation
 from qonnx.util.basic import get_by_name
+from typing import cast
 
 
 class ExternalizeParams(Transformation):
@@ -50,7 +51,7 @@ class ExternalizeParams(Transformation):
                 burst_mode = get_by_name(x.attribute, "burstMode")
                 if burst_mode is not None:
                     burst_mode = burst_mode.s.decode("UTF-8")
-                    return burst_mode == "wrap"
+                    return cast(bool, burst_mode == "wrap")
             return None
 
         dma_extw_nodes = list(filter(filter_fc_extw, model.graph.node))

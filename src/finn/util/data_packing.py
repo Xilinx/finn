@@ -35,7 +35,7 @@ from bitstring import BitArray
 from numpy.typing import ArrayLike, NDArray
 from qonnx.core.datatype import BaseDataType, DataType, FixedPointType
 from qonnx.util.basic import roundup_to_integer_multiple
-from typing import Any, Sequence
+from typing import Any, Sequence, cast
 
 
 def hls_datatype_str(dtype: BaseDataType) -> str:
@@ -119,7 +119,7 @@ def array2hexstring(
     else:
         raise Exception("Number of bits is greater than pad_to_nbits")
     # represent as hex
-    return prefix + lineval.hex
+    return cast(str, prefix + lineval.hex)
 
 
 def hexstring2npbytearray(hexstring: str, remove_prefix: str = "0x") -> np.ndarray:
@@ -319,7 +319,7 @@ def numpy_to_hls_code(
         ret = strarr + ";"
     else:
         ret = ret + " = \n" + strarr + ";"
-    return ret
+    return cast(str, ret)
 
 
 def npy_to_rtlsim_input(
@@ -772,6 +772,20 @@ def packed_bytearray_to_finnpy_float(
     if reverse_inner:
         unpacked_float = np.flip(unpacked_float, -1)
     return unpacked_float
+
+
+def weight_stream_to_memory_image(beats: np.ndarray, w_dtype: BaseDataType) -> np.ndarray:
+    """Pack weight beats of shape (beats, lanes), in stream order, into a flat
+    uint8 memory image, the lowest-addressed byte first. Lane k occupies bits
+    k*W +: W of its beat, where W is the bit width of w_dtype. Each beat is
+    zero-padded to whole bytes and stored least significant byte first; the
+    beats keep their order. Packs through hex strings, so values of any integer
+    width (e.g. UINT64 above the int64 range) keep their bits."""
+    width = roundup_to_integer_multiple(beats.shape[1] * w_dtype.bitwidth(), 8)
+    lines = pack_innermost_dim_as_hex_string(beats, w_dtype, width, reverse_inner=True, prefix="0x")
+    return np.asarray(
+        [hexstring2npbytearray(line)[::-1] for line in lines], dtype=np.uint8
+    ).reshape(-1)
 
 
 def to_external_tensor(init: np.ndarray, w_dtype: BaseDataType) -> np.ndarray:

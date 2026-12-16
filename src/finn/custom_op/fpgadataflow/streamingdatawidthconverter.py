@@ -106,11 +106,11 @@ class StreamingDataWidthConverter(HWCustomOp):
         return self._folded_shape_for_width(owidth)
 
     def get_instream_width(self, ind: int = 0) -> int:
-        in_width = self.get_nodeattr("inWidth")
+        in_width: int = self.get_nodeattr("inWidth")
         return in_width
 
     def get_outstream_width(self, ind: int = 0) -> int:
-        out_width = self.get_nodeattr("outWidth")
+        out_width: int = self.get_nodeattr("outWidth")
         return out_width
 
     def infer_node_datatype(self, model: ModelWrapper) -> None:

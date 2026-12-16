@@ -78,20 +78,37 @@ def _compiler_argument(argument: str) -> str:
 
 def _get_cnpy_object(hls_path: str) -> str:
     """Return the object file of cnpy.cpp, the npy I/O library of the cppsim
-    executables, compiled once per FINN_BUILD_DIR rather than once per node."""
-    obj_dir = os.path.join(scratch(), "cppsim_cnpy")
-    os.makedirs(obj_dir, exist_ok=True)
+    executables, compiled once per FINN_BUILD_DIR and build fingerprint rather
+    than once per node.
+
+    Each fingerprint (command line, sources and headers) gets a directory of its
+    own, and the object is renamed into place only when complete: processes
+    sharing a FINN_BUILD_DIR, e.g. runs from different checkouts or with
+    different Vitis HLS releases, never rebuild an object another one links."""
+    obj_root = os.path.join(scratch(), "cppsim_cnpy")
+    os.makedirs(obj_root, exist_ok=True)
     builder = CppBuilder()
     builder.append_sources(resources.join("qnn-data", "cpp", "cnpy.cpp"))
     builder.append_includes(["-c", "-I", resources.join("qnn-data", "cpp")])
     builder.append_includes(["-I", os.path.join(hls_path, "include")])
     builder.append_includes(["--std=c++17", "-O3", "-fno-builtin", "-fno-inline"])
-    builder.set_executable_path(os.path.join(obj_dir, "cnpy.o"))
-    # CompileCppSim compiles nodes in parallel processes
+    # the fingerprint covers the command line: take it with a fixed output name
+    builder.set_executable_path("cnpy.o")
+    fingerprint = builder.get_fingerprint()
+    # without a fingerprint, build afresh in a directory of this process
+    key = fingerprint[:16] if fingerprint is not None else "pid%d" % os.getpid()
+    obj_dir = os.path.join(obj_root, key)
+    obj = os.path.join(obj_dir, "cnpy.o")
+    os.makedirs(obj_dir, exist_ok=True)
+    # CompileCppSim compiles nodes in parallel processes: build each object once
     with open(os.path.join(obj_dir, "cnpy.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        builder.build_if_changed(obj_dir)
-    return os.fspath(builder.executable_path)
+        if fingerprint is None or not os.path.isfile(obj):
+            tmp = "%s.%d.tmp" % (obj, os.getpid())
+            builder.set_executable_path(tmp)
+            builder.build(obj_dir)
+            os.replace(tmp, obj)
+    return obj
 
 
 def reset_line(name: str) -> list[str]:

@@ -251,7 +251,7 @@ class Lookup_hls(Lookup, HLSBackend):
     def get_ap_int_max_w(self) -> int:
         parent_max = super().get_ap_int_max_w()
         mem_mode = self.get_nodeattr("mem_mode")
-        ext_mem_width = self.get_nodeattr("ext_mem_width")
+        ext_mem_width: int = self.get_nodeattr("ext_mem_width")
         if mem_mode == "external":
             return max(ext_mem_width, parent_max)
         else:

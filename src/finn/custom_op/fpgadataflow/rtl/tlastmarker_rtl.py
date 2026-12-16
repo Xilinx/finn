@@ -6,7 +6,7 @@ import os
 from onnx import GraphProto, NodeProto
 from qonnx.core.datatype import BaseDataType
 from qonnx.core.modelwrapper import ModelWrapper
-from typing import Any
+from typing import Any, cast
 
 from finn import resources
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
@@ -114,7 +114,7 @@ class TLastMarker_rtl(HWCustomOp, RTLBackend):
         raise Exception("get_normal_output_shape not implemented for TLastMarker")
 
     def get_number_output_values(self) -> int:
-        return self.get_nodeattr("NumIters")
+        return cast(int, self.get_nodeattr("NumIters"))
 
     def get_folded_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         stream_width = self.get_nodeattr("StreamWidth")
@@ -127,12 +127,12 @@ class TLastMarker_rtl(HWCustomOp, RTLBackend):
         return self.get_folded_input_shape()
 
     def get_instream_width(self, ind: int = 0) -> int:
-        return self.get_nodeattr("StreamWidth")
+        return cast(int, self.get_nodeattr("StreamWidth"))
 
     def get_outstream_width(self, ind: int = 0) -> int:
-        return self.get_nodeattr("StreamWidth")
+        return cast(int, self.get_nodeattr("StreamWidth"))
 
-    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
+    def get_verilog_top_module_intf_names(self) -> dict[str, list[Any]]:
         intf_names = super().get_verilog_top_module_intf_names()
         stream_width = self.get_nodeattr("StreamWidth")
         intf_names["s_axis"] = [("in0_V", stream_width)]

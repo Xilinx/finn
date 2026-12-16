@@ -44,7 +44,7 @@ from __future__ import annotations
 
 import numpy as np
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from finn.transformation.fpgadataflow.fifo_sizing.tav import (
     CharacteristicNode,
@@ -447,7 +447,7 @@ class DotProdRtlModel(DotProdModel):
     def nest_frames(self, op: Any) -> int:
         th = op.get_tile_height()
         if isinstance(op.get_lowering(), FcLowering):
-            return int(op.get_frames()) // th
+            return cast(int, int(op.get_frames()) // th)
         return int(op.get_frames())
 
     def read_stage(self, op: Any, lat: Latencies) -> tuple[Buffer, np.ndarray]:

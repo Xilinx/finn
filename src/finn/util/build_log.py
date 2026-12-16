@@ -21,7 +21,7 @@ import os
 import sys
 import warnings
 from collections.abc import Iterator
-from typing import TextIO
+from typing import TextIO, cast
 
 #: Pass as ``extra`` to send a record to the log file only, unless ``verbose``.
 FILE_ONLY = {"finn_console": False}
@@ -95,7 +95,7 @@ class _Counted(logging.Handler):
 
     def total(self) -> int:
         """The count so far; read without the lock, which a terminated worker may hold."""
-        return self.count.get_obj().value
+        return cast(int, self.count.get_obj().value)
 
 
 class _ConsoleFormat(logging.Formatter):

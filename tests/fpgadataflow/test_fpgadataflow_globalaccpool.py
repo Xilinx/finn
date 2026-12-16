@@ -169,7 +169,8 @@ def test_fpgadataflow_globalaccpool(idt, ch, fold, imdim, exec_mode, impl_style)
         cycles_rtlsim = inst.get_nodeattr("cycles_rtlsim")
         exp_cycles_dict = model.analysis(exp_cycles_per_layer)
         exp_cycles = exp_cycles_dict[node.name]
-        assert np.isclose(exp_cycles, cycles_rtlsim, atol=0.1 * cycles_rtlsim)
+        # the pipeline latency is a constant of the model, exact to a cycle or two
+        assert abs(exp_cycles - cycles_rtlsim) <= 2, (exp_cycles, cycles_rtlsim)
 
 
 @pytest.mark.parametrize(

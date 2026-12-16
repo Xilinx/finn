@@ -43,7 +43,7 @@ from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.base import CustomOp
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.util.basic import gen_finn_dt_tensor, roundup_to_integer_multiple
-from typing import Dict, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Optional, Sequence, Tuple, Union, cast
 
 from finn import resources
 from finn.resources.prepare import GOLDEN_FILES, golden_dir
@@ -263,7 +263,7 @@ def get_rtlsim_timeout_error_message(threshold: int, cycles_estimate: int | None
     )
 
 
-def make_dependencies(rules: str) -> list:
+def make_dependencies(rules: str) -> list[str]:
     """The prerequisites in ``g++ -MM`` output: make rules ("target.o: dep dep \\")
     with line continuations, a space in a name escaped as "\\ " and "$" as "$$"."""
     words = re.findall(r"(?:\\.|[^\s\\])+", rules.replace("\\\n", " "))
@@ -382,8 +382,7 @@ class CppBuilder:
             deps = run_tool(["g++", "-MM", *cpp_sources, *flags], cwd=os.getcwd()).stdout
         except (ToolFailed, ToolUnavailable):
             return None
-        deps = deps.decode() if isinstance(deps, bytes) else deps
-        dep_files = make_dependencies(deps)
+        dep_files = make_dependencies(deps.decode() if isinstance(deps, bytes) else deps)
         fingerprint = hashlib.sha256(json.dumps(command + sources + flags).encode())
         for dep in sorted(set(dep_files + sources)):
             fingerprint.update(dep.encode())
@@ -591,7 +590,7 @@ def resolve_dsp_block(inst: CustomOp, fpgapart: str | None = None, record: bool 
             f"{inst.onnx_node.name}: unknown DSP generation, "
             "specialize with SpecializeLayers(fpgapart) first"
         )
-    return block
+    return cast(str, block)
 
 
 def get_dsp_datapath_limits(dsp_block: str) -> tuple[int, int, int]:
@@ -608,7 +607,7 @@ def get_dsp_datapath_limits(dsp_block: str) -> tuple[int, int, int]:
     return max_act_width, max_weight_width, max_acc_width
 
 
-def get_driver_shapes(model: ModelWrapper) -> Dict:
+def get_driver_shapes(model: ModelWrapper) -> Dict[str, Any]:
     idt = []
     idma_names = []
     ishape_normal = []

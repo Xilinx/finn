@@ -51,7 +51,8 @@ from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, Union, cast
 import finn.util
 from finn import resources
 from finn.util.basic import get_driver_shapes, make_build_dir
-from finn.util.data_packing import to_external_tensor
+from finn.util.data_packing import to_external_tensor, weight_stream_to_memory_image
+from finn.util.fpgadataflow import get_hw_custom_op
 from finn.util.launcher import ToolFailed, run_tool
 from finn.util.rtlsim import dat_file_to_numpy_array
 
@@ -218,7 +219,7 @@ class MakeCPPDriver(Transformation):
         """
         Build a configuration for the Vitis/XRT driver application
         """
-        driver_shapes: Dict = get_driver_shapes(model)
+        driver_shapes: Dict[str, Any] = get_driver_shapes(model)
         bitfile_path = model.get_metadata_prop("bitfile")
 
         # Path of the xclbin in the finn compiler project
@@ -299,7 +300,7 @@ class MakeCPPDriver(Transformation):
         """
         Build a configuration for the Slash/VRT driver application
         """
-        driver_shapes: Dict = get_driver_shapes(model)
+        driver_shapes: Dict[str, Any] = get_driver_shapes(model)
         bitfile_path = model.get_metadata_prop("bitfile")
         assert bitfile_path is not None, "Bitfile missing, please run SlashLink first!"
 
@@ -340,7 +341,7 @@ class MakeCPPDriver(Transformation):
         ]
 
     def apply(self, model: ModelWrapper) -> Tuple[ModelWrapper, bool]:
-        driver_shapes: Dict = get_driver_shapes(model)
+        driver_shapes: Dict[str, Any] = get_driver_shapes(model)
         ext_weight_dma_cnt: int  # noqa
         weights_dir: str  # noqa
         # ext_weight_dma_cnt, weights_dir = write_weights(model, cpp_driver_dir)
@@ -509,7 +510,7 @@ class MakePYNQDriver(Transformation):
             MINIMAL_DATA_PACKING_IMPORTS,
         )
 
-        driver_shapes: Dict = get_driver_shapes(model)
+        driver_shapes: Dict[str, Any] = get_driver_shapes(model)
 
         weights_base_dir = pynq_driver_dir + "/weights"
         runtime_weights_dir = weights_base_dir + "/runtime_weights"
@@ -517,7 +518,7 @@ class MakePYNQDriver(Transformation):
 
         idma_idx = 0
         ext_weight_dma_cnt = 0
-        ext_weight_shapes_dict = {}
+        ext_weight_passes_dict: Dict[str, int] = {}
 
         for node in model.graph.node:
             assert (
@@ -543,20 +544,45 @@ class MakePYNQDriver(Transformation):
                     dma_target_model = ModelWrapper(dma_target_sdp.get_nodeattr("model"))
                     # follow the partition output, as a DWC may sit after the IODMA
                     dma_consumer = dma_target_model.find_consumer(df_model.graph.output[0].name)
-                    # skip FIFOs/DWCs: the driver repeats the weights once per output
-                    # pixel, so it needs the output shape of the consuming layer
+                    # skip FIFOs/DWCs: the driver replays the weight image as often
+                    # per inference as the consuming layer reads its weights
                     while dma_consumer.op_type.startswith(
                         ("StreamingFIFO", "StreamingDataWidthConverter")
                     ):
                         dma_consumer = dma_target_model.find_consumer(dma_consumer.output[0])
-                    ext_weight_shapes_dict[idma_name] = dma_target_model.get_tensor_shape(
-                        dma_consumer.output[0]
-                    )
+                    consumer_inst = get_hw_custom_op(dma_consumer)
+                    if hasattr(consumer_inst, "get_weight_passes"):
+                        # a tiled, lane-parallel or transposed DotProd serves several
+                        # output pixels per pass
+                        passes = int(consumer_inst.get_weight_passes())
+                    else:
+                        oshape = dma_target_model.get_tensor_shape(dma_consumer.output[0])
+                        passes = int(oshape[1] * oshape[2]) if len(oshape) == 4 else 1
+                    ext_weight_passes_dict[idma_name] = passes
 
                     init_tensor = df_model.get_initializer(iodma_node.onnx_node.input[0])
                     ext_weight_dma_cnt += 1
                     w_dtype = df_model.get_tensor_datatype(iodma_node.onnx_node.input[0])
-                    init_external_tensor = to_external_tensor(init_tensor, w_dtype)
+                    if hasattr(consumer_inst, "get_iodma_weight_image"):
+                        # beats of the consumer's weight stream, lane 0 first
+                        # (InsertIODMA): lane 0 at the least significant bits,
+                        # the least significant byte first; packed in the datatype
+                        # of the stream, which differs from the tensor's for an
+                        # XNOR popcount (BIPOLAR values, BINARY tensor)
+                        w_dtype = consumer_inst.get_input_datatype(1)
+                        beat_bits = init_tensor.shape[-1] * w_dtype.bitwidth()
+                        if beat_bits % 8 != 0:
+                            # the image pads each beat to whole bytes, while
+                            # InsertIODMA sizes the IODMA's transfer in the
+                            # weights' logical bits: it would replay a short pass
+                            raise ValueError(
+                                f"{dma_consumer.name}: weight beats of {beat_bits} bits are "
+                                "not a whole number of bytes; the weight IODMA is sized in "
+                                "logical bits and would not replay the padded image"
+                            )
+                        init_external_tensor = weight_stream_to_memory_image(init_tensor, w_dtype)
+                    else:
+                        init_external_tensor = to_external_tensor(init_tensor, w_dtype)
                     # generate external weights npy files
                     os.makedirs(runtime_weights_dir, exist_ok=True)
                     np.save(runtime_weights_dir + "/" + idma_name + ".npy", init_external_tensor)
@@ -629,7 +655,7 @@ class MakePYNQDriver(Transformation):
         driver = driver.replace("$NUM_INPUTS$", str(len(driver_shapes["idma_names"])))
         driver = driver.replace("$NUM_OUTPUTS$", str(len(driver_shapes["odma_names"])))
         driver = driver.replace("$EXT_WEIGHT_NUM$", str(ext_weight_dma_cnt))
-        driver = driver.replace("$EXT_WEIGHT_INPUT_SHAPES$", str(ext_weight_shapes_dict))
+        driver = driver.replace("$EXT_WEIGHT_PASSES$", str(ext_weight_passes_dict))
         mlo_config_str = json.dumps(mlo_config, indent=4).replace("\n", "\n    ")
         driver = driver.replace("$MLO_WEIGHT_CONFIG$", mlo_config_str)
 

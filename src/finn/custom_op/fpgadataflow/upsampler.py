@@ -33,7 +33,7 @@ from onnx import GraphProto, NodeProto, TensorProto, helper
 from qonnx.core.datatype import BaseDataType, DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.util.basic import qonnx_make_model
-from typing import Any
+from typing import Any, cast
 
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 
@@ -64,7 +64,7 @@ class UpsampleNearestNeighbour(HWCustomOp):
         return my_attrs
 
     def get_exp_cycles(self) -> int:
-        return np.prod(self.get_folded_output_shape()[:-1])
+        return cast(int, np.prod(self.get_folded_output_shape()[:-1]))
 
     def get_normal_input_shape(self, ind: int = 0) -> tuple[int, ...]:
         batch = self.get_nodeattr("batchSize")
@@ -119,12 +119,12 @@ class UpsampleNearestNeighbour(HWCustomOp):
 
     def get_instream_width(self, ind: int = 0) -> int:
         ibits = self.get_input_datatype().bitwidth()
-        simd = self.get_nodeattr("SIMD")
+        simd: int = self.get_nodeattr("SIMD")
         return ibits * simd
 
     def get_outstream_width(self, ind: int = 0) -> int:
         obits = self.get_output_datatype().bitwidth()
-        simd = self.get_nodeattr("SIMD")
+        simd: int = self.get_nodeattr("SIMD")
         return obits * simd
 
     def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:

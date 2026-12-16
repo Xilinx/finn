@@ -29,7 +29,7 @@ import numpy as np
 import os
 from onnx import GraphProto
 from qonnx.core.modelwrapper import ModelWrapper
-from typing import Any
+from typing import Any, cast
 
 from finn import resources
 from finn.custom_op.fpgadataflow.dotprod import STREAMED_MEM_MODES, DotProd
@@ -531,11 +531,11 @@ class DotProd_rtl(DotProd, RTLBackend):
 
     def _compressor(self) -> bool:
         """Whether the fabric additions are compressor trees."""
-        return self.get_nodeattr("addMultiImpl") == "compressor"
+        return cast(bool, self.get_nodeattr("addMultiImpl") == "compressor")
 
     def _fabric(self) -> bool:
         """Whether the dot products are compressor trees on the fabric."""
-        return self.get_nodeattr("dotpImpl") == "fabric"
+        return cast(bool, self.get_nodeattr("dotpImpl") == "fabric")
 
     def get_dotp_fabric_key(self, fpgapart: str) -> compressor_dotp.DotpKey | None:
         """The compressor_dotp cache key of the fabric dot products, None on

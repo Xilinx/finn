@@ -55,6 +55,28 @@ def test_the_kernel_loads_without_ld_library_path():
     assert int(proc.stdout) > 1
 
 
+def test_an_underlinked_vivado_library_loads_first():
+    """Vivado's libXil_lmgr11.so uses libstdc++ without needing it: loaded first, in a
+    process without libstdc++ (as by 2026.1's kernel), it still loads."""
+    vivado = os.environ.get("XILINX_VIVADO")
+    lib_dir = os.path.join(vivado or "", "lib", "lnx64.o")
+    if not os.path.isfile(os.path.join(lib_dir, "libXil_lmgr11.so")):
+        pytest.skip("needs a Vivado installation with libXil_lmgr11.so (XILINX_VIVADO)")
+    probe = (
+        "import sys; sys.path.insert(0, sys.argv[1]);"
+        "from finn_xsi.kernel_loader import _load;"
+        "_load(sys.argv[2], 'libXil_lmgr11.so', {})"
+    )
+    env = {k: v for k, v in os.environ.items() if k not in ("LD_LIBRARY_PATH", "LD_PRELOAD")}
+    proc = subprocess.run(
+        [sys.executable, "-c", probe, _XSI_ROOT, lib_dir],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
 def test_a_design_library_loads_without_ld_library_path():
     """An IP-integrator design's xsimk.so needs libxv_simbridge_kernel.so, which the
     kernel does not; load_needed brings in what a design needs."""

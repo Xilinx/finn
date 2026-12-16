@@ -12,6 +12,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from collections.abc import Callable
 from typing import Any
 
 # Import constants from the ONNX custom op package (importing from the package
@@ -24,7 +25,7 @@ from finn.custom_op.general import (
 )
 
 # PyTorch reference functions for coefficient fitting
-REFERENCE_FUNCS = {
+REFERENCE_FUNCS: dict[str, Callable[[torch.Tensor], torch.Tensor]] = {
     "gelu": lambda x: F.gelu(x),
     "silu": lambda x: F.silu(x),
     "sigmoid": lambda x: torch.sigmoid(x),

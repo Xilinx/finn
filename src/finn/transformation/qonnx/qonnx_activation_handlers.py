@@ -32,7 +32,7 @@ from onnx import NodeProto, TensorProto, helper
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
-from typing import Any
+from typing import Any, cast
 
 np_default_dtype = np.float32
 
@@ -99,7 +99,7 @@ class QuantActBaseHandler(ABC):
         q_inst: Any = getCustomOp(self._q_node)  # qonnx Quant op, no type stub
         dtype = q_inst.get_integer_datatype(self._model)
         dtype = dtype.name
-        return dtype
+        return cast(str, dtype)
 
     def _get_channel_axis(self, tensor_name: str) -> int | None:
         """Determine the channel axis of the Quant node from the SHAPE of its

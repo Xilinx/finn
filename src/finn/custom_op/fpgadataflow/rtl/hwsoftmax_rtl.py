@@ -11,7 +11,7 @@ import numpy as np
 import os
 from onnx import GraphProto, NodeProto
 from qonnx.core.modelwrapper import ModelWrapper
-from typing import Any
+from typing import Any, cast
 
 from finn import resources
 from finn.custom_op.fpgadataflow.hwsoftmax import HWSoftmax
@@ -127,7 +127,7 @@ class HWSoftmax_rtl(HWSoftmax, RTLBackend):
         simd = self.get_nodeattr("SIMD")
         beats_per_vec = max(1, n // simd)
         # Pipeline fill: ~50 cycles (tree + poly + recip + div latencies)
-        return n_beats + beats_per_vec + 50
+        return cast(int, n_beats + beats_per_vec + 50)
 
     def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         mode = self.get_nodeattr("exec_mode")

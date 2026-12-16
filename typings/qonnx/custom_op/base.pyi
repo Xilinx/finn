@@ -17,11 +17,23 @@ class CustomOp(ABC, metaclass=abc.ABCMeta):
     def get_nodeattr_def(
         self, name: str
     ) -> tuple[
-        str, bool, int | float | str | bool | npt.NDArray | list[str | int | float], set | None
+        str,
+        bool,
+        int | float | str | bool | npt.NDArray | list[str | int | float],
+        set[str | int | float] | None,
     ]: ...
     def get_nodeattr_allowed_values(
         self, name: str
-    ) -> str | bool | int | float | npt.NDArray | list[str | int | float] | set | None: ...
+    ) -> (
+        str
+        | bool
+        | int
+        | float
+        | npt.NDArray
+        | list[str | int | float]
+        | set[str | int | float]
+        | None
+    ): ...
     def get_nodeattr(self, name: str) -> Any: ...
     def set_nodeattr(
         self,
@@ -36,7 +48,10 @@ class CustomOp(ABC, metaclass=abc.ABCMeta):
         str,
         tuple[str, bool, int | float | str | bool | npt.NDArray | list[str | int | float]]
         | tuple[
-            str, bool, int | float | str | bool | npt.NDArray | list[str | int | float], set | None
+            str,
+            bool,
+            int | float | str | bool | npt.NDArray | list[str | int | float],
+            set[str | int | float] | None,
         ],
     ]: ...
     @abstractmethod

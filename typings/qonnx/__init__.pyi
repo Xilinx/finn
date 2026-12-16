@@ -9,7 +9,8 @@
 # - ModelWrapper lookups that return None for a missing item (get_initializer,
 #   get_tensor_shape, get_tensor_valueinfo, find_producer, find_consumer,
 #   find_direct_predecessors/successors, get_metadata_prop, get_node_from_name,
-#   get_node_index, and the entries of make_empty_exec_context):
+#   get_node_index, and the entries of make_empty_exec_context) and
+#   qonnx.util.basic.get_by_name (a node attribute FINN reads mostly exists):
 #   declared without None. FINN looks most of them up where they exist (an
 #   initializer of a weight input, the shape of a graph tensor) and tests for None
 #   where they may be missing; checking every use would need an assertion at
@@ -19,4 +20,8 @@
 # - CustomOp.get_nodeattr: Any instead of the union of all attribute types, which
 #   mypy cannot narrow by attribute name (FINN reads them as int, str, list, ...);
 # - DataType: an object with __getitem__, not an Enum class (see the stub); annotate
-#   datatype values as BaseDataType.
+#   datatype values as BaseDataType;
+# - entries that qonnx leaves unannotated, typed from their implementation:
+#   get_by_name, remove_by_name, ModelWrapper.fix_float64, get_opset_imports,
+#   get_customop_wrapper, set_opset_import, NodeLocalTransformation.applyNodeLocal
+#   and ref_input_model, and the sets of allowed attribute values of CustomOp.

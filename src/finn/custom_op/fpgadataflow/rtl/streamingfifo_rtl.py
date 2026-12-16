@@ -48,7 +48,7 @@ class StreamingFIFO_rtl(StreamingFIFO, RTLBackend):
 
         return my_attrs
 
-    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
+    def get_verilog_top_module_intf_names(self) -> dict[str, list[Any]]:
         ret = super().get_verilog_top_module_intf_names()
         if self.get_nodeattr("depth_monitor") == 1:
             ret["ap_none"] = ["maxcount"]

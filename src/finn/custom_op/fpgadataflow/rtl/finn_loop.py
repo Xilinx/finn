@@ -271,14 +271,14 @@ class FINNLoop(HWCustomOp, RTLBackend):
         if not check_if_cycles_annotated:
             loop_body = loop_body.transform(AnnotateCycles())
 
-        iteration = self.get_nodeattr("iteration")
+        iteration: int = self.get_nodeattr("iteration")
         perf = loop_body.analysis(dataflow_performance)
         body_latency = perf["critical_path_cycles"]
         # For a single input the iterations run serially: an intermediate frame
         # can only be read back once it has been fully written. body_latency is
         # an overlap-free sum of node cycles, so this is a conservative estimate.
         overhead_between_iter = 40
-        return body_latency * iteration + overhead_between_iter * (iteration - 1)
+        return cast(int, body_latency * iteration + overhead_between_iter * (iteration - 1))
 
     def get_outstream_width(self, ind: int = 0) -> int:
         loop_body = self.get_nodeattr("body")
@@ -1451,11 +1451,11 @@ class FINNLoop(HWCustomOp, RTLBackend):
         self.set_nodeattr("ip_vlnv", block_vlnv)
         return wrapper_filename
 
-    def get_verilog_top_module_intf_names(self) -> dict[str, list]:
+    def get_verilog_top_module_intf_names(self) -> dict[str, list[Any]]:
         # from wrapper template
         addr_bits = 64
 
-        intf_names: dict[str, list] = {}
+        intf_names: dict[str, list[Any]] = {}
         intf_names["clk"] = ["ap_clk"]
         intf_names["rst"] = ["ap_rst_n"]
 
