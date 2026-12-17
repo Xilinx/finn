@@ -692,9 +692,10 @@ class CreateStitchedIP(Transformation):
             tcl.append("open_run synth_1 -name synth_1")
             tcl.append("write_verilog -force -mode synth_stub %s.v" % block_name)
             tcl.append("write_checkpoint %s.dcp" % block_name)
+            # every block, also those below Vivado's default of 10 primitives
             tcl.append(
                 "report_utilization -hierarchical -hierarchical_depth 5 "
-                "-file %s_partition_util.rpt" % block_name
+                "-hierarchical_min_primitive_count 0 -file %s_partition_util.rpt" % block_name
             )
         # optionally run place & route and extract OOC metrics
         if self.run_pnr:
@@ -720,6 +721,11 @@ class CreateStitchedIP(Transformation):
             timing_rpt_file = "%s/ooc_timing.rpt" % vivado_stitch_proj_dir
             power_rpt_file = "%s/ooc_power.rpt" % vivado_stitch_proj_dir
             tcl.append('report_utilization -file "%s"' % util_rpt_file)
+            tcl.append(
+                "report_utilization -hierarchical -hierarchical_depth 5 "
+                '-hierarchical_min_primitive_count 0 -file "%s/ooc_utilization_hier.rpt"'
+                % vivado_stitch_proj_dir
+            )
             tcl.append('report_timing_summary -file "%s"' % timing_rpt_file)
             tcl.append('report_power -file "%s"' % power_rpt_file)
             tcl.append("")
