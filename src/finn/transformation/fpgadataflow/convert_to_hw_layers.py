@@ -29,7 +29,6 @@
 
 from __future__ import annotations
 
-import logging
 import numpy as np
 import numpy.typing as npt
 import qonnx.core.data_layout as DataLayout
@@ -67,8 +66,6 @@ if TYPE_CHECKING:
 
 #: Filter of the transformations that take one: whether to convert ``node``
 NodeFilter = Callable[[ModelWrapper, NodeProto], bool]
-
-log = logging.getLogger(__name__)
 
 
 class InferThresholdingLayer(Transformation):
@@ -569,11 +566,14 @@ class InferRequantLayer(Transformation):
             nodes with uniform thresholds. This allows using Thresholding
             for low-bitwidth outputs (more efficient) and Requant for
             high-bitwidth outputs.
+        ulp_tol: tolerance of the uniform check in float32 ulp, see
+            _check_uniform_thresholds.
     """
 
-    def __init__(self, bitwidth_threshold: int | None = None) -> None:
+    def __init__(self, bitwidth_threshold: int | None = None, ulp_tol: int = 4) -> None:
         super().__init__()
         self.bitwidth_threshold = bitwidth_threshold
+        self.ulp_tol = ulp_tol
 
     def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
@@ -629,14 +629,16 @@ class InferRequantLayer(Transformation):
                     continue
 
                 # Check if thresholds are uniform (per channel)
-                is_uniform, step_sizes, first_thresholds = _check_uniform_thresholds(thresholds)
+                is_uniform, step_sizes, first_thresholds = _check_uniform_thresholds(
+                    thresholds, self.ulp_tol
+                )
 
                 if not is_uniform:
                     # Thresholds are not uniform, cannot use requant
-                    log.info(
-                        "%s: thresholds not uniform within float32 tolerance, "
-                        "kept for Thresholding instead of Requant",
-                        node.name,
+                    warnings.warn(
+                        f"{node.name}: thresholds not uniform within {self.ulp_tol} "
+                        f"float32 ulp, kept for Thresholding ({thresholds.size} "
+                        "thresholds) instead of Requant"
                     )
                     continue
 

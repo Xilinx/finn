@@ -994,3 +994,34 @@ def test_check_uniform_thresholds():
         dead[ch] = first32[ch]
         assert not to_hw._check_uniform_thresholds(dead)[0]
         assert not to_hw._check_uniform_thresholds(dead[ch : ch + 1])[0]
+
+
+@pytest.mark.fpgadataflow
+def test_infer_requant_warns_on_non_uniform_thresholds():
+    """Non-uniform thresholds warn and stay, a larger ulp_tol converts them."""
+    ishape = [1, 4]
+    inp = helper.make_tensor_value_info("inp", TensorProto.FLOAT, ishape)
+    outp = helper.make_tensor_value_info("outp", TensorProto.FLOAT, ishape)
+    node = helper.make_node(
+        "MultiThreshold",
+        ["inp", "thresh"],
+        ["outp"],
+        domain="qonnx.custom_op.general",
+        out_dtype="UINT2",
+    )
+    graph = helper.make_graph([node], "mt", [inp], [outp])
+
+    def make_model():
+        model = ModelWrapper(qonnx_make_model(graph))
+        model.set_tensor_datatype("inp", DataType["INT8"])
+        model.set_tensor_datatype("outp", DataType["UINT2"])
+        # steps of 4 and 5
+        thresholds = np.tile(np.array([0.0, 4.0, 9.0], dtype=np.float32), (4, 1))
+        model.set_initializer("thresh", thresholds)
+        return model
+
+    with pytest.warns(UserWarning, match="not uniform"):
+        model = make_model().transform(InferRequantLayer())
+    assert model.graph.node[0].op_type == "MultiThreshold"
+    model = make_model().transform(InferRequantLayer(ulp_tol=1 << 20))
+    assert model.graph.node[0].op_type == "Requant"
