@@ -21,7 +21,7 @@ PART = "xczu7ev-ffvc1156-2-e"  # UltraScale+ with URAM
 
 
 def rtllib(*path):
-    return resources.join("rtllib", *path)
+    return resources.join("finnlib", "rtl", *path)
 
 
 # input_gen takes array parameters, which synth_design cannot override: a
@@ -45,7 +45,7 @@ CASES = [
     (
         "memstream",
         "memstream",
-        [rtllib("memstream", "hdl", "memstream.sv")],
+        [rtllib("infra/memstream.sv")],
         {"SETS": 1, "DEPTH": 1024, "WIDTH": 32},
         ["auto", "block", "distributed", "ultra"],
         1024 * 32,
@@ -53,7 +53,7 @@ CASES = [
     (
         "fifo",
         "fifo",
-        [rtllib("fifo", "hdl", "fifo.sv")],
+        [rtllib("infra/fifo.sv")],
         {"DEPTH": 1024, "DATA_WIDTH": 32},
         ["auto", "block", "distributed", "ultra"],
         1024 * 32,
@@ -61,7 +61,7 @@ CASES = [
     (
         "delay",
         "delay_line",
-        [rtllib("delay", "hdl", "delay_line.sv")],
+        [rtllib("infra/delay_line.sv")],
         {"DEPTH": 1024, "DATA_WIDTH": 32},
         ["auto", "block", "distributed"],
         1024 * 32,
@@ -69,7 +69,7 @@ CASES = [
     (
         "input_gen",
         "input_gen_top",
-        [rtllib("input_gen", "hdl", "input_gen.sv")],
+        [rtllib("shape/input_gen.sv")],
         {},
         ["auto", "block", "distributed"],
         1024 * 32,
@@ -80,10 +80,10 @@ CASES = [
         # the adapter can bind from a generic (the class name CMP)
         "thresholding_axi",
         [
-            rtllib("axi", "hdl", "axilite.sv"),
-            rtllib("thresholding", "hdl", "thresholding_pkg.sv"),
-            rtllib("thresholding", "hdl", "thresholding.sv"),
-            rtllib("thresholding", "hdl", "thresholding_axi.sv"),
+            rtllib("infra/axilite.sv"),
+            rtllib("nonlin/thresholding_pkg.sv"),
+            rtllib("nonlin/thresholding.sv"),
+            rtllib("nonlin/thresholding_axi.sv"),
         ],
         # runtime-writable, so the stage memories cannot fold into logic
         {
@@ -102,7 +102,7 @@ CASES = [
     (
         "dynamic_load",
         "dynamic_load",
-        [rtllib("dynload", "hdl", "dynamic_load.sv")],
+        [rtllib("infra/dynamic_load.sv")],
         {"PE": 4, "SIMD": 4, "WEIGHT_WIDTH": 8, "MH": 64, "MW": 64, "N_REPS": 1},
         ["block", "distributed"],
         64 * 64 * 8,
@@ -110,7 +110,7 @@ CASES = [
     (
         "local_weight_buffer",
         "local_weight_buffer",
-        [rtllib("fetch_weights", "local_weight_buffer.sv")],
+        [rtllib("infra/local_weight_buffer.sv")],
         {"PE": 4, "SIMD": 4, "WEIGHT_WIDTH": 8, "MH": 64, "MW": 64, "N_REPS": 1},
         ["block", "distributed"],
         64 * 64 * 8,
@@ -121,13 +121,13 @@ CASES = [
         "dotp_axi",
         "dotp_axi",
         [
-            rtllib("dotp", "hdl", "dotp_pkg.sv"),
-            rtllib("dotp", "hdl", "dotp_add_multi.sv"),
-            rtllib("dotp", "hdl", "dotp.sv"),
-            rtllib("dotp", "hdl", "dotp_8sx9_dsp58.sv"),
-            rtllib("skid", "skid.sv"),
-            rtllib("dotp", "hdl", "dotp_weights_tile.sv"),
-            rtllib("dotp", "hdl", "dotp_axi.sv"),
+            rtllib("linalg/dotp_pkg.sv"),
+            rtllib("linalg/dotp_add_multi.sv"),
+            rtllib("linalg/dotp.sv"),
+            rtllib("linalg/dotp_8sx9_dsp58.sv"),
+            rtllib("infra/skid.sv"),
+            rtllib("linalg/dotp_weights_tile.sv"),
+            rtllib("linalg/dotp_axi.sv"),
         ],
         {
             "VERSION": 2,
@@ -144,7 +144,7 @@ CASES = [
     (
         "window",
         "window",
-        [rtllib("delay", "hdl", "delay_line.sv"), rtllib("window", "hdl", "window.sv")],
+        [rtllib("infra/delay_line.sv"), rtllib("shape/window.sv")],
         # two row buffers of W*CF = 1024 words of SIMD*ELEM_WIDTH = 64 bits
         {"SIMD": 8, "ELEM_WIDTH": 8, "H": 8, "W": 256, "CF": 4, "KH": 3, "KW": 3},
         ["auto", "block", "distributed"],

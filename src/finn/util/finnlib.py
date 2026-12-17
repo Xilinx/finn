@@ -52,7 +52,8 @@ def load_module(relpath: str) -> ModuleType:
     (another root), the script loaded before is returned only if every script of
     the library loaded so far is, byte for byte, the file at its path below the new
     root as it was when imported; otherwise the import is refused, as is a module of
-    the same name from elsewhere.
+    the same name from elsewhere. A script that cannot be read below the root raises
+    the library lookup's ``ResourceError``, which names the library's override.
     """
     root = os.path.realpath(rtl_root())
     path = os.path.realpath(os.path.join(root, relpath))
@@ -75,6 +76,16 @@ def load_module(relpath: str) -> ModuleType:
                     f"loaded from in {', '.join(sorted(stale))}"
                 )
         return loaded
+    try:
+        with open(path, "rb"):
+            pass
+    except OSError as e:
+        override = resources.declarations()["finnlib"].env
+        raise resources.ResourceError(
+            "resource-file-unreadable",
+            f"Cannot read the kernel library's script {relpath} below {root} "
+            f"({e.strerror}); set {override}=DIR to use a library that has it",
+        ) from e
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
         raise ImportError(f"Cannot load {path} from the kernel library")
@@ -106,6 +117,28 @@ def _read(path: str) -> bytes | None:
             return f.read()
     except OSError:
         return None
+
+
+def lazy_module(relpath: str) -> ModuleType:
+    """A script of the library (``load_module``) that is imported when first used.
+
+    A FINN module that uses a script of the library binds it with this at import,
+    so that importing FINN neither needs nor fetches the library. The first
+    attribute looked up imports the script, and raises the error of the library's
+    lookup or of ``load_module`` where the library cannot be read or the script is
+    refused."""
+    return cast(ModuleType, _LazyModule(relpath))
+
+
+class _LazyModule:
+    def __init__(self, relpath: str) -> None:
+        self._relpath = relpath
+        self._module: ModuleType | None = None
+
+    def __getattr__(self, name: str) -> object:
+        if self._module is None:
+            self._module = load_module(self._relpath)
+        return getattr(self._module, name)
 
 
 # The reader of each library root, by its path: it lists paths below its own root.

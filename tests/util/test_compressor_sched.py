@@ -8,8 +8,10 @@ import pytest
 import hashlib
 import os
 
-from finn.util import compressor_sched as cs
+from finn.util import finnlib
 from finn.util.basic import make_build_dir, robust_rmtree
+
+cs = finnlib.load_module("arith/compressor_sched.py")
 
 NS = list(range(1, 33)) + [48, 64, 100]
 WS = list(range(1, 11)) + [16]

@@ -74,9 +74,9 @@ class ExportPortableRTL(Transformation):
         ), f"all_verilog_srcs.txt not found in {vivado_stitch_proj}"
 
         verilog_files = verilog_sources(vivado_stitch_proj)
-        # finn-rtllib may live anywhere (a checkout, a wheel, an override): its files
+        # the kernel library may live anywhere (a checkout, a wheel, an override): its files
         # are known by their location, not by the directory's name.
-        rtllib_root = os.path.realpath(resources.path("rtllib"))
+        rtllib_root = os.path.realpath(resources.join("finnlib", "rtl"))
 
         for src_file in verilog_files:
             if not os.path.isfile(src_file):
@@ -89,7 +89,7 @@ class ExportPortableRTL(Transformation):
 
             real_file = os.path.realpath(src_file)
             if os.path.commonpath([real_file, rtllib_root]) == rtllib_root:
-                # Copy finn-rtllib files (preserving subdirectory structure)
+                # Copy the kernel library files (preserving subdirectory structure)
                 if src_file not in rtllib_files_copied:
                     rtllib_rel = os.path.relpath(real_file, rtllib_root)
                     rtllib_subdir = os.path.dirname(rtllib_rel)

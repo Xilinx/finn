@@ -18,8 +18,8 @@ from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
 from finn_test_helpers import prj_word
 
-RTLLIB = resources.path("rtllib")
-SOURCES = ["input_gen/hdl/input_gen.sv", "input_gen/tb/input_gen_taps_tb.sv"]
+RTLLIB = resources.join("finnlib", "rtl")
+SOURCES = ["shape/input_gen.sv", "shape/input_gen_taps_tb.sv"]
 
 
 def inner_shuffle(r, j, s):

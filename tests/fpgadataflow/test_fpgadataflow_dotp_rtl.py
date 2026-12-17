@@ -29,18 +29,25 @@ from finn.util.launcher import run_tool
 from finn.util.window import Window
 from finn_test_helpers import prj_word
 
-RTLLIB = resources.path("rtllib")
+RTLLIB = resources.join("finnlib", "rtl")
 
 
 def _hdl(lib: str, *names: str) -> list:
-    return [os.path.join(RTLLIB, lib, "hdl", name) for name in names]
+    return [
+        os.path.join(
+            RTLLIB,
+            {"dotp": "linalg", "delay": "infra", "window": "shape", "pad": "shape"}[lib],
+            name,
+        )
+        for name in names
+    ]
 
 
 DOTP_CORE = _hdl("dotp", "dotp_pkg.sv", "dotp_add_multi.sv", "dotp.sv")
 DOTP_AXI = (
     DOTP_CORE
     + _hdl("dotp", "dotp_8sx9_dsp58.sv")
-    + [os.path.join(RTLLIB, "skid", "skid.sv")]
+    + [os.path.join(RTLLIB, "infra/skid.sv")]
     + _hdl("dotp", "dotp_weights_tile.sv", "dotp_axi.sv")
 )
 # testbench -> design sources
@@ -60,7 +67,11 @@ TB_LIB = {"colbuf_window_tb": "window", "pad_tb": "pad"}
 @pytest.mark.fpgadataflow
 @pytest.mark.vivado
 def test_fpgadataflow_dotp_rtl(tb: str):
-    sources = TESTBENCHES[tb] + [os.path.join(RTLLIB, TB_LIB.get(tb, "dotp"), "tb", tb + ".sv")]
+    sources = TESTBENCHES[tb] + [
+        os.path.join(
+            RTLLIB, {"window": "shape", "pad": "shape"}.get(TB_LIB.get(tb), "linalg"), tb + ".sv"
+        )
+    ]
     glbl = os.path.join(os.environ["XILINX_VIVADO"], "data/verilog/src/glbl.v")
 
     sim_dir = make_build_dir(tb + "_")

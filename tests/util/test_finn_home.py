@@ -345,7 +345,7 @@ def test_a_stitched_project_reads_rtl_resources_whole(name, library, state, tmp_
     assert [p for p in paths if not any(p.is_relative_to(r) for r in roots)] == []
     resources_read = [p for p in paths if p.is_relative_to(rtllib) or p.is_relative_to(library)]
     assert all(p.exists() for p in resources_read)
-    assert {"memstream", "fifo.sv", "memstream.sv", "dotp.sv", "sim_ctrl.v"} <= {
+    assert {"infra", "fifo.sv", "memstream.sv", "dotp.sv", "sim_ctrl.v"} <= {
         p.name for p in resources_read
     }
 
@@ -379,7 +379,9 @@ def test_stitched_rtlsim_reads_each_listed_source_whole(state, tmp_path, monkeyp
     assert compiled.value.args[0] == sources
 
 
-def test_portable_rtl_keeps_the_rtllib_layout_wherever_rtllib_lives(state, tmp_path, monkeypatch):
+def test_portable_rtl_keeps_the_rtllib_layout_wherever_rtllib_lives(
+    library, state, tmp_path, monkeypatch
+):
     from qonnx.core.modelwrapper import ModelWrapper  # noqa: PLC0415
     from qonnx.util.basic import qonnx_make_model  # noqa: PLC0415
 
@@ -389,15 +391,15 @@ def test_portable_rtl_keeps_the_rtllib_layout_wherever_rtllib_lives(state, tmp_p
 
     # As in a wheel, the directory is not named finn-rtllib; it is selected through a link.
     rtllib = tmp_path / "site packages/finn/_sources/rtllib"
-    shutil.copytree(resources.path("rtllib"), rtllib)
+    shutil.copytree(library, rtllib)
     (tmp_path / "selected").symlink_to(rtllib)
-    monkeypatch.setenv("FINN_RESOURCES_RTLLIB", str(tmp_path / "selected"))
+    monkeypatch.setenv("FINN_RESOURCES_FINNLIB", str(tmp_path / "selected"))
     project = tmp_path / "stitched"
     project.mkdir()
     (project / "top_wrapper.v").write_text("module top_wrapper; endmodule\n")
     sources = [
-        tmp_path / "selected/fifo/hdl/fifo.sv",
-        rtllib / "memstream/hdl/memstream.sv",
+        tmp_path / "selected/rtl/infra/fifo.sv",
+        rtllib / "rtl/infra/memstream.sv",
         project / "top_wrapper.v",
     ]
     (project / "all_verilog_srcs.txt").write_text("".join(f"{s}\n" for s in sources))
@@ -410,13 +412,13 @@ def test_portable_rtl_keeps_the_rtllib_layout_wherever_rtllib_lives(state, tmp_p
         str(f.relative_to(export)) for f in (export / "rtl").rglob("*") if f.is_file()
     )
     assert exported == [
-        "rtl/rtllib/fifo/hdl/fifo.sv",
-        "rtl/rtllib/memstream/hdl/memstream.sv",
+        "rtl/rtllib/infra/fifo.sv",
+        "rtl/rtllib/infra/memstream.sv",
         "rtl/src/top_wrapper.v",
     ]
     filelist = (export / "filelist.f").read_text()
     library, design = filelist.split("// Design files")
-    assert "rtl/rtllib/fifo/hdl/fifo.sv" in library and "rtl/src/top_wrapper.v" in design
+    assert "rtl/rtllib/infra/fifo.sv" in library and "rtl/src/top_wrapper.v" in design
 
 
 def test_xsi_key_changes_with_flags_and_pybind_version(state, monkeypatch):

@@ -32,10 +32,12 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
-from finn.util import compressor_dotp
+from finn.util import finnlib
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
 from finn.util.vivado import parse_ooc_synth_results
+
+compressor_dotp = finnlib.load_module("arith/compressor_dotp.py")
 
 GLBL = "data/verilog/src/glbl.v"
 
@@ -190,9 +192,9 @@ def test_compress_dotp_tb(case: tuple) -> None:
     sim_dir = make_build_dir("compress_dotp_tb_")
     index = os.path.join(sim_dir, "dotp.idx")
     compressor_dotp.write_dotp_cache(index, [(key, compressor_dotp.schedule_for(key))])
-    rtllib = resources.path("rtllib")
+    rtllib = resources.join("finnlib", "rtl")
     sources = [os.path.join(rtllib, f) for f in COMPRESSOR_FILES + FABRIC_FILES]
-    sources += [os.path.join(rtllib, "arith/tb/compress_dotp_tb.sv")]
+    sources += [os.path.join(rtllib, "arith/compress_dotp_tb.sv")]
     with open(os.path.join(sim_dir, "tb.prj"), "w") as f:
         for src in sources:
             f.write("%s work %s\n" % ("vhdl2019" if src.endswith(".vhdl") else "sv", src))

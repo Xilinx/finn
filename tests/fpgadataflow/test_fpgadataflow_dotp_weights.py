@@ -30,13 +30,13 @@ from finn.util.rtl_wrapper import file_names
 from finn.util.weight_layout import WeightLayout, to_hex, write_server_wrapper
 from finn_test_helpers import prj_word
 
-RTLLIB = resources.path("rtllib")
+RTLLIB = resources.join("finnlib", "rtl")
 
 MEMSTREAM, DYNLOAD, FETCH = 0, 1, 2
 SERVER_NAMES = {MEMSTREAM: "memstream", DYNLOAD: "dynload", FETCH: "fetch"}
 
 DOTP_AXI = [
-    os.path.join(RTLLIB, "dotp", "hdl", name)
+    os.path.join(RTLLIB, "linalg", name)
     for name in [
         "dotp_pkg.sv",
         "dotp_add_multi.sv",
@@ -223,7 +223,7 @@ def _simulate(c: dict) -> tuple[list, str]:
         # the library's sources and the core of the wrapper beside server.v
         core = file_names("dut" + memstream.SUFFIX)[0]
         sources += finnlib.rtl_files(memstream.KERNEL) + [os.path.join(sim_dir, core)]
-    sources.append(os.path.join(RTLLIB, "dotp", "tb", "dotp_weights_tb.sv"))
+    sources.append(os.path.join(RTLLIB, "linalg/dotp_weights_tb.sv"))
     with open(os.path.join(sim_dir, "tb.prj"), "w") as f:
         for src in sources:
             f.write("%s work %s\n" % ("verilog" if src.endswith(".v") else "sv", prj_word(src)))

@@ -29,11 +29,11 @@ import numpy as np
 import os
 from onnx import GraphProto
 from qonnx.core.modelwrapper import ModelWrapper
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from finn.custom_op.fpgadataflow.dotprod import STREAMED_MEM_MODES, DotProd
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
-from finn.util import compressor_dotp, compressor_sched
+from finn.util import finnlib
 from finn.util.basic import (
     DSP_VERSIONS,
     get_dsp_block,
@@ -47,6 +47,12 @@ from finn.util.resource_models import resolve_memory_style
 from finn.util.rtl_wrapper import Bits, Clk2x, Stream, Value, WrapperSpec, byte_width
 from finn.util.taps import Spec, generics
 from finn.util.window import Window
+
+if TYPE_CHECKING:
+    from finn.util import compressor_dotp, compressor_sched
+else:
+    compressor_dotp = finnlib.lazy_module("arith/compressor_dotp.py")
+    compressor_sched = finnlib.lazy_module("arith/compressor_sched.py")
 
 #: LUTs of the operand slicing and fabric additions per multiplication with
 #: compressor trees, relative to binary adder trees: fitted to the out-of-context
@@ -503,7 +509,7 @@ class DotProd_rtl(DotProd, RTLBackend):
         """Whether the dot products are compressor trees on the fabric."""
         return cast(bool, self.get_nodeattr("dotpImpl") == "fabric")
 
-    def get_dotp_fabric_key(self, fpgapart: str) -> compressor_dotp.DotpKey | None:
+    def get_dotp_fabric_key(self, fpgapart: str) -> "compressor_dotp.DotpKey | None":
         """The compressor_dotp cache key of the fabric dot products, None on
         the DSPs. Mirrors the compress_dotp instantiation of dotp_axi.sv: per
         channel (pixel lanes), the activations take the place of the weights.

@@ -23,15 +23,15 @@ from finn.util.basic import make_build_dir, robust_rmtree, tcl_list
 from finn.util.launcher import run_tool
 from finn_test_helpers import prj_word
 
-RTLLIB = resources.path("rtllib")
+RTLLIB = resources.join("finnlib", "rtl")
 SOURCES = [
-    os.path.join(RTLLIB, "dotp", "hdl", "dotp_pkg.sv"),
-    os.path.join(RTLLIB, "dotp", "hdl", "dotp_add_multi.sv"),
-    os.path.join(RTLLIB, "dotp", "hdl", "dotp.sv"),
-    os.path.join(RTLLIB, "dotp", "hdl", "dotp_8sx9_dsp58.sv"),
-    os.path.join(RTLLIB, "skid", "skid.sv"),
-    os.path.join(RTLLIB, "dotp", "hdl", "dotp_weights_tile.sv"),
-    os.path.join(RTLLIB, "dotp", "hdl", "dotp_axi.sv"),
+    os.path.join(RTLLIB, "linalg/dotp_pkg.sv"),
+    os.path.join(RTLLIB, "linalg/dotp_add_multi.sv"),
+    os.path.join(RTLLIB, "linalg/dotp.sv"),
+    os.path.join(RTLLIB, "linalg/dotp_8sx9_dsp58.sv"),
+    os.path.join(RTLLIB, "infra/skid.sv"),
+    os.path.join(RTLLIB, "linalg/dotp_weights_tile.sv"),
+    os.path.join(RTLLIB, "linalg/dotp_axi.sv"),
 ]
 # the parameters of dotp_postsynth_tb (its defaults)
 TB_GENERICS = {"PE": 2, "SIMD": 8, "AW": 6, "WW": 4, "ACCU": 18}
@@ -80,7 +80,7 @@ def test_fpgadataflow_dotp_postsynth(target: str):
     )
 
     glbl = os.path.join(os.environ["XILINX_VIVADO"], "data/verilog/src/glbl.v")
-    tb_src = os.path.join(RTLLIB, "dotp", "tb", "dotp_postsynth_tb.sv")
+    tb_src = os.path.join(RTLLIB, "linalg/dotp_postsynth_tb.sv")
     with open(os.path.join(work, "tb.prj"), "w") as f:
         f.write("verilog work netlist.v\n")
         f.write("sv work %s\n" % prj_word(tb_src))

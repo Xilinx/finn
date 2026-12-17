@@ -220,8 +220,8 @@ class CreateStitchedIP(Transformation):
         clk2x_domain, whose MMCM primitive derives the 1x and 2x clocks from
         ap_clk and which provides them and the design reset (see
         finn-rtllib/clk2x_gen/clk2x_gen.tcl)."""
-        domain = resources.join("rtllib", "clk2x_gen", "hdl", "clk2x_domain.v")
-        generator = resources.join("rtllib", "clk2x_gen", "clk2x_gen.tcl")
+        domain = resources.join("finnlib", "rtl", "infra/clk2x_domain.v")
+        generator = resources.join("finnlib", "rtl", "infra/clk2x_gen.tcl")
         self.create_cmds += [
             "add_files -norecurse %s" % tcl_list(domain),
             "source %s" % tcl_string(generator),
@@ -506,7 +506,7 @@ class CreateStitchedIP(Transformation):
         self.connect_cmds.append("assign_bd_address")
 
     def insert_sim_ctrl(self) -> None:
-        sim_ctrl_src = tcl_list(resources.join("rtllib", "sim/hdl/sim_ctrl.v"))
+        sim_ctrl_src = tcl_list(resources.join("finnlib", "rtl", "infra/sim_ctrl.v"))
         sim_ctrl_name = "sim_ctrl_0"
         self.create_cmds.append("add_files -norecurse %s" % sim_ctrl_src)
         self.create_cmds.append(
@@ -536,9 +536,9 @@ class CreateStitchedIP(Transformation):
         model = model.transform(ReplaceVerilogRelPaths())
         ip_dirs = ["list"]
         # add RTL streamer IP
-        ip_dirs.append(tcl_string(resources.join("rtllib", "memstream")))
+        ip_dirs.append(tcl_string(resources.join("finnlib", "rtl", "infra")))
         if self.signature:
-            ip_dirs.append(tcl_string(resources.join("rtllib", "axi_info")))
+            ip_dirs.append(tcl_string(resources.join("finnlib", "rtl", "infra/axi_info")))
         # DMA partitions may start with the DWC attached to an output IODMA
         has_iodma = any(n.op_type == "IODMA_hls" for n in model.graph.node)
         if model.graph.node[0].op_type != "StreamingFIFO_rtl" and not has_iodma:
@@ -565,7 +565,7 @@ class CreateStitchedIP(Transformation):
         # module constraints, copied into the project to package them from there
         xdc_files = collect_xdc_files(model)
         if self.clk2x_gen_active:
-            clk2x_xdc = resources.join("rtllib", "clk2x_gen/hdl/clk2x_domain.xdc")
+            clk2x_xdc = resources.join("finnlib", "rtl", "infra/clk2x_domain.xdc")
             add_xdc_file(xdc_files, clk2x_xdc, self.CLK2X_DOMAIN, "clk2x_gen")
         xdc_copies = []
         if xdc_files:

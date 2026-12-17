@@ -92,7 +92,7 @@ def collect_ip_dirs(model: ModelWrapper, ipstitch_path: str) -> list[str]:
     ip_dirs += [ipstitch_path + "/ip"]
     if need_memstreamer:
         # add RTL streamer IP
-        ip_dirs.append(tcl_string(resources.join("rtllib", "memstream")))
+        ip_dirs.append(tcl_string(resources.join("finnlib", "rtl", "infra")))
     return ip_dirs
 
 

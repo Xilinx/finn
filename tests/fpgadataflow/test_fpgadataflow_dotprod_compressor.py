@@ -31,21 +31,23 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
-from finn.util import compressor_sched
+from finn.util import finnlib
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
 from finn.util.vivado import parse_ooc_synth_results, synth_ooc_utilization
 from finn_test_helpers import prj_word
 
-#: The compressor trees in finn-rtllib: the SV netlist builder, then the VHDL
-#: schedule reader and adder (VHDL-2019), instantiated by dotp_add_multi.
+#: The compressor trees in the kernel library: the SV netlist builder, then the
+#: VHDL schedule reader and adder (VHDL-2019), instantiated by dotp_add_multi.
 COMPRESSOR_FILES = [
     "arith/compressor_pkg.sv",
     "arith/compressor_counters.sv",
-    "arith/compress_core.sv",
+    "arith/compressor.sv",
     "arith/schedule_core.vhdl",
     "arith/add_multi_comp.vhdl",
 ]
+
+compressor_sched = finnlib.load_module("arith/compressor_sched.py")
 
 PART_7SERIES = "xc7z020clg400-1"  # DSP48E1
 
@@ -251,7 +253,7 @@ def test_dotp_add_multi_compressor_luts(case: tuple[str, str, int, int, bool]) -
     the binary adder tree (recorded in dotp_add_multi_luts.jsonl in the build
     directory)."""
     family, part, n, w, signed = case
-    rtllib = resources.path("rtllib")
+    rtllib = resources.join("finnlib", "rtl")
     build_dir = make_build_dir("test_dotp_add_multi_luts_")
     try:
         index = os.path.join(build_dir, "cache", "add_multi.idx")
@@ -259,9 +261,9 @@ def test_dotp_add_multi_compressor_luts(case: tuple[str, str, int, int, bool]) -
         cache = compressor_sched.write_cache(
             index, [compressor_sched.schedule_add(family, n, w, signed)]
         )
-        sources = [os.path.join(rtllib, "dotp/hdl/dotp_pkg.sv")]
+        sources = [os.path.join(rtllib, "linalg/dotp_pkg.sv")]
         sources += [os.path.join(rtllib, f) for f in COMPRESSOR_FILES]
-        sources += [os.path.join(rtllib, "dotp/hdl/dotp_add_multi.sv")]
+        sources += [os.path.join(rtllib, "linalg/dotp_add_multi.sv")]
         generics = dict(N=n, DEPTH=3, ARG_WIDTH=w)
         if signed:
             generics.update(ARG_LO=-(1 << (w - 1)), ARG_HI=(1 << (w - 1)) - 1)
@@ -331,10 +333,10 @@ def test_fpgadataflow_dotprod_compressor_behavioral() -> None:
 def test_dotp_add_multi_tb_compressor(family: str, behavioral: int) -> None:
     """dotp_add_multi_tb with the compressor trees as synthesized (schedules
     computed at elaboration) and with their behavioral sum."""
-    rtllib = resources.path("rtllib")
-    sources = [os.path.join(rtllib, "dotp/hdl", f) for f in ("dotp_pkg.sv", "dotp_add_multi.sv")]
+    rtllib = resources.join("finnlib", "rtl")
+    sources = [os.path.join(rtllib, "linalg", f) for f in ("dotp_pkg.sv", "dotp_add_multi.sv")]
     sources += [os.path.join(rtllib, f) for f in COMPRESSOR_FILES]
-    sources += [os.path.join(rtllib, "dotp/tb/dotp_add_multi_tb.sv")]
+    sources += [os.path.join(rtllib, "linalg/dotp_add_multi_tb.sv")]
     sim_dir = make_build_dir("dotp_add_multi_tb_comp_")
     with open(os.path.join(sim_dir, "tb.prj"), "w") as f:
         for src in sources:

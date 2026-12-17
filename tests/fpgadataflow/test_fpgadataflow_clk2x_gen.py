@@ -70,7 +70,7 @@ from finn_test_helpers import (
 )
 
 parts = {"versal": "xcvc1902-vsva2197-2MP-e-S", "zu3": "xczu3eg-sfvc784-2-e"}
-CLK2X_GEN_TCL = resources.join("rtllib", "clk2x_gen/clk2x_gen.tcl")
+CLK2X_GEN_TCL = resources.join("finnlib", "rtl", "infra/clk2x_gen.tcl")
 
 
 def run_vivado_tcl(tcl, prefix, files={}):

@@ -123,3 +123,49 @@ def test_a_reader_that_fails_to_import_is_not_kept(tmp_path, monkeypatch):
         with pytest.raises(RuntimeError):
             finnlib.rtl_files("shape/crop_axi")
     assert set(sys.modules) == names
+
+
+def test_importing_finn_reads_no_library_script(tmp_path):
+    import subprocess  # noqa: PLC0415
+
+    # the modules of FINN that use the library's scripts, imported without a library
+    code = (
+        "import sys\n"
+        "import finn.custom_op.fpgadataflow.rtl.dotprod_rtl\n"
+        "import finn.transformation.fpgadataflow.compressor_cache\n"
+        "import finn.transformation.fpgadataflow.fifo_sizing.tree_models.dotprod\n"
+        "print(sorted({'compressor_dotp', 'compressor_sched'} & set(sys.modules)))\n"
+    )
+    env = {**os.environ, "FINN_RESOURCES_FINNLIB": str(tmp_path / "no library")}
+    result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert (result.returncode, result.stdout.strip()) == (0, "[]"), result.stderr[-2000:]
+
+
+def test_a_library_script_says_why_the_library_cannot_be_read_when_first_used(tmp_path):
+    import subprocess  # noqa: PLC0415
+
+    # FINN imported without a library; the script's first use names the library's override
+    code = (
+        "from finn import resources\n"
+        "from finn.transformation.fpgadataflow import compressor_cache\n"
+        "try:\n"
+        "    compressor_cache.compressor_sched.schedule_add\n"
+        "except resources.ResourceError as e:\n"
+        "    print('FINN_RESOURCES_FINNLIB' in str(e))\n"
+    )
+    env = {**os.environ, "FINN_RESOURCES_FINNLIB": str(tmp_path / "no library")}
+    result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert (result.returncode, result.stdout.strip()) == (0, "True"), result.stderr[-2000:]
+
+
+def test_a_script_the_library_lacks_names_the_library_and_its_override(tmp_path, monkeypatch):
+    # the library's RTL root is there, the directory of its scripts is not
+    (tmp_path / "a" / "rtl").mkdir(parents=True)
+    monkeypatch.setenv("FINN_RESOURCES_FINNLIB", str(tmp_path / "a"))
+    with pytest.raises((resources.ResourceError, OSError)) as raised:
+        finnlib.load_module("arith/finnlib_test_sched.py")
+    assert isinstance(raised.value, resources.ResourceError), repr(raised.value)
+    assert isinstance(raised.value.__cause__, FileNotFoundError)
+    root = os.path.realpath(tmp_path / "a" / "rtl")
+    for named in (root, "arith/finnlib_test_sched.py", "FINN_RESOURCES_FINNLIB"):
+        assert named in str(raised.value)
