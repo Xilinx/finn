@@ -15,6 +15,7 @@ from pathlib import Path
 
 from finn import resources, xsi
 from finn.resources import _cli, _store, prepare
+from finn.util import finnlib
 from finn.util.basic import get_pynq_golden_dir, make_build_dir, tcl_string
 from finn.util.launcher import xilinx_tool
 from finn.util.paths import home, scratch
@@ -172,7 +173,7 @@ def test_rtl_resources_reach_ipi_tcl_as_one_file_each(library, state, tmp_path, 
     monkeypatch.setenv("FINN_RESOURCES_FINNLIB", str(library))
     generated = tmp_path / "generated"
     generated.mkdir()
-    for name in ("dotprod_memstream_wrapper.v", "fifo.v"):
+    for name in ("dotprod_memstream_wrapper.v", "fifo_core.sv", "fifo.v"):
         (generated / name).write_text("")
     common = dict(backend="fpgadataflow", code_gen_dir_ipgen=str(generated))
     nodes = [
@@ -211,13 +212,46 @@ def test_rtl_resources_reach_ipi_tcl_as_one_file_each(library, state, tmp_path, 
     result = tclsh(tmp_path, VIVADO_ADD_FILES + "\n".join(commands))
     files = [Path(f) for f in result.splitlines()]
     assert len(files) == len(commands) and all(f.is_file() for f in files)
-    assert [f.name for f in files if f.is_relative_to(rtllib) or f.is_relative_to(library)] == [
+    assert [f.name for f in files if f.is_relative_to(rtllib)] == [
         "axilite.sv",
         "memstream_axi.sv",
         "memstream.sv",
-        "fifo_gauge.sv",
-        "fifo.sv",
     ]
+    assert [str(f) for f in files if f.is_relative_to(library)] == finnlib.rtl_files(
+        "infra/fifo_axi"
+    )
+
+
+@pytest.mark.parametrize("abspath", [False, True])
+def test_fifo_lists_its_sources_without_hdl_generation(tmp_path, abspath):
+    from onnx import helper  # noqa: PLC0415
+    from qonnx.custom_op.registry import getCustomOp  # noqa: PLC0415
+
+    node = helper.make_node(
+        "StreamingFIFO_rtl",
+        ["in"],
+        ["out"],
+        "fifo",
+        domain="finn.custom_op.fpgadataflow.rtl",
+        backend="fpgadataflow",
+        depth=32,
+        folded_shape=[1, 4],
+        dataType="INT2",
+        gen_top_module="fifo",
+        code_gen_dir_ipgen=str(tmp_path),
+    )
+    op = getCustomOp(node)
+    assert op.get_nodeattr("gen_kernel") == ""
+    expected = finnlib.rtl_files("infra/fifo_axi") + [
+        str(tmp_path / "fifo_core.sv"),
+        str(tmp_path / "fifo.v"),
+    ]
+    try:
+        files = op.get_rtl_file_list(abspath=abspath)
+    except RuntimeError:
+        files = []
+    assert files == (expected if abspath else [Path(f).name for f in expected])
+    assert op.get_nodeattr("gen_kernel") == "" and list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.skipif(not shutil.which("tclsh"), reason="tclsh is not installed")

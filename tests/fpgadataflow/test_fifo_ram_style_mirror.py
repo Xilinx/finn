@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 # Guards finn.util.resource_models._resolve() against drift from the RAM_STYLE_EFF
-# selection in finn-rtllib/fifo/hdl/fifo.sv. _resolve() is a hand-written Python mirror of
+# selection in the kernel library's fifo.sv. _resolve() is a hand-written Python mirror of
 # that selection, used for resource estimation and the build report; if someone edits
 # fifo.sv without updating _resolve(), this test fails.
 #
@@ -12,9 +12,10 @@
 
 import pytest
 
+import os
 import re
 
-from finn import resources
+from finn.util import finnlib
 from finn.util.resource_models import _resolve
 
 # fifo.sv spells the SRL backing "shift"; FINN's vocabulary calls it "srl" (translated
@@ -25,7 +26,7 @@ RTL_TO_FINN = {"shift": "srl"}
 def _read_ram_style_eff():
     """Return the ordered (condition_source, result_token) branches of fifo.sv's
     RAM_STYLE_EFF selection, or fail loudly if it cannot be located/parsed."""
-    sv_path = resources.join("rtllib", "fifo", "hdl", "fifo.sv")
+    sv_path = os.path.join(finnlib.rtl_root(), "infra", "fifo.sv")
     with open(sv_path, "r") as f:
         sv_text = f.read()
     m = re.search(r"localparam\s+RAM_STYLE_EFF\s*=(.*?);", sv_text, re.S)
