@@ -39,7 +39,6 @@ from qonnx.transformation.infer_data_layouts import InferDataLayouts
 from qonnx.util.basic import get_num_default_workers
 from shutil import copy
 
-from finn import resources
 from finn.resources.prepare import board_files
 from finn.transformation.fpgadataflow.create_dataflow_partition import (
     CreateDataflowPartition,
@@ -52,6 +51,7 @@ from finn.transformation.fpgadataflow.insert_fifo import InsertFIFO
 from finn.transformation.fpgadataflow.insert_iodma import InsertIODMA
 from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
+from finn.util import finnlib
 from finn.util.basic import (
     get_pynq_golden_dir,
     is_versal,
@@ -92,7 +92,7 @@ def collect_ip_dirs(model: ModelWrapper, ipstitch_path: str) -> list[str]:
     ip_dirs += [ipstitch_path + "/ip"]
     if need_memstreamer:
         # add RTL streamer IP
-        ip_dirs.append(tcl_string(resources.join("finnlib", "rtl", "infra")))
+        ip_dirs.append(tcl_string(finnlib.kernel_dir("infra/memstream_axi")))
     return ip_dirs
 
 

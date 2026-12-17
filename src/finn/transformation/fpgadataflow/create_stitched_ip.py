@@ -43,6 +43,7 @@ from finn.analysis.fpgadataflow.stream_compatibility import stream_compatibility
 from finn.transformation.fpgadataflow.replace_verilog_relpaths import (
     ReplaceVerilogRelPaths,
 )
+from finn.util import finnlib
 from finn.util.basic import make_build_dir, tcl_list, tcl_string
 from finn.util.fpgadataflow import (
     check_unique_rtl_modules,
@@ -219,11 +220,12 @@ class CreateStitchedIP(Transformation):
         """Instantiate the clock generator: the ports ap_clk and ap_rst_n and
         clk2x_domain, whose MMCM primitive derives the 1x and 2x clocks from
         ap_clk and which provides them and the design reset (see
-        finn-rtllib/clk2x_gen/clk2x_gen.tcl)."""
-        domain = resources.join("finnlib", "rtl", "infra/clk2x_domain.v")
-        generator = resources.join("finnlib", "rtl", "infra/clk2x_gen.tcl")
+        the library's clk2x_gen.tcl, beside infra/clk2x_domain)."""
+        # the domain's source, and the Tcl generator the library keeps beside it
+        domain = finnlib.rtl_files("infra/clk2x_domain")
+        generator = os.path.join(finnlib.kernel_dir("infra/clk2x_domain"), "clk2x_gen.tcl")
         self.create_cmds += [
-            "add_files -norecurse %s" % tcl_list(domain),
+            "add_files -norecurse %s" % tcl_list(*domain),
             "source %s" % tcl_string(generator),
             "clk2x_gen_create %r %s/clk2x_gen.json" % (1000.0 / self.clk_ns, self.proj_dir),
         ]
@@ -236,7 +238,7 @@ class CreateStitchedIP(Transformation):
 
         With the clock generator, the interface passes a gate that blocks its
         handshakes while the design is in reset (see clk2x_gate in
-        finn-rtllib/clk2x_gen/clk2x_gen.tcl)."""
+        the library's clk2x_gen.tcl, beside infra/clk2x_domain)."""
         if self.clk2x_gen_active:
             self.connect_cmds.append(
                 "clk2x_gate [get_bd_intf_pins %s/%s] %s %s"
@@ -506,7 +508,7 @@ class CreateStitchedIP(Transformation):
         self.connect_cmds.append("assign_bd_address")
 
     def insert_sim_ctrl(self) -> None:
-        sim_ctrl_src = tcl_list(resources.join("finnlib", "rtl", "infra/sim_ctrl.v"))
+        sim_ctrl_src = tcl_list(*finnlib.rtl_files("infra/sim_ctrl"))
         sim_ctrl_name = "sim_ctrl_0"
         self.create_cmds.append("add_files -norecurse %s" % sim_ctrl_src)
         self.create_cmds.append(
@@ -536,9 +538,11 @@ class CreateStitchedIP(Transformation):
         model = model.transform(ReplaceVerilogRelPaths())
         ip_dirs = ["list"]
         # add RTL streamer IP
-        ip_dirs.append(tcl_string(resources.join("finnlib", "rtl", "infra")))
+        ip_dirs.append(tcl_string(finnlib.kernel_dir("infra/memstream_axi")))
         if self.signature:
-            ip_dirs.append(tcl_string(resources.join("finnlib", "rtl", "infra/axi_info")))
+            # the library's packaged IP axi_info, beside its top's configuration
+            axi_info = os.path.join(finnlib.kernel_dir("infra/axi_info_top"), "axi_info")
+            ip_dirs.append(tcl_string(axi_info))
         # DMA partitions may start with the DWC attached to an output IODMA
         has_iodma = any(n.op_type == "IODMA_hls" for n in model.graph.node)
         if model.graph.node[0].op_type != "StreamingFIFO_rtl" and not has_iodma:
@@ -565,8 +569,8 @@ class CreateStitchedIP(Transformation):
         # module constraints, copied into the project to package them from there
         xdc_files = collect_xdc_files(model)
         if self.clk2x_gen_active:
-            clk2x_xdc = resources.join("finnlib", "rtl", "infra/clk2x_domain.xdc")
-            add_xdc_file(xdc_files, clk2x_xdc, self.CLK2X_DOMAIN, "clk2x_gen")
+            for clk2x_xdc in finnlib.xdc_files("infra/clk2x_domain"):
+                add_xdc_file(xdc_files, clk2x_xdc, self.CLK2X_DOMAIN, "clk2x_gen")
         xdc_copies = []
         if xdc_files:
             os.makedirs(vivado_stitch_proj_dir + "/constrs")
