@@ -114,22 +114,25 @@ class RTLBackend(ABC, BackendHost):
     def get_wrapper_intf_names(self) -> dict[str, list[Any]]:
         """The interfaces the wrapper of get_wrapper_spec must have: the node's,
         unless the node is a hierarchy around it (a core beside its parameter
-        memory), whose backend states the wrapper's own here."""
+        memory), whose backend states the wrapper's own here. A stream's width may
+        be None where only the spec knows it (from the node's parameters)."""
         return self.get_verilog_top_module_intf_names()
 
     def _check_wrapper_streams(self, wrapper: Wrapper) -> None:
-        """The wrapper's streams are those of get_wrapper_intf_names, at their widths."""
+        """The wrapper's streams are those of get_wrapper_intf_names, at their widths
+        where it states them."""
         intf = self.get_wrapper_intf_names()
         declared = {
-            (kind, name, width) for kind in ("s_axis", "m_axis") for name, width in intf[kind]
+            (kind, name): width for kind in ("s_axis", "m_axis") for name, width in intf[kind]
         }
         rendered = {
-            (p.kind, p.pin, p.pin_width) for p in wrapper.ports if p.kind in ("s_axis", "m_axis")
+            (p.kind, p.pin): p.pin_width for p in wrapper.ports if p.kind in ("s_axis", "m_axis")
         }
-        if declared != rendered:
+        stated = {k: w for k, w in declared.items() if w is not None}
+        if declared.keys() != rendered.keys() or any(rendered[k] != w for k, w in stated.items()):
             raise ValueError(
                 "%s: the wrapper's streams %s are not the node's interfaces %s"
-                % (self.onnx_node.name, sorted(rendered), sorted(declared))
+                % (self.onnx_node.name, sorted(rendered.items()), sorted(declared.items(), key=str))
             )
 
     def prepare_rtlsim(self, behav: bool | None = False) -> None:

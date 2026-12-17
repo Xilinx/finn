@@ -33,6 +33,7 @@ from finn.util.rtl_wrapper import (
     Tie,
     Tied,
     Wrapper,
+    WrapperSpec,
     emit_wrapper,
     render,
 )
@@ -661,3 +662,35 @@ def test_the_target_clock_reaches_the_backends_spec(monkeypatch):
     with pytest.raises(RuntimeError):
         Crop_rtl(node).generate_hdl(None, "xcvc1902-vsva2197-2MP-e-S", 3.3)
     assert seen == [3.3]
+
+
+@pytest.mark.parametrize(
+    "params, accepted",
+    [
+        (("s_params_V", None), True),  # width known to the spec alone
+        (("s_params_V", 184), True),
+        (("s_params_V", 176), False),
+        (("in1_V", None), False),
+    ],
+)
+def test_a_wrapper_stream_may_take_its_width_from_the_spec(monkeypatch, tmp_path, params, accepted):
+    streams = [
+        Stream("in0_V", "s_axis", 12, top_width=16),
+        Stream("s_params_V", "s_params", 177, top_width=184, output=False),
+        Stream("out0_V", "m_axis", 12, top_width=16),
+    ]
+    generics = {"VERSION": 2, "K": 4, "N": 4, "C": 6, "PE": 3, "SHIFT_MIN": 0, "SHIFT_MAX": 20}
+    spec = WrapperSpec("nonlin/requant_axi_decoupled", generics, streams)
+    intf = {"s_axis": [("in0_V", 16), params], "m_axis": [("out0_V", 16)]}
+    monkeypatch.setattr(Crop_rtl, "get_wrapper_spec", lambda self, model, part, clk=None: spec)
+    monkeypatch.setattr(Crop_rtl, "get_wrapper_intf_names", lambda self: intf)
+    node = helper.make_node(
+        "Crop_rtl", ["inp"], ["outp"], domain="finn.custom_op.fpgadataflow.rtl", name="n0"
+    )
+    op = Crop_rtl(node)
+    op.set_nodeattr("code_gen_dir_ipgen", str(tmp_path))
+    try:
+        written = op.generate_wrapper(None, "xcvc1902-vsva2197-2MP-e-S").files
+    except ValueError:
+        written = {}
+    assert list(written) == (["n0_core.sv", "n0.v"] if accepted else [])
