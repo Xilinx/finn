@@ -622,7 +622,7 @@ def test_clk2x_gen_only_for_outer_ips():
 def test_clk2x_gen_gates_axi_lite_and_mm():
     """The external AXI-Lite and AXI-MM interfaces accept and issue no handshakes
     until the design leaves reset (MMCM lock), also when ap_rst_n is asserted
-    again, and work afterwards (finn-rtllib/clk2x_gen/tb/clk2x_gate_tb.sv)."""
+    again, and work afterwards (data/clk2x_gate_tb.sv)."""
     fpgapart = parts["zu3"]
     clk_ns = 10
     model = make_pumped_chain_model()
@@ -646,7 +646,7 @@ def test_clk2x_gen_gates_axi_lite_and_mm():
     assert [n for n, _ in ifnames["aximm"]] == ["m_axi_gmem0", "m_axi_gmem1"]
 
     srcs = verilog_sources(model.get_metadata_prop("vivado_stitch_proj"))
-    tb = resources.join("rtllib", "clk2x_gen/tb/clk2x_gate_tb.sv")
+    tb = os.path.join(os.path.dirname(__file__), "data", "clk2x_gate_tb.sv")
     sim_dir = make_build_dir("clk2x_gate_tb_")
     with open(sim_dir + "/tb.prj", "w") as f:
         for src in srcs + [tb]:
