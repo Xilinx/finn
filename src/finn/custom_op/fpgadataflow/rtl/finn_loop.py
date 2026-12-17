@@ -55,7 +55,15 @@ from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 from finn.util.fpgadataflow import get_hw_custom_op
 from finn.util.launcher import run_tool
 from finn.util.mlo import DMA_DATA_BITS, N_OUTSTANDING_DMAS, mlo_set_select_bits
-from finn.util.rtl_wrapper import Stream, WrapperSpec, emit_wrapper, render
+from finn.util.rtl_wrapper import (
+    AxiLite,
+    Signal,
+    Stream,
+    WrapperSpec,
+    emit_wrapper,
+    file_names,
+    render,
+)
 from finn.util.rtlsim import dat_file_to_numpy_array, mlo_prehook_func_factory
 
 if TYPE_CHECKING:
@@ -434,13 +442,20 @@ class FINNLoop(HWCustomOp, RTLBackend):
 
     def generate_params(self, model: ModelWrapper, path: str, fpgapart: str | None = None) -> None:
         if get_by_name(self.onnx_node.attribute, "address_offset") is not None:
-            ac_template_path = resources.join("rtllib", "mlo/address_config_wrapper.v")
-            ac_module_name = self.onnx_node.name + "_address_config_wrapper"
-            with open(ac_template_path, "r") as f:
-                ac_wrapper = f.read()
-            ac_wrapper = ac_wrapper.replace("$MODULE_NAME_AXI_WRAPPER$", ac_module_name)
-            with open(os.path.join(path, ac_module_name + ".v"), "w") as f:
-                f.write(ac_wrapper)
+            spec = WrapperSpec(
+                "infra/address_config_axi",
+                {"BASE_ADDR_BITS": 64},
+                [AxiLite(3), Signal("base_address", "base_address", 64, output=True)],
+            )
+            wrapper = emit_wrapper(
+                self.onnx_node.name + "_address_config_wrapper",
+                spec.kernel,
+                spec.generics,
+                spec.ports,
+            )
+            for name, text in wrapper.files.items():
+                with open(os.path.join(path, name), "w") as f:
+                    f.write(text)
 
         iteration = self.get_nodeattr("iteration")
         loop_node = self.onnx_node
@@ -1250,7 +1265,10 @@ class FINNLoop(HWCustomOp, RTLBackend):
         if not parallel and get_by_name(self.onnx_node.attribute, "address_offset") is not None:
             ac_module_name = self.onnx_node.name + "_address_config_wrapper"
             ac_inst_name = f"{self.onnx_node.name}/address_config"
-            cmd.append("add_files -norecurse %s/%s.v" % (code_gen_dir, ac_module_name))
+            for f in finnlib.rtl_files("infra/address_config_axi") + [
+                os.path.join(code_gen_dir, name) for name in file_names(ac_module_name)
+            ]:
+                cmd.append("add_files -norecurse %s" % tcl_list(f))
             cmd.append(
                 "create_bd_cell -type module -reference %s %s" % (ac_module_name, ac_inst_name)
             )

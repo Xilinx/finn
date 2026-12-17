@@ -390,6 +390,21 @@ def test_stream_tap_connects_all_three_streams_at_the_same_width(width, repetiti
     ]
 
 
+@pytest.mark.parametrize("base_width, address_width", [(64, 3), (32, 2)])
+def test_address_config_connects_axilite_and_the_base_address(base_width, address_width):
+    w = emit_wrapper(
+        "address_0",
+        "infra/address_config_axi",
+        {"BASE_ADDR_BITS": base_width},
+        [AxiLite(address_width), Signal("base_address", "base_address", base_width, output=True)],
+    )
+    _check(w)
+    pins = {p.pin: p for p in w.pins}
+    assert pins["s_axilite_AWADDR"].pin_width == address_width
+    assert pins["s_axilite_ARADDR"].pin_width == address_width
+    assert pins["base_address"] == Pin("base_address", "base_address", True, base_width, base_width)
+
+
 def test_layernorm_sets_its_simulation_generic_under_finn_simulation():
     w = emit_wrapper(
         "ln_0",
