@@ -33,7 +33,7 @@ from onnx import GraphProto, NodeProto
 from qonnx.core.datatype import DataType, FixedPointType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.util.basic import roundup_to_integer_multiple
-from typing import Any
+from typing import Any, cast
 
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
 from finn.custom_op.fpgadataflow.thresholding import Thresholding
@@ -185,19 +185,33 @@ class Thresholding_rtl(Thresholding, RTLBackend):
             generics,
             [
                 AxiLite(addr_width, prot=False),
-                Stream("in1_V", "s_axis_set", set_bits, top_width=byte_width(set_bits)),
+                Stream(
+                    "in1_V",
+                    "s_axis_set",
+                    set_bits,
+                    top_width=byte_width(set_bits),
+                    pin_width=self._get_set_stream_width(),
+                ),
                 Stream("in0_V", "s_axis", pe * i_bits, top_width=byte_width(pe * i_bits)),
                 Stream("out0_V", "m_axis", pe * o_bits, top_width=byte_width(pe * o_bits)),
             ],
         )
 
+    def _get_set_stream_width(self) -> int:
+        """The pin width of the set selection stream in1_V: as the node declares it
+        in a FINNLoop body (the width of the loop's index stream), else a byte (the
+        top's width for a single set)."""
+        for name, width in self.get_verilog_top_module_intf_names()["s_axis"]:
+            if name == "in1_V":
+                return cast(int, width)
+        return 8
+
     def get_wrapper_intf_names(self) -> dict[str, list[Any]]:
-        """The node's interfaces and the set selection stream in1_V, which the
-        wrapper has also where the node has a single threshold set, at the top's
-        width (the set index rounded to whole bytes), which the spec states."""
+        """The node's interfaces and the set selection stream, which the wrapper
+        has also where the node has a single threshold set."""
         intf = self.get_verilog_top_module_intf_names()
-        streams = [s for s in intf["s_axis"] if s[0] != "in1_V"]
-        intf["s_axis"] = streams + [("in1_V", None)]
+        if all(name != "in1_V" for name, _ in intf["s_axis"]):
+            intf["s_axis"] = intf["s_axis"] + [("in1_V", self._get_set_stream_width())]
         return intf
 
     def get_comparison_policy(self) -> str:

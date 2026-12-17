@@ -1124,6 +1124,8 @@ def _thresholding_model(op_type, c, pe, steps, idt, tdt, odt, **attrs):
             10,
             8,
         ),
+        # 256 sets: 8 bits of set index, but the loop's index stream is 16 bits wide
+        (dict(c=4, pe=2, steps=3, idt="INT8", tdt="INT8", odt="UINT2", mlo_max_iter=256), 14, 16),
     ],
 )
 def test_thresholding_rtl_wrapper(cfg, addr, set_pin):
@@ -1134,9 +1136,11 @@ def test_thresholding_rtl_wrapper(cfg, addr, set_pin):
     _check(w)
     pins = {p.pin: p for p in w.pins}
     assert pins["s_axilite_AWADDR"].pin_width == addr and "s_axilite_AWPROT" not in pins
+    # the set selection pin as wide as the node declares the stream in a loop body
     assert pins["in1_V_TDATA"].pin_width == set_pin
-    # the data streams as the node declares them
     intf = op.get_verilog_top_module_intf_names()
+    assert dict(intf["s_axis"]).get("in1_V", set_pin) == set_pin
+    # the data streams as the node declares them
     assert pins["in0_V_TDATA"].pin_width == dict(intf["s_axis"])["in0_V"]
     assert pins["out0_V_TDATA"].pin_width == dict(intf["m_axis"])["out0_V"]
 
