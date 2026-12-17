@@ -8,7 +8,6 @@ from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from typing import Any
 
-from finn import resources
 from finn.custom_op.fpgadataflow.pwpolyf import PWPolyF
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
 from finn.custom_op.general.pwpolyfunction import (
@@ -17,8 +16,8 @@ from finn.custom_op.general.pwpolyfunction import (
     SUPPORTED_FUNCS,
     _fit_coefficients,
 )
-from finn.util.basic import fifo_rtl_files, tcl_list
 from finn.util.data_packing import array2hexstring
+from finn.util.rtl_wrapper import Stream, WrapperSpec
 
 
 def _generate_coeffs_pkg_data(K: int, degree: int = 2, num_samples: int = 1000) -> str:
@@ -87,7 +86,7 @@ def _generate_coeffs_pkg_data(K: int, degree: int = 2, num_samples: int = 1000) 
 
 
 class PWPolyF_rtl(PWPolyF, RTLBackend):
-    """RTL variant of PWPolyF, wraps the finn-rtllib pwpolyf IP."""
+    """RTL variant of PWPolyF, on the kernel library's pwpolyf_axi."""
 
     def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
@@ -103,56 +102,34 @@ class PWPolyF_rtl(PWPolyF, RTLBackend):
         degree = self.get_nodeattr("degree")
         return _generate_coeffs_pkg_data(K, degree=degree, num_samples=num_samples)
 
-    def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
-        rtllib_dir = resources.join("rtllib", "pwpolyf/hdl/")
-        template_path = rtllib_dir + "pwpolyf_template_wrapper.v"
-        code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-
+    def get_wrapper_spec(
+        self, model: ModelWrapper, fpgapart: str, clk: float | None = None
+    ) -> WrapperSpec:
         pe = self.get_nodeattr("PE")
-        func = self.get_nodeattr("func")
-        topname = self.get_verilog_top_module_name()
+        return WrapperSpec(
+            "nonlin/pwpolyf_axi",
+            {"PE": pe, "FUNC": self.get_nodeattr("func")},
+            [
+                Stream("in0_V", "s_axis_input", pe * 32),
+                Stream("out0_V", "m_axis_output", pe * 32),
+            ],
+        )
 
-        self.set_nodeattr("gen_top_module", topname)
-
-        code_gen_dict = {
-            "$MODULE_NAME_AXI_WRAPPER$": topname,
-            "$TOP_MODULE$": topname,
-            "$PE$": str(pe),
-            "$FUNC$": '"%s"' % func,
-            "$IN_WIDTH$": str(pe * 32),
-            "$OUT_WIDTH$": str(pe * 32),
-        }
-
-        # apply code generation to wrapper template
-        with open(template_path, "r") as f:
-            template = f.read()
-        for key, value in code_gen_dict.items():
-            template = template.replace(key, str(value))
-        with open(os.path.join(code_gen_dir, topname + ".v"), "w") as f:
-            f.write(template)
-
-        # generate package with coefficients matching the node's K and degree
-        pkg_data = self._generate_coeffs_pkg()
+    def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
+        self.generate_wrapper(model, fpgapart, clk)
+        # pwpolyf imports its coefficients from the package pwpolyf_pkg, generated
+        # for the node's K and degree
+        code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
         with open(os.path.join(code_gen_dir, "pwpolyf_pkg.sv"), "w") as f:
-            f.write(pkg_data)
-
-        self.set_nodeattr("ipgen_path", code_gen_dir)
-        self.set_nodeattr("ip_path", code_gen_dir)
+            f.write(self._generate_coeffs_pkg())
 
     def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
+        """The generated coefficient package, then the library's sources of
+        pwpolyf_axi and the generated wrapper."""
+        pkg = "pwpolyf_pkg.sv"
         if abspath:
-            code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen") + "/"
-            rtllib_dir = resources.join("rtllib", "pwpolyf/hdl/")
-        else:
-            code_gen_dir = ""
-            rtllib_dir = ""
-
-        verilog_files = [
-            code_gen_dir + "pwpolyf_pkg.sv",
-            rtllib_dir + "pwpolyf.sv",
-            code_gen_dir + self.get_nodeattr("gen_top_module") + ".v",
-        ]
-        return verilog_files + fifo_rtl_files(abspath=abspath)
+            pkg = os.path.join(self.get_nodeattr("code_gen_dir_ipgen"), pkg)
+        return [pkg] + RTLBackend.get_rtl_file_list(self, abspath)
 
     def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         mode = self.get_nodeattr("exec_mode")
@@ -160,14 +137,3 @@ class PWPolyF_rtl(PWPolyF, RTLBackend):
             PWPolyF.execute_node(self, context, graph)
         elif mode == "rtlsim":
             RTLBackend.execute_node(self, context, graph)
-
-    def code_generation_ipi(self) -> list[str]:
-        """Constructs and returns the TCL for node instantiation in Vivado IPI."""
-        cmd = []
-        for f in self.get_rtl_file_list(abspath=True):
-            cmd.append("add_files -norecurse %s" % tcl_list(f))
-        cmd.append(
-            "create_bd_cell -type module -reference %s %s"
-            % (self.get_nodeattr("gen_top_module"), self.onnx_node.name)
-        )
-        return cmd
