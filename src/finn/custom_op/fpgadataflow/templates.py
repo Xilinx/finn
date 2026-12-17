@@ -351,7 +351,9 @@ add_files -norecurse [list "$finnlib_rtl/infra/demux.sv"]
 add_files -norecurse [list "$finnlib_rtl/infra/loop_control.sv"]
 add_files -norecurse [list "$finnlib_rtl/infra/address_config.sv"]
 add_files -norecurse [list "$finnlib_rtl/infra/axilite.sv"]
-add_files -norecurse "@TOP_VERILOG_FILE@"
+add_files -norecurse @TOP_VERILOG_FILES@
+add_files -norecurse [list "$finnlib_rtl/shape/vpc.sv"]
+add_files -norecurse [list "$finnlib_rtl/infra/loop_control_axi.sv"]
 
 @IP_GEN@
 

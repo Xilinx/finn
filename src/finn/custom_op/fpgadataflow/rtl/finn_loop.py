@@ -32,7 +32,7 @@ import numpy as np
 import numpy.typing as npt
 import os
 import shutil
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from onnx import GraphProto, NodeProto
 from pathlib import Path
 from qonnx.core.datatype import BaseDataType, DataType
@@ -57,8 +57,11 @@ from finn.util.launcher import run_tool
 from finn.util.mlo import DMA_DATA_BITS, N_OUTSTANDING_DMAS, mlo_set_select_bits
 from finn.util.rtl_wrapper import (
     AxiLite,
+    AxiMaster,
+    Bits,
     Signal,
     Stream,
+    Tie,
     WrapperSpec,
     emit_wrapper,
     file_names,
@@ -410,35 +413,68 @@ class FINNLoop(HWCustomOp, RTLBackend):
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
         self.generate_hdl_stream_tap()
         self.generate_params(model, code_gen_dir, fpgapart)
-        code_gen_dict: dict[str, Sequence[str]] = {}
-        code_gen_dict["$LOOP_CONTROL_WRAPPER_NAME$"] = [f"{self.onnx_node.name}_loop_cont_wrapper"]
-        code_gen_dict["$N_MAX_LAYERS$"] = (str(self.get_nodeattr("iteration")),)
-        code_gen_dict["$N_LAYERS$"] = [str(self.get_nodeattr("iteration"))]
-        code_gen_dict["$ELEM_BITS$"] = [str(self.get_input_datatype(0).bitwidth())]
-        code_gen_dict["$ILEN_BITS$"] = [str(self.get_instream_width(0))]
-        code_gen_dict["$OLEN_BITS$"] = [str(self.get_outstream_width(0))]
-        code_gen_dict["$DATA_BITS$"] = [str(self.dma_data_bits())]
-        code_gen_dict["$N_OUTSTANDING_DMAS$"] = [str(N_OUTSTANDING_DMAS)]
-        # Intermediate frame address offset
-        code_gen_dict["$ADDRESS_OFFSET$"] = [str(self.get_nodeattr("address_offset"))]
+        self.generate_wrapper(model, fpgapart, clk)
+        # The loop's IP is its block design, built later by ipgen_singlenode_code.
+        self.set_nodeattr("ipgen_path", "")
+        self.set_nodeattr("ip_path", "")
+        self.set_nodeattr("gen_top_module", "")
+        self.set_nodeattr("gen_kernel", "")
 
-        input_elements = int(np.prod(self.get_normal_input_shape(0)))
-        code_gen_dict["$INPUT_ELEMS$"] = [str(input_elements)]
+    def get_verilog_top_module_name(self) -> str:
+        return f"{self.onnx_node.name}_loop_cont_wrapper"
 
-        template_path = resources.join("rtllib", "mlo/loop_control_wrapper.v")
-        with open(template_path, "r") as f:
-            template_wrapper = f.read()
-        for key, value in code_gen_dict.items():
-            # transform list into long string separated by '\n'
-            code_gen_line = "\n".join(value)
-            template_wrapper = template_wrapper.replace(key, code_gen_line)
-        if get_by_name(self.onnx_node.attribute, "address_offset") is not None:
-            template_wrapper = "`define HAS_BASE_ADDRESS\n" + template_wrapper
-        with open(
-            os.path.join(code_gen_dir, self.onnx_node.name + "_wrapper.v"),
-            "w",
-        ) as f:
-            f.write(template_wrapper)
+    def get_wrapper_spec(
+        self, model: ModelWrapper, fpgapart: str, clk: float | None = None
+    ) -> WrapperSpec:
+        ilen = self.get_instream_width(0)
+        olen = self.get_outstream_width(0)
+        has_base_address = get_by_name(self.onnx_node.attribute, "address_offset") is not None
+        return WrapperSpec(
+            "infra/loop_control_axi",
+            {
+                "FM_ELEMS": int(np.prod(self.get_normal_input_shape(0))),
+                "N_LAYERS": self.get_nodeattr("iteration"),
+                "ELEM_BITS": self.get_input_datatype(0).bitwidth(),
+                "ILEN_BITS": ilen,
+                "OLEN_BITS": olen,
+                "DATA_BITS": self.dma_data_bits(),
+                "N_OUTSTANDING_DMAS": N_OUTSTANDING_DMAS,
+                "ADDRESS_OFFSET": Bits(self.get_nodeattr("address_offset"), 64),
+                "HAS_BASE_ADDRESS": has_base_address,
+            },
+            [
+                AxiMaster(
+                    "m_axi_intermediate_frame",
+                    "m_axi_intermediate_frame",
+                    64,
+                    self.dma_data_bits(),
+                    lowercase=True,
+                ),
+                Stream("m_axis_core_in", "m_axis_core_in", ilen, pin_width=ilen, lowercase=True),
+                Stream("m_axis_core_in_fw_idx", "m_axis_core_in_fw_idx", 16, lowercase=True),
+                Stream("s_axis_core_out", "s_axis_core_out", olen, pin_width=olen, lowercase=True),
+                Stream("s_axis_core_out_fw_idx", "s_axis_core_out_fw_idx", 16, lowercase=True),
+                Stream("in0_V", "s_axis_input", ilen, pin_width=ilen, lowercase=True),
+                Stream("out0_V", "m_axis_output", olen, pin_width=olen, lowercase=True),
+                Signal("base_address", "base_address", 64)
+                if has_base_address
+                else Tie("base_address", 64),
+            ],
+        )
+
+    def get_wrapper_intf_names(self) -> dict[str, list[Any]]:
+        return {
+            "s_axis": [
+                ("s_axis_core_out", self.get_outstream_width(0)),
+                ("s_axis_core_out_fw_idx", 16),
+                ("in0_V", self.get_instream_width(0)),
+            ],
+            "m_axis": [
+                ("m_axis_core_in", self.get_instream_width(0)),
+                ("m_axis_core_in_fw_idx", 16),
+                ("out0_V", self.get_outstream_width(0)),
+            ],
+        }
 
     def generate_params(self, model: ModelWrapper, path: str, fpgapart: str | None = None) -> None:
         if get_by_name(self.onnx_node.attribute, "address_offset") is not None:
@@ -937,7 +973,6 @@ class FINNLoop(HWCustomOp, RTLBackend):
                     ]
                 )
         sourcefiles = st_verilog_files + finnlib.rtl_files("infra/stream_tap_axi")
-        sourcefiles += finnlib.rtl_files("shape/vpc")
         for f in sourcefiles:
             cmd += ["add_files -norecurse %s" % tcl_list(f)]
 
@@ -1447,8 +1482,13 @@ class FINNLoop(HWCustomOp, RTLBackend):
             "@SHARED_RTL@", "\n".join("add_files -norecurse " + tcl_list(f) for f in shared)
         )
         template = template.replace(
-            "@TOP_VERILOG_FILE@",
-            f"{self.get_nodeattr('code_gen_dir_ipgen')}/{self.onnx_node.name}_wrapper.v",
+            "@TOP_VERILOG_FILES@",
+            tcl_list(
+                *[
+                    os.path.join(code_gen_dir, name)
+                    for name in file_names(self.get_verilog_top_module_name())
+                ]
+            ),
         )
         tcl_file = open(os.path.join(vivado_stitch_proj_dir, "make_loop_ip.tcl"), "w")
         tcl_file.write(template)

@@ -35,6 +35,7 @@ from finn.transformation.fpgadataflow.minimize_weight_bit_width import (
     MinimizeWeightBitWidth,
 )
 from finn.transformation.fpgadataflow.prepare_cppsim import PrepareCppSim
+from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.util.basic import (
     get_dsp_block,
@@ -1617,6 +1618,59 @@ def test_finnloop_end2end_mlo_ddr(
         stage_hw_deployment(tmp_output_dir + "/deploy", board, model_title, x, y_ref)
 
     robust_rmtree(tmp_output_dir)
+
+
+@pytest.mark.fpgadataflow
+def test_finnloop_prepare_ip_leaves_block_design_unbuilt(tmp_path, monkeypatch):
+    monkeypatch.setenv("FINN_BUILD_DIR", str(tmp_path))
+    body = helper.make_graph(
+        [
+            helper.make_node(
+                "StreamingFIFO_rtl",
+                ["body_in"],
+                ["body_out"],
+                name="fifo",
+                domain="finn.custom_op.fpgadataflow.rtl",
+                backend="fpgadataflow",
+                depth=2,
+                folded_shape=[1, 4, 1],
+                normal_shape=[1, 4],
+                dataType="INT8",
+            )
+        ],
+        "body",
+        [create_tensor_info("body_in", [1, 4])],
+        [create_tensor_info("body_out", [1, 4])],
+    )
+    loop = helper.make_node(
+        "FINNLoop",
+        ["inp"],
+        ["out"],
+        name="loop",
+        domain="finn.custom_op.fpgadataflow.rtl",
+        backend="fpgadataflow",
+        body=body,
+        iteration=2,
+        inputDataType="INT8",
+        outputDataType="INT8",
+    )
+    model = ModelWrapper(
+        qonnx_make_model(
+            helper.make_graph(
+                [loop],
+                "model",
+                [create_tensor_info("inp", [1, 4])],
+                [create_tensor_info("out", [1, 4])],
+            )
+        )
+    )
+    model = model.transform(PrepareIP("xc7z020clg400-1", 5.0))
+    inst = getCustomOp(model.graph.node[0])
+    assert inst.get_nodeattr("code_gen_dir_ipgen") != ""
+    assert inst.get_nodeattr("ipgen_path") == ""
+    assert inst.get_nodeattr("ip_path") == ""
+    assert inst.get_nodeattr("gen_top_module") == ""
+    assert inst.get_nodeattr("gen_kernel") == ""
 
 
 def _thresholding_rtl(name, inp, outp, thresh, pe, idt):
