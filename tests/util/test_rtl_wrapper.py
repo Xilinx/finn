@@ -4,13 +4,16 @@
 """Verilog wrappers of the kernel library's canonical tops, rendered from data.
 
 The wrappers here are of real tops of the kernel library (the finnlib resource):
-each is checked name by name against the top's own declaration, every port
-connected and every parameter one the top declares, those without a default given.
+each is checked against the top's own declaration, every port connected in its
+direction and at the width the top declares for the wrapper's generics, and every
+parameter one the top declares, those without a default given.
 """
 import pytest
 
 import numpy as np
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
 from onnx import helper
 from pathlib import Path
 
@@ -58,27 +61,161 @@ def _items(text: str) -> list[str]:
     return [i.strip() for i in items if i.strip()]
 
 
-def _declared(kernel: str) -> tuple[dict[str, bool], dict[str, str]]:
-    """A canonical top's parameters (name: has a default) and ports (name: direction),
-    read from its source in the library."""
+# SystemVerilog constant expressions of the tops' headers, evaluated here as the
+# language defines them for the integers they use.
+_TOKEN = re.compile(
+    r"\s*(\d*'[sS]?[bBoOdDhH][0-9a-fA-F_]+|\d[\d_]*|int'|\$?[A-Za-z_]\w*"
+    r"|\*\*|<<|>>|<=|>=|==|!=|&&|\|\||[-+*/%()?:<>!~])"
+)
+_BINARY = {"||": 1, "&&": 2, "==": 3, "!=": 3, "<": 4, "<=": 4, ">": 4, ">=": 4}
+_BINARY |= {"<<": 5, ">>": 5, "+": 6, "-": 6, "*": 7, "/": 7, "%": 7, "**": 8}
+
+
+def _apply(op: str, a: int, b: int) -> int:
+    if op in ("/", "%"):
+        q = abs(a) // abs(b) * (1 if (a < 0) == (b < 0) else -1)  # truncated
+        return q if op == "/" else a - q * b
+    return int(
+        {
+            "||": lambda: bool(a or b),
+            "&&": lambda: bool(a and b),
+            "==": lambda: a == b,
+            "!=": lambda: a != b,
+            "<": lambda: a < b,
+            "<=": lambda: a <= b,
+            ">": lambda: a > b,
+            ">=": lambda: a >= b,
+            "<<": lambda: a << b,
+            ">>": lambda: a >> b,
+            "+": lambda: a + b,
+            "-": lambda: a - b,
+            "*": lambda: a * b,
+            "**": lambda: a**b,
+        }[op]()
+    )
+
+
+def _evaluate(text: str, name: Callable[[str], int]) -> int:
+    """The value of a constant expression, its identifiers' values by ``name``."""
+    text = text.strip()
+    tokens, i = [], 0
+    while i < len(text):
+        m = _TOKEN.match(text, i)
+        assert m, "cannot read %r" % text[i:]
+        tokens.append(m.group(1))
+        i = m.end()
+    pos = 0
+
+    def take(expected: str | None = None) -> str:
+        nonlocal pos
+        token = tokens[pos]
+        assert expected is None or token == expected, (expected, text)
+        pos += 1
+        return token
+
+    def peek() -> str | None:
+        return tokens[pos] if pos < len(tokens) else None
+
+    def ternary() -> int:
+        cond = binary(1)
+        if peek() != "?":
+            return cond
+        take("?")
+        a = ternary()
+        take(":")
+        b = ternary()
+        return a if cond else b
+
+    def binary(least: int) -> int:
+        value = unary()
+        while (op := peek()) in _BINARY and _BINARY[op] >= least:
+            take()
+            value = _apply(op, value, binary(_BINARY[op] + (op != "**")))
+        return value
+
+    def unary() -> int:
+        token = take()
+        if token in ("-", "+", "!", "~"):
+            v = unary()
+            return {"-": -v, "+": v, "!": int(not v), "~": ~v}[token]
+        if token in ("(", "int'"):
+            if token == "int'":
+                take("(")
+            v = ternary()
+            take(")")
+            return v
+        if token == "$clog2":
+            take("(")
+            v = ternary()
+            take(")")
+            return max(0, (v - 1).bit_length())
+        if "'" in token:
+            size, literal = token.split("'")
+            literal = literal.lstrip("sS")
+            return int(
+                literal[1:].replace("_", ""), {"b": 2, "o": 8, "d": 10, "h": 16}[literal[0].lower()]
+            )
+        if token[0].isdigit():
+            return int(token.replace("_", ""))
+        return name(token)
+
+    value = ternary()
+    assert pos == len(tokens), "left over in %r" % text
+    return value
+
+
+@dataclass
+class _Top:
+    """A canonical top's header: its parameters (name: default or None), the
+    localparams of its header (name: expression) and its ports (name: direction
+    and packed ranges)."""
+
+    params: dict[str, str | None]
+    local: dict[str, str]
+    ports: dict[str, tuple[str, list[tuple[str, str]]]]
+
+    def widths(self, given: dict[str, str]) -> dict[str, tuple[str, int]]:
+        """Each port's direction and width, for the parameters given (as rendered)."""
+        values: dict[str, int] = {}
+
+        def name(n: str) -> int:
+            if n not in values:
+                text = given.get(n, self.params.get(n) or self.local.get(n))
+                assert text is not None, "%s has no value" % n
+                values[n] = _evaluate(text, name)
+            return values[n]
+
+        result = {}
+        for port, (direction, ranges) in self.ports.items():
+            width = 1
+            for msb, lsb in ranges:
+                width *= abs(_evaluate(msb, name) - _evaluate(lsb, name)) + 1
+            result[port] = (direction, width)
+        return result
+
+
+def _declared(kernel: str) -> _Top:
+    """A canonical top's header, read from its source in the library."""
     module = kernel.rsplit("/", 1)[1]
     text = Path(finnlib.rtl_root(), kernel + ".sv").read_text()
     text = re.sub(r"/\*.*?\*/", "", re.sub(r"//[^\n]*", "", text), flags=re.S)
     i = text.index("module %s" % module) + len("module %s" % module)
-    params: dict[str, bool] = {}
+    top = _Top({}, {}, {})
     if text[i:].lstrip().startswith("#"):
         inner, i = _balanced(text, text.index("(", i))
         for item in _items(inner):
-            if item.startswith("localparam"):
-                continue
-            decl = re.sub(r"\[[^\]]*\]", "", item.split("=")[0])
-            params[_IDENT.findall(decl)[-1]] = "=" in item
+            decl, _, default = item.partition("=")
+            name = _IDENT.findall(re.sub(r"\[[^\]]*\]", "", decl))[-1]
+            if decl.startswith("localparam"):
+                top.local[name] = default
+            else:
+                top.params[name] = default or None
     inner, _ = _balanced(text, text.index("(", i))
-    ports = {}
     for item in _items(inner):
+        ranges = re.findall(r"\[([^\]:]*):([^\]]*)\]", item)
         decl = re.sub(r"\[[^\]]*\]", "", item)
-        ports[_IDENT.findall(decl)[-1]] = decl.split()[0]
-    return params, ports
+        top.ports[_IDENT.findall(decl)[-1]] = (decl.split()[0], ranges)
+    return top
 
 
 def _instance(wrapper: Wrapper) -> tuple[set[str], set[str]]:
@@ -89,13 +226,21 @@ def _instance(wrapper: Wrapper) -> tuple[set[str], set[str]]:
 
 
 def _check(wrapper: Wrapper) -> None:
-    """The wrapper instantiates its kernel's top as the top declares itself."""
-    params, ports = _declared(wrapper.kernel)
+    """The wrapper instantiates its kernel's top as the top declares itself: the
+    parameters, and every port, connected in its direction at its width."""
+    top = _declared(wrapper.kernel)
     assigned, connected = _instance(wrapper)
-    assert assigned <= set(params), "parameters the top lacks: %s" % (assigned - set(params))
-    required = {p for p, default in params.items() if not default}
+    params = set(top.params)
+    assert assigned <= params, "parameters the top lacks: %s" % (assigned - params)
+    required = {p for p, default in top.params.items() if default is None}
     assert required <= assigned, "parameters left without a value: %s" % (required - assigned)
-    assert connected == set(ports), "ports %s" % (connected ^ set(ports))
+    assert connected == set(top.ports), "ports %s" % (connected ^ set(top.ports))
+    # the values the core gives outside any macro, or under one where only that sets it
+    given = {n: v for g in wrapper.sim_generics.values() for n, v in g.items()}
+    widths = top.widths(given | wrapper.generics)
+    bound = [(p.port, p.output, p.top_width) for p in wrapper.pins if p.port is not None]
+    for port, output, width in bound:
+        assert widths[port] == ("output" if output else "input", width), (port, widths[port])
 
 
 # ----------------------------------------------------------------------------
@@ -214,14 +359,15 @@ def test_a_stream_states_its_direction_where_its_name_does_not():
         {"VERSION": 2, "K": 4, "N": 4, "C": 6, "PE": 3, "SHIFT_MIN": 0, "SHIFT_MAX": 20},
         [
             Stream("in0_V", "s_axis", 12, top_width=16),
-            Stream("s_params_V", "s_params", 171, top_width=176, output=False),
+            # a lane of scale 25, shift 5 (0..20) and bias 29 bits, for each of 3 PEs
+            Stream("s_params_V", "s_params", 177, top_width=184, output=False),
             Stream("out0_V", "m_axis", 12, top_width=16),
         ],
     )
     _check(w)
-    assert w.ports[1] == Port("s_params_V", "s_axis", "s_params", 171, 176)
+    assert w.ports[1] == Port("s_params_V", "s_axis", "s_params", 177, 184)
     top = w.files["rq_0.v"]
-    assert "input [175:0] s_params_V_TDATA," in top and "output s_params_V_TREADY," in top
+    assert "input [183:0] s_params_V_TDATA," in top and "output s_params_V_TREADY," in top
     assert '"ASSOCIATED_BUSIF in0_V:s_params_V:out0_V, ' in top
     assert ".s_params_tdata(s_params_V_TDATA)" in w.files["rq_0_core.sv"]
 
@@ -266,8 +412,10 @@ def test_axilite_and_the_doubled_clock():
         | {"RAM_STYLE": "auto", "PUMPED_MEMORY": False, "HIGH_PERFORMANCE": True},
         [
             Clk2x(),
-            AxiLite(addr_width=10),
-            Stream("s_axis_0", "s_axis_set", 1, lowercase=True),
+            # 64 entries of two words: 7 bits of word address, 2 of byte
+            AxiLite(addr_width=9),
+            # one bit of set index, rounded to a byte by the top
+            Stream("s_axis_0", "s_axis_set", 1, top_width=8, lowercase=True),
             Stream("m_axis_0", "m_axis_output", 36, top_width=40, lowercase=True),
         ],
     )
@@ -275,9 +423,9 @@ def test_axilite_and_the_doubled_clock():
     core, top = w.files["ms_0_core.sv"], w.files["ms_0.v"]
     assert '"ASSOCIATED_BUSIF s_axilite:s_axis_0:m_axis_0, ASSOCIATED_RESET ap_rst_n"' in top
     assert "input ap_clk2x," in top and ".ap_clk2x(ap_clk2x)" in core
-    assert "input [9:0] s_axilite_AWADDR," in top and "input [2:0] s_axilite_ARPROT," in top
+    assert "input [8:0] s_axilite_AWADDR," in top and "input [2:0] s_axilite_ARPROT," in top
     assert "input [7:0] s_axis_0_tdata," in top and "output [39:0] m_axis_0_tdata" in top
-    assert ".s_axis_set_tdata(s_axis_0_tdata[0:0])" in core
+    assert ".s_axis_set_tdata(s_axis_0_tdata)" in core
     assert [p.kind for p in w.ports] == ["clk2x", "axilite", "s_axis", "m_axis"]
 
 
