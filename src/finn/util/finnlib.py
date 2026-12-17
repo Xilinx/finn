@@ -32,19 +32,22 @@ def rtl_root() -> str:
 
 
 def load_module(relpath: str) -> ModuleType:
-    """Import a Python module of the library by its path below ``rtl/``.
+    """Import a Python script of the library by its path below ``rtl/``.
 
     The library's scripts are not a package; they import their siblings by bare
     name (``import compressor_sched``). A script is imported under its own bare
     name with its directory searched first, so a script and the siblings it imports
-    are each loaded once. A different module of the same name refuses the import.
+    are each loaded once per process. A script loaded before from another copy of
+    the library (another root) is that module again if its file is the same, byte
+    for byte; a different module of the same name refuses the import.
     """
     path = os.path.realpath(os.path.join(rtl_root(), relpath))
     name = os.path.splitext(os.path.basename(path))[0]
     loaded = sys.modules.get(name)
     if loaded is not None:
-        if os.path.realpath(getattr(loaded, "__file__", None) or "") != path:
-            raise ImportError(f"Module {name} is not the kernel library's {path}")
+        origin = os.path.realpath(getattr(loaded, "__file__", None) or "")
+        if origin != path and not _same_file(origin, path):
+            raise ImportError(f"Module {name} ({origin}) is not the kernel library's {path}")
         return loaded
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
@@ -62,11 +65,40 @@ def load_module(relpath: str) -> ModuleType:
     return module
 
 
+def _same_file(a: str, b: str) -> bool:
+    if not os.path.isfile(a):
+        return False
+    with open(a, "rb") as fa, open(b, "rb") as fb:
+        return fa.read() == fb.read()
+
+
+# The reader of each library root, by its path: it lists paths below its own root.
+_readers: dict[str, ModuleType] = {}
+
+
+def _reader() -> ModuleType:
+    """The library's reader, ``rtl/abc_reader.py``, loaded once per root under a
+    private name (it imports nothing of the library's own)."""
+    path = os.path.realpath(os.path.join(rtl_root(), "abc_reader.py"))
+    reader = _readers.get(path)
+    if reader is None:
+        spec = importlib.util.spec_from_file_location(
+            "_finnlib_abc_reader_%d" % len(_readers), path
+        )
+        if spec is None or spec.loader is None:
+            raise ImportError(f"Cannot load {path} from the kernel library")
+        reader = importlib.util.module_from_spec(spec)
+        # registered while it runs: its dataclasses look their module up by name
+        sys.modules[spec.name] = reader
+        spec.loader.exec_module(reader)
+        _readers[path] = reader
+    return reader
+
+
 def sources(kernel: str) -> list[tuple[str, SourceKind]]:
     """The sources of a kernel and how each is read, dependencies first, as the
-    library's reader lists them. Paths are absolute."""
-    reader = load_module("abc_reader.py")
-    return [(str(s.path), cast(SourceKind, s.kind)) for s in reader.sources(kernel)]
+    library's reader lists them. Paths are absolute, below the current root."""
+    return [(str(s.path), cast(SourceKind, s.kind)) for s in _reader().sources(kernel)]
 
 
 def rtl_files(kernel: str) -> list[str]:
