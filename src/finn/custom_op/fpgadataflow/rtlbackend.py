@@ -28,14 +28,16 @@
 
 import numpy as np
 import os
-from abc import ABC, abstractmethod
+from abc import ABC
 from onnx import GraphProto
 from qonnx.core.modelwrapper import ModelWrapper
 from typing import TYPE_CHECKING, Any
 
 from finn import xsi
-from finn.util.basic import make_build_dir
+from finn.util import finnlib
+from finn.util.basic import make_build_dir, tcl_list
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
+from finn.util.rtl_wrapper import Wrapper, WrapperSpec, emit_wrapper, file_names
 
 # loads finn_xsi on first use; raises with xsi.unavailable_reason() if it cannot
 finnxsi = xsi
@@ -50,18 +52,72 @@ else:
 class RTLBackend(ABC, BackendHost):
     """RTLBackend class all custom ops that correspond to a module in finn-rtllib
     are using functionality of. Contains different functions every RTL
-    custom node should have. Some as abstract methods, these have to be filled
-    when writing a new RTL custom op node."""
+    custom node should have.
+
+    A node that instantiates a canonical top of the kernel library states its
+    kernel, generics and port map as data in get_wrapper_spec; generate_hdl,
+    get_rtl_file_list and code_generation_ipi then render, list and instantiate
+    its wrapper. A node with HDL of its own overrides those three instead."""
 
     def get_nodeattr_types(self) -> dict[str, Any]:
         return {
             # attribute to save top module name - not user configurable
             "gen_top_module": ("s", False, ""),
+            # the library kernel the generated wrapper instantiates - not user configurable
+            "gen_kernel": ("s", False, ""),
         }
 
-    @abstractmethod
+    def get_wrapper_spec(self, model: ModelWrapper, fpgapart: str) -> WrapperSpec:
+        """The node's kernel of the library, its generics and its port map, which
+        generate_hdl renders into the node's Verilog top (finn.util.rtl_wrapper)."""
+        raise NotImplementedError("%s has no wrapper of a library kernel" % self.onnx_node.op_type)
+
     def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
-        pass
+        """Write the node's Verilog top and its core from get_wrapper_spec."""
+        self.generate_wrapper(model, fpgapart)
+
+    def generate_wrapper(self, model: ModelWrapper, fpgapart: str) -> Wrapper:
+        """Render the wrapper of get_wrapper_spec into code_gen_dir_ipgen, record
+        its top and kernel in the node and return what was written."""
+        spec = self.get_wrapper_spec(model, fpgapart)
+        topname = self.get_verilog_top_module_name()
+        wrapper = emit_wrapper(
+            topname,
+            spec.kernel,
+            spec.generics,
+            spec.ports,
+            spec.sim_generics,
+            ifdef_generics=spec.ifdef_generics,
+        )
+        self._check_wrapper_streams(wrapper)
+        code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
+        for name, text in wrapper.files.items():
+            with open(os.path.join(code_gen_dir, name), "w") as f:
+                f.write(text)
+        # save top module name so we can refer to it after this node has been renamed
+        # (e.g. by GiveUniqueNodeNames(prefix) during MakeZynqProject)
+        self.set_nodeattr("gen_top_module", topname)
+        self.set_nodeattr("gen_kernel", spec.kernel)
+        # set ipgen_path and ip_path so that HLS-Synth transformation
+        # and stich_ip transformation do not complain
+        self.set_nodeattr("ipgen_path", code_gen_dir)
+        self.set_nodeattr("ip_path", code_gen_dir)
+        return wrapper
+
+    def _check_wrapper_streams(self, wrapper: Wrapper) -> None:
+        """The wrapper's streams are the node's interfaces, at their widths."""
+        intf = self.get_verilog_top_module_intf_names()
+        declared = {
+            (kind, name, width) for kind in ("s_axis", "m_axis") for name, width in intf[kind]
+        }
+        rendered = {
+            (p.kind, p.pin, p.pin_width) for p in wrapper.ports if p.kind in ("s_axis", "m_axis")
+        }
+        if declared != rendered:
+            raise ValueError(
+                "%s: the wrapper's streams %s are not the node's interfaces %s"
+                % (self.onnx_node.name, sorted(rendered), sorted(declared))
+            )
 
     def prepare_rtlsim(self, behav: bool | None = False) -> None:
         """Creates a xsi emulation library for the RTL code generated
@@ -83,14 +139,27 @@ class RTLBackend(ABC, BackendHost):
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
         return [code_gen_dir]
 
-    @abstractmethod
     def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
-        """Returns list of rtl files. Needs to be filled by each node."""
-        pass
+        """Returns list of rtl files: the library kernel's sources and the
+        generated wrapper. A node without a wrapper of a library kernel lists its own."""
+        kernel = self.get_nodeattr("gen_kernel")
+        topname = self.get_nodeattr("gen_top_module")
+        if kernel == "" or topname == "":
+            raise RuntimeError("%s: generate_hdl has not run" % self.onnx_node.name)
+        code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
+        files = finnlib.rtl_files(kernel) + [
+            os.path.join(code_gen_dir, name) for name in file_names(topname)
+        ]
+        return files if abspath else [os.path.basename(f) for f in files]
 
-    @abstractmethod
     def code_generation_ipi(self) -> list[str]:
-        pass
+        """Tcl commands that add the node's RTL files and instantiate its top."""
+        cmd = ["add_files -norecurse %s" % tcl_list(f) for f in self.get_rtl_file_list(True)]
+        cmd.append(
+            "create_bd_cell -type module -reference %s %s"
+            % (self.get_nodeattr("gen_top_module"), self.onnx_node.name)
+        )
+        return cmd
 
     def code_generation_ipgen(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
         self.generate_hdl(model, fpgapart, clk)
