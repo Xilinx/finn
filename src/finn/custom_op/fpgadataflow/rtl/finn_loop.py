@@ -538,14 +538,15 @@ class FINNLoop(HWCustomOp, RTLBackend):
                             for line in infile:
                                 outfile.write(line)
                         os.remove(memblock_file)
-                # Point the ipgen memstream wrapper at the concatenated .dat file.
+                # Point the ipgen memstream wrapper at the concatenated .dat file
+                # (its INIT_FILE generic, in the wrapper's core).
                 # Adapted from transformations.fpgadataflow.replace_verilog_relpaths
                 param_customop = getCustomOp(param_node)
                 ipgen_path = param_customop.get_nodeattr("code_gen_dir_ipgen")
                 if ipgen_path is not None and os.path.isdir(ipgen_path):
                     for dname, dirs, files in os.walk(ipgen_path):
                         for fname in files:
-                            if fname.endswith("_memstream_wrapper.v"):
+                            if fname.endswith("_memstream_wrapper_core.sv"):
                                 fpath = os.path.join(dname, fname)
                                 with open(fpath, "r") as f:
                                     s = f.read()
@@ -592,14 +593,15 @@ class FINNLoop(HWCustomOp, RTLBackend):
                                             outfile.write(hex(pad_val)[2:].zfill(hex_len) + "\n")
                                 os.remove(iter_file)
 
-                # Replace the path for the dat files in the ipgen files
+                # Replace the path for the dat files in the ipgen files (the
+                # THRESHOLDS_PATH generic, in the wrapper's core)
                 # Adapted from transformations.fpgadataflow.replace_verilog_relpaths
                 param_customop = getCustomOp(param_node)
                 ipgen_path = param_customop.get_nodeattr("ipgen_path")
                 if ipgen_path is not None and os.path.isdir(ipgen_path):
                     for dname, dirs, files in os.walk(ipgen_path):
                         for fname in files:
-                            if fname.endswith(".v"):
+                            if fname.endswith((".v", ".sv")):
                                 fpath = os.path.join(dname, fname)
                                 with open(fpath, "r") as f:
                                     s = f.read()
@@ -629,8 +631,8 @@ class FINNLoop(HWCustomOp, RTLBackend):
         Each iteration emits a single ``params_memblock.dat`` (unified struct
         packing scale+tap+bias per PE lane); these are renamed per iteration,
         then concatenated (set i at offset i*DEPTH) into
-        ``params_memblock_id_{gid}.dat``. The single memstream wrapper's
-        ``$INIT_FILE$`` path is rewritten to point at the concatenated file.
+        ``params_memblock_id_{gid}.dat``. The INIT_FILE path of the single
+        memstream wrapper (in its core) is rewritten to the concatenated file.
         """
         iteration = self.get_nodeattr("iteration")
         inst = get_hw_custom_op(param_node)
@@ -673,12 +675,12 @@ class FINNLoop(HWCustomOp, RTLBackend):
                         outfile.write(line)
                 os.remove(memblock_file)
 
-        # Rewrite the memstream wrapper's $INIT_FILE$ path (Elementwise-style).
+        # Rewrite the INIT_FILE path in the memstream wrapper's core (Elementwise-style).
         ipgen_path = inst.get_nodeattr("code_gen_dir_ipgen")
         if ipgen_path is not None and os.path.isdir(ipgen_path):
             for dname, dirs, files in os.walk(ipgen_path):
                 for fname in files:
-                    if fname.endswith("_params_memstream_wrapper.v"):
+                    if fname.endswith("_params_memstream_wrapper_core.sv"):
                         fpath = os.path.join(dname, fname)
                         with open(fpath, "r") as f:
                             s = f.read()
