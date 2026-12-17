@@ -14,13 +14,7 @@ from typing import TYPE_CHECKING, Any, SupportsInt
 from finn import resources
 from finn.custom_op.fpgadataflow.requant import Requant
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
-from finn.util.basic import (
-    DSP_VERSIONS,
-    fifo_rtl_files,
-    make_build_dir,
-    resolve_dsp_block,
-    tcl_list,
-)
+from finn.util.basic import DSP_VERSIONS, make_build_dir, resolve_dsp_block, tcl_list
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 from finn.util.mlo import mlo_set_select_bits
 from finn.util.rtl_wrapper import Stream, WrapperSpec, byte_width
@@ -330,17 +324,11 @@ class Requant_rtl(Requant, RTLBackend):
 
         self._dsp_version(fpgapart)  # check against, or record, the target part
         mem_mode = self.get_nodeattr("mem_mode")
-        if mem_mode == "internal_embedded":
-            self.generate_wrapper(model, fpgapart, clk)
-        elif mem_mode == "internal_decoupled":
-            self._generate_hdl_decoupled(model, fpgapart, clk, code_gen_dir)
-        else:
+        if mem_mode not in ("internal_embedded", "internal_decoupled"):
             raise ValueError(f"{self.onnx_node.name}: unsupported mem_mode {mem_mode}.")
-
-        # set ipgen_path and ip_path so that HLS-Synth transformation
-        # and stitch ip transformation do not complain
-        self.set_nodeattr("ipgen_path", code_gen_dir)
-        self.set_nodeattr("ip_path", code_gen_dir)
+        self.generate_wrapper(model, fpgapart, clk)
+        if mem_mode == "internal_decoupled":
+            self._generate_params_memstream(model, fpgapart, clk, code_gen_dir)
 
     def _param_arrays(self, model: ModelWrapper) -> tuple[np.ndarray, np.ndarray]:
         """The node's scale and bias, broadcast to all channels if scalar, in the
@@ -364,15 +352,20 @@ class Requant_rtl(Requant, RTLBackend):
     ) -> WrapperSpec:
         """Embedded mode: scale and bias constant-folded into the datapath as the
         [PE][CF] shortreal arrays of requant_axi (integer input) or requantf_axi
-        (FLOAT32 input, which applies the round/sign bias adjustment itself)."""
+        (FLOAT32 input, which applies the round/sign bias adjustment itself).
+        Decoupled mode: the core of the node's hierarchy, see
+        _decoupled_wrapper_spec."""
         pe = self.get_nodeattr("PE")
         num_channels = self.get_nodeattr("NumChannels")
         idt = self.get_input_datatype(0)
         odt = self.get_output_datatype()
         n = odt.bitwidth()  # Output precision
-        scales, biases = self._param_arrays(model)
         out = Stream("out0_V", "m_axis", pe * n, top_width=byte_width(pe * n))
 
+        if self.get_nodeattr("mem_mode") == "internal_decoupled":
+            return self._decoupled_wrapper_spec(model, fpgapart, out)
+
+        scales, biases = self._param_arrays(model)
         if idt == "FLOAT32":
             return WrapperSpec(
                 "nonlin/requantf_axi",
@@ -404,67 +397,86 @@ class Requant_rtl(Requant, RTLBackend):
             [Stream("in0_V", "s_axis", pe * k, top_width=byte_width(pe * k)), out],
         )
 
-    def _generate_hdl_decoupled(
-        self, model: ModelWrapper, fpgapart: str, clk: float, code_gen_dir: str
-    ) -> None:
-        """Decoupled mode: stream params from a unified param memstream.
+    def _decoupled_wrapper_spec(
+        self, model: ModelWrapper, fpgapart: str, out: Stream
+    ) -> WrapperSpec:
+        """Decoupled mode: the core of the node's hierarchy, which takes its
+        parameters on the stream s_params_V from the unified param memstream.
 
-        Integer input: the float->fixed-point decomposition is done in Python
-        (``decompose_params``); the per-channel words are packed into a single
-        struct-based stream and the core is elaborated with the worst-case
-        SHIFT_MIN/SHIFT_MAX window instead of embedded params.
+        Integer input (requant_axi_decoupled): the float->fixed-point
+        decomposition is done in Python (``decompose_params``); the per-channel
+        words are packed into a single struct-based stream and the core is
+        elaborated with the worst-case SHIFT_MIN/SHIFT_MAX window instead of
+        embedded params.
 
-        FLOAT32 input (requantf): the stream carries one raw FP32 SCALE/BIAS pair
-        per lane (PE*64). Only the template substitution + rtllib_dir fork here;
-        the memstream generation, param packing and IPI wiring are the same
-        shared, port-name-driven code path as the integer decoupled variant.
+        FLOAT32 input (requantf_axi_decoupled): the stream carries one raw FP32
+        SCALE/BIAS pair per lane (PE*64).
         """
         info = self._derive_decoupled_widths(model, fpgapart)
+        pe = self.get_nodeattr("PE")
+        num_channels = self.get_nodeattr("NumChannels")
+        idt = self.get_input_datatype(0)
+        odt = self.get_output_datatype()
+        params = Stream(
+            "s_params_V",
+            "s_params",
+            pe * info["params_lane_width"],
+            top_width=info["params_stream_width"],
+            output=False,
+        )
 
+        if idt == "FLOAT32":
+            return WrapperSpec(
+                "nonlin/requantf_axi_decoupled",
+                {
+                    "N": odt.bitwidth(),
+                    "C": num_channels,
+                    "PE": pe,
+                    "SIGNED_OUT": odt.signed(),
+                },
+                [Stream("in0_V", "s_axis", pe * 32), params, out],
+            )
+
+        k = idt.bitwidth()
+        return WrapperSpec(
+            "nonlin/requant_axi_decoupled",
+            {
+                "VERSION": info["version"],
+                "K": k,
+                "N": odt.bitwidth(),
+                "C": num_channels,
+                "PE": pe,
+                "SHIFT_MIN": info["shift_min"],
+                "SHIFT_MAX": info["shift_max"],
+                "SIGNED_OUT": odt.signed(),
+                "SIGNED_IN": idt.signed(),
+            },
+            [Stream("in0_V", "s_axis", pe * k, top_width=byte_width(pe * k)), params, out],
+        )
+
+    def get_wrapper_intf_names(self) -> dict[str, list[Any]]:
+        """In decoupled mode the wrapper is the core inside the node's hierarchy:
+        the data streams and the parameter stream s_params_V, whose width only the
+        spec knows (an integer input's shift window comes from the node's scale
+        and bias). The set-select stream of MLO mode (in1_V) feeds the
+        hierarchy's param memstream, not the core."""
+        intf_names = self.get_verilog_top_module_intf_names()
+        if self.get_nodeattr("mem_mode") == "internal_decoupled":
+            intf_names["s_axis"] = [
+                ("in0_V", self.get_instream_width_padded(0)),
+                ("s_params_V", None),
+            ]
+        return intf_names
+
+    def _generate_params_memstream(
+        self, model: ModelWrapper, fpgapart: str, clk: float, code_gen_dir: str
+    ) -> None:
+        """Decoupled mode: the parameters of the core's s_params_V stream, for the
+        unified param memstream of the node's hierarchy and for standalone rtlsim."""
+        info = self._derive_decoupled_widths(model, fpgapart)
         pe = self.get_nodeattr("PE")
         num_channels = self.get_nodeattr("NumChannels")
         cf = num_channels // pe
-        n = self.get_output_datatype().bitwidth()
-
-        top_module_name = self.get_verilog_top_module_name()
-        odt = self.get_output_datatype()
-
-        if self.get_input_datatype(0) == "FLOAT32":
-            rtllib_dir = resources.join("rtllib", "requantf/hdl/nonlin/")
-            template_name = "requantf_wrapper_decoupled_template.v"
-            subst = {
-                "$TOP_MODULE_NAME$": top_module_name,
-                "$N$": str(n),
-                "$C$": str(num_channels),
-                "$PE$": str(pe),
-                "$SIGNED_OUT$": str(int(odt.signed())),
-            }
-        else:
-            idt = self.get_input_datatype(0)
-            rtllib_dir = resources.join("rtllib", "requant/hdl/")
-            template_name = "requant_wrapper_decoupled_template.v"
-            subst = {
-                "$TOP_MODULE_NAME$": top_module_name,
-                "$VERSION$": str(info["version"]),
-                "$K$": str(idt.bitwidth()),
-                "$N$": str(n),
-                "$C$": str(num_channels),
-                "$PE$": str(pe),
-                "$SHIFT_MIN$": str(info["shift_min"]),
-                "$SHIFT_MAX$": str(info["shift_max"]),
-                "$SIGNED_OUT$": str(int(odt.signed())),
-                "$SIGNED_IN$": str(int(idt.signed())),
-            }
-
-        # Verilog wrapper (.v) for IP packaging
-        with open(rtllib_dir + template_name, "r") as f:
-            v_code = f.read()
-        for key, val in subst.items():
-            v_code = v_code.replace(key, val)
-        with open(os.path.join(code_gen_dir, top_module_name + ".v"), "w") as f:
-            f.write(v_code)
-
-        self.set_nodeattr("gen_top_module", top_module_name)
 
         # Emit memstream init file (.dat) via the shared generate_params path,
         # plus the packed words as .npy for standalone rtlsim.
@@ -486,43 +498,6 @@ class Requant_rtl(Requant, RTLBackend):
             init_file=os.path.join(code_gen_dir, "params_memblock.dat"),
             ram_style="auto",
         )
-
-    def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
-        """Return list of RTL files needed for this node."""
-        code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-
-        top_module = self.get_nodeattr("gen_top_module")
-        if top_module == "":
-            top_module = self.get_verilog_top_module_name()
-
-        decoupled = self.get_nodeattr("mem_mode") == "internal_decoupled"
-
-        if not decoupled:
-            # embedded: the library's sources of the top and the generated wrapper
-            return RTLBackend.get_rtl_file_list(self, abspath)
-        if self.get_input_datatype(0) == "FLOAT32":
-            # requantf core (DSPFP32 via fmaf); Versal only.
-            rtllib_dir = resources.join("rtllib", "requantf/hdl/")
-            rtl_files = [
-                rtllib_dir + "nonlin/requantf_decoupled.sv",
-                rtllib_dir + "nonlin/requantf_axi_decoupled.sv",
-                rtllib_dir + "arith/fmaf.sv",
-                # generated Verilog wrapper (directly instantiates the SV core)
-                os.path.join(code_gen_dir, top_module + ".v"),
-            ] + fifo_rtl_files()
-        else:
-            rtllib_dir = resources.join("rtllib", "requant/hdl/")
-            rtl_files = [
-                rtllib_dir + "requant_decoupled.sv",
-                rtllib_dir + "requant_axi_decoupled.sv",
-                # generated Verilog wrapper (directly instantiates the SV core)
-                os.path.join(code_gen_dir, top_module + ".v"),
-            ] + fifo_rtl_files()
-
-        if abspath:
-            return rtl_files
-        else:
-            return [os.path.basename(f) for f in rtl_files]
 
     def code_generation_ipi(self) -> list[str]:
         """Return the Vivado IPI Tcl commands that instantiate this node."""
