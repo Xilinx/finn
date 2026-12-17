@@ -22,6 +22,13 @@ from qonnx.util.basic import qonnx_make_model
 from typing import Any
 
 from finn.custom_op.fpgadataflow.rtl.crop_rtl import Crop_rtl
+from finn.custom_op.fpgadataflow.rtl.elementwise_binary_rtl import (
+    ElementwiseAdd_rtl,
+    ElementwiseMul_rtl,
+    ElementwiseSub_rtl,
+)
+from finn.custom_op.fpgadataflow.rtl.hwwhere_rtl import HWWhere_rtl
+from finn.custom_op.fpgadataflow.rtl.inner_shuffle_rtl import InnerShuffle_rtl
 from finn.util import finnlib
 from finn.util.rtl_wrapper import (
     AxiLite,
@@ -600,6 +607,115 @@ def test_widths_from_array_parameters():
     _check(w)
     assert ".COND_SHAPE('{2, 1})" in w.files["wh_0_core.sv"]
     assert [p.pin_width for p in w.ports] == [8, 32, 8, 32]
+
+
+@pytest.mark.parametrize(
+    "attrs,widths",
+    [
+        ({"Shape": [1, 2, 8], "PE": 2, "inputDataType": "INT4"}, [2, 8, 8, 8]),
+        (
+            {
+                "Shape": [1, 2, 8],
+                "CondShape": [1, 2, 1],
+                "XShape": [8],
+                "YRank": 0,
+                "PE": 4,
+                "inputDataType": "INT3",
+            },
+            [1, 12, 3, 12],
+        ),
+        (
+            {"Shape": [1], "CondRank": 0, "XRank": 0, "YRank": 0, "inputDataType": "FLOAT32"},
+            [1, 32, 32, 32],
+        ),
+    ],
+    ids=["parallel", "broadcast", "scalar"],
+)
+def test_where_backend_spec_matches_the_library_header(attrs, widths):
+    node = helper.make_node("HWWhere_rtl", ["cond", "x", "y"], ["out"], name="wh_0", **attrs)
+    model = ModelWrapper(helper.make_model(helper.make_graph([node], "where", [], [])))
+    spec = HWWhere_rtl(node).get_wrapper_spec(model, "", 10)
+    w = emit_wrapper(node.name, spec.kernel, spec.generics, spec.ports, spec.sim_generics)
+    _check(w)
+    assert w.kernel == "shape/where_axi"
+    assert [p.width for p in w.ports] == widths
+
+
+@pytest.mark.parametrize(
+    "backend,types,rhs_shape,rhs_style,pe,widths,rep_d",
+    [
+        (
+            ElementwiseAdd_rtl,
+            ("INT3", "FLOAT32", "FLOAT32"),
+            [4, 1, 12],
+            "const",
+            2,
+            [6, 64, 64],
+            3,
+        ),
+        (ElementwiseMul_rtl, ("INT4", "INT4", "INT8"), [4, 3, 12], "input", 3, [12, 12, 24], 0),
+        (
+            ElementwiseSub_rtl,
+            ("FLOAT32", "INT8", "FLOAT32"),
+            [4, 3, 12],
+            "input",
+            1,
+            [32, 8, 32],
+            0,
+        ),
+    ],
+    ids=["add-broadcast-int-float", "mul-int-int", "sub-float-int"],
+)
+def test_elementwise_backend_spec_matches_the_library_header(
+    backend, types, rhs_shape, rhs_style, pe, widths, rep_d
+):
+    node = helper.make_node(
+        backend.__name__,
+        ["x", "y"],
+        ["out"],
+        name="elt_0",
+        lhs_shape=[4, 3, 12],
+        rhs_shape=rhs_shape,
+        out_shape=[4, 3, 12],
+        lhs_dtype=types[0],
+        rhs_dtype=types[1],
+        out_dtype=types[2],
+        rhs_style=rhs_style,
+        PE=pe,
+    )
+    model = ModelWrapper(helper.make_model(helper.make_graph([node], "elementwise", [], [])))
+    spec = backend(node).get_wrapper_spec(model, "", 10)
+    w = emit_wrapper(node.name, spec.kernel, spec.generics, spec.ports, spec.sim_generics)
+    _check(w)
+    assert w.kernel == "arith/eltwise_axi"
+    assert [p.pin_width for p in w.ports] == widths
+    assert spec.generics["B_REP_D"] == rep_d
+    assert w.sim_generics == {"FINN_SIMULATION": {"FORCE_BEHAVIORAL": "1'b1"}}
+
+
+@pytest.mark.parametrize(
+    "shape,simd,dtype,width",
+    [([1, 4, 4], 1, "BINARY", 1), ([2, 8, 4], 4, "INT8", 32), ([1, 6, 9], 3, "INT4", 12)],
+    ids=["single-memory", "banked", "banked-nonbyte"],
+)
+def test_inner_shuffle_backend_spec_matches_the_library_header(shape, simd, dtype, width):
+    node = helper.make_node(
+        "InnerShuffle_rtl",
+        ["x"],
+        ["out"],
+        name="sh_0",
+        in_shape=shape,
+        transpose_in_shape=shape,
+        SIMD=simd,
+        data_type=dtype,
+    )
+    model = ModelWrapper(helper.make_model(helper.make_graph([node], "shuffle", [], [])))
+    spec = InnerShuffle_rtl(node).get_wrapper_spec(model, "", 10)
+    w = emit_wrapper(node.name, spec.kernel, spec.generics, spec.ports, spec.sim_generics)
+    _check(w)
+    assert w.kernel == "shape/input_gen_axi"
+    assert [p.pin_width for p in w.ports] == [width, width]
+    assert spec.generics["B"] == simd
 
 
 def test_dotprod_tied_clock_and_a_generic_under_xilinx_simulator():
