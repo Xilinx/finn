@@ -55,7 +55,7 @@ from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 from finn.util.fpgadataflow import get_hw_custom_op
 from finn.util.launcher import run_tool
 from finn.util.mlo import DMA_DATA_BITS, N_OUTSTANDING_DMAS, mlo_set_select_bits
-from finn.util.rtl_wrapper import render
+from finn.util.rtl_wrapper import Stream, WrapperSpec, emit_wrapper, render
 from finn.util.rtlsim import dat_file_to_numpy_array, mlo_prehook_func_factory
 
 if TYPE_CHECKING:
@@ -69,7 +69,6 @@ finnxsi = xsi
 def collect_ip_dirs(model: ModelWrapper, ipstitch_path: str) -> list[str]:
     # collect list of all IP dirs
     ip_dirs = []
-    need_memstreamer = False
     for node in model.graph.node:
         node_inst = getCustomOp(node)
         ip_dir_value = node_inst.get_nodeattr("ip_path")
@@ -78,13 +77,7 @@ def collect_ip_dirs(model: ModelWrapper, ipstitch_path: str) -> list[str]:
         ), """The directory that should
         contain the generated ip blocks doesn't exist."""
         ip_dirs += [ip_dir_value]
-        if node.op_type.startswith("DotProd"):
-            if node_inst.get_nodeattr("mem_mode") == "internal_decoupled":
-                need_memstreamer = True
     ip_dirs += [ipstitch_path + "/ip"]
-    if need_memstreamer:
-        # add RTL streamer IP
-        ip_dirs.append(tcl_string(resources.join("rtllib", "memstream")))
     return ip_dirs
 
 
@@ -695,7 +688,6 @@ class FINNLoop(HWCustomOp, RTLBackend):
 
     def generate_hdl_stream_tap(self) -> None:
         """Helper function to generate verilog code for stream tap components."""
-        template_path = resources.join("rtllib", "stream_tap/hdl/stream_tap_wrapper_template.v")
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
         iteration = self.get_nodeattr("iteration")
         loop_body = self.get_nodeattr("body")
@@ -733,23 +725,24 @@ class FINNLoop(HWCustomOp, RTLBackend):
                     if pinp not in graph_inputs:
                         continue
                     stname = "IN_%s" % graph_inputs.index(pinp)
-                    code_gen_dict = {
-                        "$MODULE_NAME$": [stname],
-                        "$DATA_WIDTH$": [str(data_width)],
-                        "$TAP_REP$": [str(tap_rep)],
-                    }
-                    # apply code generation to template
-                    with open(template_path, "r") as f:
-                        template_wrapper = f.read()
-                    for key, value in code_gen_dict.items():
-                        # transform list into long string separated by '\n'
-                        code_gen_line = "\n".join(value)
-                        template_wrapper = template_wrapper.replace(key, code_gen_line)
-                    with open(
-                        os.path.join(code_gen_dir, stname + "_stream_tap_wrapper.v"),
-                        "w",
-                    ) as f:
-                        f.write(template_wrapper)
+                    spec = WrapperSpec(
+                        "infra/stream_tap_axi",
+                        {"DATA_WIDTH": data_width, "TAP_REP": int(tap_rep)},
+                        [
+                            Stream("s_axis_0", "s_axis_input", data_width),
+                            Stream("m_axis_0", "m_axis_output", data_width),
+                            Stream("m_axis_1", "m_axis_tap", data_width),
+                        ],
+                    )
+                    wrapper = emit_wrapper(
+                        f"{self.onnx_node.name}_{stname}_stream_tap_wrapper",
+                        spec.kernel,
+                        spec.generics,
+                        spec.ports,
+                    )
+                    for name, text in wrapper.files.items():
+                        with open(os.path.join(code_gen_dir, name), "w") as f:
+                            f.write(text)
 
     def ipgen_singlenode_code(self, fpgapart: str | None = None) -> None:
         """Build the FINNLoop IP: loop shell, stream taps and the stitched body."""
@@ -782,8 +775,6 @@ class FINNLoop(HWCustomOp, RTLBackend):
 
         # add all the generated IP dirs to ip_repo_paths
         ip_dirs = ["list"]
-        # add RTL streamer IP
-        ip_dirs.append(tcl_string(resources.join("rtllib", "memstream")))
         loop_model = self.get_nodeattr("body")
         for node in loop_model.graph.node:
             node_inst = getCustomOp(node)
@@ -919,20 +910,19 @@ class FINNLoop(HWCustomOp, RTLBackend):
                 "create_bd_intf_pin -mode Master "
                 "-vlnv xilinx.com:interface:axis_rtl:1.0 /%s/m_axis_%d" % (bd_name, pid)
             )
-        # get stream tap (+ skid)  components
-        stream_tap_dir = resources.join("rtllib", "stream_tap/hdl/")
+        # Read each generated tap and its core, plus the library's sources.
         file_suffix = "_stream_tap_wrapper.v"
-        # automatically find stream tap verilog components in code generation directory
-        st_tmpl_names = []
         st_verilog_files = []
         for fname in os.listdir(code_gen_dir):
-            if fname.endswith(file_suffix):
-                st_verilog_files.append(os.path.join(code_gen_dir, fname))
-                st_tmpl_names.append(fname[:-2])
-        sourcefiles = st_verilog_files + [
-            stream_tap_dir + "stream_tap.sv",
-        ]
-        sourcefiles += finnlib.rtl_files("infra/skid") + finnlib.rtl_files("shape/vpc")
+            if fname.startswith(self.onnx_node.name + "_") and fname.endswith(file_suffix):
+                st_verilog_files.extend(
+                    [
+                        os.path.join(code_gen_dir, fname[:-2] + "_core.sv"),
+                        os.path.join(code_gen_dir, fname),
+                    ]
+                )
+        sourcefiles = st_verilog_files + finnlib.rtl_files("infra/stream_tap_axi")
+        sourcefiles += finnlib.rtl_files("shape/vpc")
         for f in sourcefiles:
             cmd += ["add_files -norecurse %s" % tcl_list(f)]
 
@@ -977,7 +967,8 @@ class FINNLoop(HWCustomOp, RTLBackend):
         # instantiate all stream taps and connect their clk and rst
         for pid, (_gid, tap_name, _consumer) in enumerate(taps, start=1):
             cmd.append(
-                "create_bd_cell -type hier -reference %s /%s/%s" % (tap_name, bd_name, tap_name)
+                "create_bd_cell -type hier -reference %s_%s /%s/%s"
+                % (self.onnx_node.name, tap_name, bd_name, tap_name)
             )
             # connect
             cmd.append(
@@ -1431,7 +1422,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
         template = template.replace("@PRJNAME@", prjname)
         template = template.replace("@PRJFOLDER@", vivado_stitch_proj_dir)
         template = template.replace("@FPGAPART@", fpgapart)
-        template = template.replace("@RTLLIB@", tcl_string(resources.path("rtllib")))
+        template = template.replace("@FINNLIB_RTL@", tcl_string(finnlib.rtl_root()))
         shared = finnlib.rtl_files("infra/skid") + finnlib.rtl_files("infra/fifo_gauge")
         shared += finnlib.rtl_files("infra/fifo")
         template = template.replace(

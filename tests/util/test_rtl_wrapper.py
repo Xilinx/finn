@@ -370,6 +370,26 @@ def test_crop_streams_are_padded_to_bytes_at_the_pins():
     )
 
 
+@pytest.mark.parametrize("width, repetitions", [(8, 1), (16, 3)])
+def test_stream_tap_connects_all_three_streams_at_the_same_width(width, repetitions):
+    w = emit_wrapper(
+        "tap_0",
+        "infra/stream_tap_axi",
+        {"DATA_WIDTH": width, "TAP_REP": repetitions},
+        [
+            Stream("s_axis_0", "s_axis_input", width),
+            Stream("m_axis_0", "m_axis_output", width),
+            Stream("m_axis_1", "m_axis_tap", width),
+        ],
+    )
+    _check(w)
+    assert [(p.pin, p.output, p.pin_width) for p in w.pins if p.pin.endswith("_TDATA")] == [
+        ("s_axis_0_TDATA", False, width),
+        ("m_axis_0_TDATA", True, width),
+        ("m_axis_1_TDATA", True, width),
+    ]
+
+
 def test_layernorm_sets_its_simulation_generic_under_finn_simulation():
     w = emit_wrapper(
         "ln_0",
