@@ -26,7 +26,6 @@ from test_fpgadataflow_dotprod_stitched import fold, prepare, random_input, run,
 
 import finn.core.onnx_exec as oxe
 from finn import resources
-from finn.custom_op.fpgadataflow.rtl.dotprod_rtl import COMPRESSOR_FILES
 from finn.transformation.fpgadataflow.create_stitched_ip import CreateStitchedIP
 from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
@@ -37,6 +36,16 @@ from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
 from finn.util.vivado import parse_ooc_synth_results, synth_ooc_utilization
 from finn_test_helpers import prj_word
+
+#: The compressor trees in finn-rtllib: the SV netlist builder, then the VHDL
+#: schedule reader and adder (VHDL-2019), instantiated by dotp_add_multi.
+COMPRESSOR_FILES = [
+    "arith/compressor_pkg.sv",
+    "arith/compressor_counters.sv",
+    "arith/compress_core.sv",
+    "arith/schedule_core.vhdl",
+    "arith/add_multi_comp.vhdl",
+]
 
 PART_7SERIES = "xc7z020clg400-1"  # DSP48E1
 

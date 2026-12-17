@@ -19,15 +19,11 @@ from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.general import GiveUniqueNodeNames
 from qonnx.util.basic import gen_finn_dt_tensor
 from test_fpgadataflow_dotprod import CLK_NS, PART, PART_DSP58, conv, fc
+from test_fpgadataflow_dotprod_compressor import COMPRESSOR_FILES
 
 import finn.core.onnx_exec as oxe
 from finn import resources
-from finn.custom_op.fpgadataflow.rtl.dotprod_rtl import (
-    COMPRESSOR_FILES,
-    FABRIC_COMB_DEPTH,
-    FABRIC_FILES,
-    FAMILY_CODES,
-)
+from finn.custom_op.fpgadataflow.rtl.dotprod_rtl import FABRIC_COMB_DEPTH, FAMILY_CODES
 from finn.transformation.bipolar_to_xnor import ConvertBipolarToXnorPopcount
 from finn.transformation.fpgadataflow.create_stitched_ip import CreateStitchedIP
 from finn.transformation.fpgadataflow.hlssynth_ip import HLSSynthIP
@@ -42,6 +38,14 @@ from finn.util.launcher import run_tool
 from finn.util.vivado import parse_ooc_synth_results
 
 GLBL = "data/verilog/src/glbl.v"
+
+#: The fabric dot product's sources in finn-rtllib, after the compressor trees'
+FABRIC_FILES = [
+    "arith/mul_comp_map.sv",
+    "arith/booth_comp_map.sv",
+    "arith/compress_dotp_core.sv",
+    "arith/compress_dotp.vhdl",
+]
 
 PART_7SERIES = "xc7z020clg400-1"
 

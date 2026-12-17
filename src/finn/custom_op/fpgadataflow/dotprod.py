@@ -11,8 +11,8 @@ The layer is a composition of the libraries underneath it:
   and crop, and the reference executor;
 - ``finn.util.weight_layout`` serves the logical weight matrix of the lowering
   (``get_weight_layout()``): tiles, stream beats, files and server parameters;
-- the backends instantiate the finn-hlslib (``DotProd_hls``) or finn-rtllib
-  (``DotProd_rtl``) kernels for this composition;
+- the backends instantiate the finn-hlslib (``DotProd_hls``) or the kernel
+  library's (``DotProd_rtl``) kernels for this composition;
 - with several kernel positions per beat (a SIMD of a dense convolution
   that does not divide its channels, SIMD > 1 of a depthwise one), the
   window core (``finn.util.window``) serves the dot products instead of the

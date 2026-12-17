@@ -1,7 +1,7 @@
 # Copyright (C) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
-"""RTL implementation of the DotProd layer: finn-rtllib's ``dotprod``
-composition (``finn-rtllib/dotp/hdl/dotprod.sv``)
+"""RTL implementation of the DotProd layer: the kernel library's ``dotprod``
+composition (``linalg/dotprod`` of the finnlib resource)
 
     [crop] -> [pad] -> input_gen -> dotp_axi -> [input_gen] -> [crop]
 
@@ -20,7 +20,7 @@ configured by the layer's lowering, plus what only the RTL kernel has:
   turn (width split, no buffer), a dot product completing every S*R beats.
 - Compressor trees (addMultiImpl = "compressor", the default; "tree" selects
   binary adder trees): the lane-sliced core sums the lane parts over SIMD in
-  the fabric by compressor trees (``finn-rtllib/arith/add_multi_comp.vhdl``).
+  the fabric by compressor trees (the library's ``arith/add_multi_comp.vhdl``).
   Their schedules come from the project cache that ``WriteCompressorCache``
   writes (``finn.util.compressor_sched``), named by its absolute path.
 """
@@ -31,10 +31,9 @@ from onnx import GraphProto
 from qonnx.core.modelwrapper import ModelWrapper
 from typing import Any, cast
 
-from finn import resources
 from finn.custom_op.fpgadataflow.dotprod import STREAMED_MEM_MODES, DotProd
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
-from finn.util import compressor_dotp, compressor_sched, finnlib
+from finn.util import compressor_dotp, compressor_sched
 from finn.util.basic import (
     DSP_VERSIONS,
     get_dsp_block,
@@ -45,22 +44,9 @@ from finn.util.basic import (
 from finn.util.dotp_lowering import Border, FcLowering, Nest, make_nest
 from finn.util.input_gen import input_gen_buffer_depth
 from finn.util.resource_models import resolve_memory_style
+from finn.util.rtl_wrapper import Bits, Clk2x, Stream, Value, WrapperSpec, byte_width
 from finn.util.taps import Spec, generics
-from finn.util.weight_layout import byte_aligned
 from finn.util.window import Window
-
-RTL_FILES = [
-    "dotp/hdl/dotp_pkg.sv",
-    "dotp/hdl/dotp_add_multi.sv",
-    "dotp/hdl/dotp.sv",
-    "dotp/hdl/dotp_8sx9_dsp58.sv",
-    "dotp/hdl/dotp_weights_tile.sv",
-    "dotp/hdl/dotp_axi.sv",
-    "delay/hdl/delay_line.sv",
-    "window/hdl/window.sv",
-    "window/hdl/colbuf_window.sv",
-    "dotp/hdl/dotprod.sv",
-]
 
 #: LUTs of the operand slicing and fabric additions per multiplication with
 #: compressor trees, relative to binary adder trees: fitted to the out-of-context
@@ -68,24 +54,6 @@ RTL_FILES = [
 #: dotp_add_multi alone takes 50 to 91 % of the tree's LUTs
 #: (test_dotp_add_multi_compressor_luts).
 COMPRESSOR_LUT_SCALE = 0.55
-
-#: The compressor trees: the SV netlist builder, then the VHDL schedule reader
-#: and adder (VHDL-2019), instantiated by dotp_add_multi.
-#: sources of the fabric dot product (dotpImpl = "fabric"), after COMPRESSOR_FILES
-FABRIC_FILES = [
-    "arith/mul_comp_map.sv",
-    "arith/booth_comp_map.sv",
-    "arith/compress_dotp_core.sv",
-    "arith/compress_dotp.vhdl",
-]
-
-COMPRESSOR_FILES = [
-    "arith/compressor_pkg.sv",
-    "arith/compressor_counters.sv",
-    "arith/compress_core.sv",
-    "arith/schedule_core.vhdl",
-    "arith/add_multi_comp.vhdl",
-]
 
 #: compressor_sched.FAMILIES key of the fabric beside a DSP slice version,
 #: as fabric_family() of dotp_pkg.sv
@@ -387,9 +355,10 @@ class DotProd_rtl(DotProd, RTLBackend):
             return make_nest(nf * th, [(th, 1), (nf, th)], -1), 1
         return lw.reorder_nest(pe), 1
 
-    def get_generics(self, fpgapart: str, clk: float, narrow: bool = False) -> dict[str, Any]:
-        """The generics of the dotprod composition; narrow: the weights never
-        take the most negative value of their type."""
+    def get_generics(self, fpgapart: str, clk: float, narrow: bool = False) -> dict[str, Value]:
+        """The generics of the dotprod composition, as values of the wrapper
+        utility (finn.util.rtl_wrapper); narrow: the weights never take the
+        most negative value of their type."""
         lw = self.get_lowering()
         pe, simd = self.get_nodeattr("PE"), self.get_nodeattr("SIMD")
         idt, wdt, odt = (
@@ -409,7 +378,7 @@ class DotProd_rtl(DotProd, RTLBackend):
             nest, mask = Nest(1, (1,), (0,)), 0
         else:
             nest, mask, par = self._read_nest()
-        g: dict[str, Any] = dict(
+        g: dict[str, Value] = dict(
             VERSION=DSP_VERSIONS[dsp_block],
             DEPTHWISE=int(lw.lanes),
             PE=pe,
@@ -437,8 +406,9 @@ class DotProd_rtl(DotProd, RTLBackend):
             PAD_E=pad.right,
             PAD_S=pad.bottom,
             PAD_W=pad.left,
-            PAD_VALUE="%d'd%d"
-            % (idt.bitwidth(), int(self.get_nodeattr("PadValue")) & ((1 << idt.bitwidth()) - 1)),
+            PAD_VALUE=Bits(
+                int(self.get_nodeattr("PadValue")) & ((1 << idt.bitwidth()) - 1), idt.bitwidth()
+            ),
             FM_SIZE=nest.fm_size,
             D=len(nest.dims),
             DIMS=list(nest.dims),
@@ -491,7 +461,7 @@ class DotProd_rtl(DotProd, RTLBackend):
                 FABRIC_BOOTH=int(key.booth),
                 FABRIC_BIPOLAR=int(key.xnor),
                 FABRIC_PRELOAD=key.preload,
-                FABRIC_CACHE='"%s"' % self.get_nodeattr("compressor_dotp_cache"),
+                FABRIC_CACHE=str(self.get_nodeattr("compressor_dotp_cache")),
             )
         if self.get_nodeattr("addMultiImpl") == "compressor":
             # The index by its absolute path, as FINN's $readmemh files: the
@@ -499,7 +469,7 @@ class DotProd_rtl(DotProd, RTLBackend):
             # do not find it by plain name although registered as memory
             # initialization file, unlike xsim and a project's top synthesis.
             # Like the .dat files, this makes the packaged IP not relocatable.
-            g.update(COMPRESSOR=1, CACHE='"%s"' % self.get_nodeattr("compressor_cache"))
+            g.update(COMPRESSOR=1, CACHE=str(self.get_nodeattr("compressor_cache")))
         if lw.crop.any():
             oh, ow, mh = lw.out_full_shape
             g.update(
@@ -747,60 +717,61 @@ class DotProd_rtl(DotProd, RTLBackend):
             errs.append(reason)
         if errs:
             raise ValueError(f"{self.onnx_node.name}: {'; '.join(errs)}")
-        code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-        self.generate_params(model, code_gen_dir)
-        narrow = self.narrow_weights(model)
-        top = self.get_verilog_top_module_name()
-        values: dict[str, Any] = {
-            "TOP_MODULE_NAME": top,
-            "WEIGHT_BITS": byte_aligned(self.get_kernel_instream_width(1)),
-            "INPUT_BITS": self.get_instream_width_padded(0),
-            "OUTPUT_BITS": self.get_outstream_width_padded(0),
-        }
-        g = self.get_generics(fpgapart, clk, narrow)
-        lines = []
-        for key, value in g.items():
-            if isinstance(value, list):
-                value = "'{%s}" % ", ".join(map(str, value))
-            lines.append("\t\t.%s(%s)" % (key, value))
-        values["GENERICS"] = ",\n".join(lines)
-        sim_behav = self._compressor() and self.get_nodeattr("compressorSim") == "behavioral"
-        values["COMPRESSOR_BEHAVIORAL"] = int(sim_behav)
-        hdl = resources.join("rtllib", "dotp/hdl")
-        for template, suffix in (
-            ("dotprod_template.v", ".v"),
-            ("dotprod_core_template.sv", "_core.sv"),
-        ):
-            with open(os.path.join(hdl, template)) as f:
-                text = f.read()
-            for key, value in values.items():
-                text = text.replace(f"${key}$", str(value))
-            with open(os.path.join(code_gen_dir, top + suffix), "w") as f:
-                f.write(text)
+        self.generate_params(model, self.get_nodeattr("code_gen_dir_ipgen"))
+        self.generate_wrapper(model, fpgapart, clk)
         self.generate_infra_hdl(fpgapart, clk)
-        self.set_nodeattr("gen_top_module", top)
-        self.set_nodeattr("ipgen_path", code_gen_dir)
-        self.set_nodeattr("ip_path", code_gen_dir)
+
+    def get_wrapper_spec(
+        self, model: ModelWrapper, fpgapart: str, clk: float | None = None
+    ) -> WrapperSpec:
+        """The kernel library's dotprod with the generics of the layer
+        (get_generics; the DSP58 chain segment needs the clock period clk):
+        the weight stream in1_V, the activations in0_V and the results out0_V,
+        all rounded to whole bytes by the top itself. ap_clk2x is a pin of the
+        Verilog top, tied to ap_clk in the block design unless the compute is
+        pumped. FINN's simulations take the behavioral DSP models, and xsim the
+        compressor trees as compressorSim selects."""
+        if clk is None:
+            raise ValueError(f"{self.onnx_node.name}: DotProd's generics need the clock period")
+        weights, inputs = self.get_kernel_instream_width(1), self.get_kernel_instream_width(0)
+        outputs = self.get_outstream_width(0)
+        sim_behav = self._compressor() and self.get_nodeattr("compressorSim") == "behavioral"
+        return WrapperSpec(
+            "linalg/dotprod",
+            self.get_generics(fpgapart, clk, self.narrow_weights(model)),
+            [
+                Clk2x(),
+                Stream("in1_V", "s_axis_weights", weights, top_width=byte_width(weights)),
+                Stream("in0_V", "s_axis_input", inputs, top_width=byte_width(inputs)),
+                Stream("out0_V", "m_axis_output", outputs, top_width=byte_width(outputs)),
+            ],
+            sim_generics={"FORCE_BEHAVIORAL": True},
+            ifdef_generics={"XILINX_SIMULATOR": {"COMPRESSOR_BEHAVIORAL": sim_behav}},
+        )
+
+    def get_wrapper_intf_names(self) -> dict[str, list[Any]]:
+        """The kernel's own interfaces, inside the layer's hierarchy where a
+        weight server feeds in1_V."""
+        return {
+            "clk": ["ap_clk"],
+            "clk2x": ["ap_clk2x"],
+            "rst": ["ap_rst_n"],
+            "s_axis": [
+                ("in1_V", byte_width(self.get_kernel_instream_width(1))),
+                ("in0_V", self.get_instream_width_padded(0)),
+            ],
+            "m_axis": [("out0_V", self.get_outstream_width_padded(0))],
+            "aximm": [],
+            "axilite": [],
+            "ap_none": [],
+        }
 
     def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
-        if abspath:
-            code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen") + "/"
-            rtllib = resources.path("rtllib") + "/"
-        else:
-            code_gen_dir = rtllib = ""
-        top = self.get_nodeattr("gen_top_module")
-        files = [rtllib + f for f in RTL_FILES]
-        shared = [
-            f
-            for kernel in ("infra/skid", "shape/input_gen", "shape/pad", "shape/crop")
-            for f in finnlib.rtl_files(kernel)
-        ]
-        files += shared if abspath else [os.path.basename(f) for f in shared]
-        if self.get_nodeattr("addMultiImpl") == "compressor" or self._fabric():
-            fabric = FABRIC_FILES if self._fabric() else []
-            files[1:1] = [rtllib + f for f in COMPRESSOR_FILES + fabric]
-        files += [f"{code_gen_dir}{top}_core.sv", f"{code_gen_dir}{top}.v"]
-        return files + self.get_compressor_cache_files(abspath)
+        """The library's sources of dotprod, the generated wrapper and the
+        project's compressor schedule cache."""
+        return RTLBackend.get_rtl_file_list(self, abspath) + self.get_compressor_cache_files(
+            abspath
+        )
 
     def get_compressor_cache_files(self, abspath: bool = False) -> list[str]:
         """The project's compressor schedule cache, the index and its schedule
@@ -828,25 +799,20 @@ class DotProd_rtl(DotProd, RTLBackend):
     def instantiate_ip(self, cmd: list[str], hier: str | None) -> str:
         """The kernel as a module reference, its ap_clk2x on ap_clk unless
         the compute is pumped."""
-        cmd += [
-            "add_files -norecurse %s" % tcl_list(f) for f in self.get_rtl_file_list(abspath=True)
-        ]
-        if self.get_nodeattr("addMultiImpl") == "compressor" or self._fabric():
-            rtllib = resources.path("rtllib")
-            vhdl = [
-                os.path.join(rtllib, f)
-                for f in COMPRESSOR_FILES + (FABRIC_FILES if self._fabric() else [])
-                if f.endswith(".vhdl")
-            ]
+        files = self.get_rtl_file_list(abspath=True)
+        cmd += ["add_files -norecurse %s" % tcl_list(f) for f in files]
+        # the library's VHDL is VHDL-2019
+        vhdl = [f for f in files if f.endswith(".vhdl")]
+        if vhdl:
             cmd.append("set_property FILE_TYPE {VHDL 2019} [get_files %s]" % tcl_list(*vhdl))
-            cache = self.get_compressor_cache_files(abspath=True)
-            if cache:
-                # read during elaboration: the packaged IP carries memory
-                # initialization files along
-                cmd.append(
-                    "set_property FILE_TYPE {Memory Initialization Files} [get_files %s]"
-                    % tcl_list(*cache)
-                )
+        cache = self.get_compressor_cache_files(abspath=True)
+        if cache:
+            # read during elaboration: the packaged IP carries memory
+            # initialization files along
+            cmd.append(
+                "set_property FILE_TYPE {Memory Initialization Files} [get_files %s]"
+                % tcl_list(*cache)
+            )
         name = self.onnx_node.name
         cell = name if hier is None else f"{hier}/{name}"
         cmd.append(
