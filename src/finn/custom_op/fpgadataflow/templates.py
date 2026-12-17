@@ -298,62 +298,9 @@ create_ip -name axi_register_slice -vendor xilinx.com -library ip -version 2.1 -
 set_property -dict [list CONFIG.ADDR_WIDTH {64} CONFIG.DATA_WIDTH {512} CONFIG.HAS_QOS {0} CONFIG.HAS_REGION {0} CONFIG.REG_AW {1} CONFIG.REG_AR {1} CONFIG.REG_B {1} CONFIG.ID_WIDTH {2} CONFIG.MAX_BURST_LENGTH {14} CONFIG.NUM_READ_OUTSTANDING {32} CONFIG.NUM_WRITE_OUTSTANDING {32}] [get_ips axi_register_slice_512]
 create_ip -name axi_register_slice -vendor xilinx.com -library ip -version 2.1 -module_name axil_register_slice_64
 set_property -dict [list CONFIG.PROTOCOL {AXI4LITE} CONFIG.ADDR_WIDTH {64} CONFIG.HAS_PROT {0} CONFIG.DATA_WIDTH {64} CONFIG.REG_AW {1} CONFIG.REG_AR {1} CONFIG.REG_W {1} CONFIG.REG_R {1} CONFIG.REG_B {1} ]  [get_ips axil_register_slice_64]
-create_ip -name axi_datamover -vendor xilinx.com -library ip -version 5.1   -module_name cdma_datamover_rd
-set_property -dict [list \
-    CONFIG.c_addr_width {64} \
-    CONFIG.c_enable_s2mm {0} \
-    CONFIG.c_include_mm2s_dre {true} \
-    CONFIG.c_m_axi_mm2s_data_width {256} \
-    CONFIG.c_m_axis_mm2s_tdata_width {256} \
-    CONFIG.c_mm2s_burst_size {64} \
-] [get_ips cdma_datamover_rd]
-create_ip -name axi_datamover -vendor xilinx.com -library ip -version 5.1  -module_name cdma_datamover_wr
-set_property -dict [list \
-    CONFIG.c_addr_width {64} \
-    CONFIG.c_enable_mm2s {0} \
-    CONFIG.c_include_s2mm_dre {true} \
-    CONFIG.c_m_axi_s2mm_data_width {256} \
-    CONFIG.c_s2mm_burst_size {64} \
-    CONFIG.c_s_axis_s2mm_tdata_width {256} \
-] [get_ips cdma_datamover_wr]
-create_ip -name axi_datamover -vendor xilinx.com -library ip -version 5.1 -module_name cdma_datamover
-set_property -dict [list \
-    CONFIG.c_include_mm2s_dre {true} \
-    CONFIG.c_include_s2mm_dre {true} \
-    CONFIG.c_addr_width {64} \
-    CONFIG.c_m_axi_mm2s_data_width {256} \
-    CONFIG.c_m_axis_mm2s_tdata_width {256} \
-    CONFIG.c_mm2s_burst_size {64} \
-    CONFIG.c_m_axi_s2mm_data_width {256} \
-    CONFIG.c_s2mm_burst_size {64} \
-    CONFIG.c_s_axis_s2mm_tdata_width {256} \
-] [get_ips cdma_datamover]
 
-@SHARED_RTL@
-set finnlib_rtl @FINNLIB_RTL@
-add_files -norecurse [list "$finnlib_rtl/infra/cdma_top.sv"]
-add_files -norecurse [list "$finnlib_rtl/infra/krnl_counter.sv"]
-add_files -norecurse [list "$finnlib_rtl/infra/cdma_a.sv"]
-add_files -norecurse [list "$finnlib_rtl/infra/cdma_a_rd.sv"]
-add_files -norecurse [list "$finnlib_rtl/infra/cdma_a_wr.sv"]
-add_files -norecurse [list "$finnlib_rtl/infra/axi_dma_rd_a.sv"]
-add_files -norecurse [list "$finnlib_rtl/infra/axi_dma_wr_a.sv"]
-add_files -norecurse [list "$finnlib_rtl/infra/cdma_u.sv"]
-add_files -norecurse [list "$finnlib_rtl/infra/cdma_u_wr.sv"]
-add_files -norecurse [list "$finnlib_rtl/infra/axi_dma_rd_u.sv"]
-add_files -norecurse [list "$finnlib_rtl/infra/axi_dma_wr_u.sv"]
-add_files -norecurse [list "$finnlib_rtl/infra/cdma_x.sv"]
-add_files -norecurse [list "$finnlib_rtl/infra/cdma_x_rd.sv"]
-add_files -norecurse [list "$finnlib_rtl/infra/cdma_x_wr.sv"]
-add_files -norecurse [list "$finnlib_rtl/infra/intermediate_frames.sv"]
-add_files -norecurse [list "$finnlib_rtl/infra/mux.sv"]
-add_files -norecurse [list "$finnlib_rtl/infra/demux.sv"]
-add_files -norecurse [list "$finnlib_rtl/infra/loop_control.sv"]
-add_files -norecurse [list "$finnlib_rtl/infra/address_config.sv"]
-add_files -norecurse [list "$finnlib_rtl/infra/axilite.sv"]
+@LIBRARY_FILES@
 add_files -norecurse @TOP_VERILOG_FILES@
-add_files -norecurse [list "$finnlib_rtl/shape/vpc.sv"]
-add_files -norecurse [list "$finnlib_rtl/infra/loop_control_axi.sv"]
 
 @IP_GEN@
 

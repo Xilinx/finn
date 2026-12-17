@@ -49,7 +49,7 @@ from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
 from finn.transformation.fpgadataflow.annotate_cycles import AnnotateCycles
 from finn.util import finnlib
-from finn.util.basic import make_build_dir, tcl_list, tcl_string, verilog_sources
+from finn.util.basic import make_build_dir, tcl_list, verilog_sources
 from finn.util.create import adjacency_list
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 from finn.util.fpgadataflow import get_hw_custom_op
@@ -1475,11 +1475,10 @@ class FINNLoop(HWCustomOp, RTLBackend):
         template = template.replace("@PRJNAME@", prjname)
         template = template.replace("@PRJFOLDER@", vivado_stitch_proj_dir)
         template = template.replace("@FPGAPART@", fpgapart)
-        template = template.replace("@FINNLIB_RTL@", tcl_string(finnlib.rtl_root()))
-        shared = finnlib.rtl_files("infra/skid") + finnlib.rtl_files("infra/fifo_gauge")
-        shared += finnlib.rtl_files("infra/fifo")
+        # the library's sources of the loop controller and the address configuration
+        library = finnlib.rtl_files("infra/loop_control_axi", "infra/address_config_axi")
         template = template.replace(
-            "@SHARED_RTL@", "\n".join("add_files -norecurse " + tcl_list(f) for f in shared)
+            "@LIBRARY_FILES@", "\n".join("add_files -norecurse %s" % tcl_list(f) for f in library)
         )
         template = template.replace(
             "@TOP_VERILOG_FILES@",
