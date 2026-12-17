@@ -23,6 +23,7 @@ from finn.util.basic import (
 )
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 from finn.util.mlo import mlo_set_select_bits
+from finn.util.rtl_wrapper import Stream, WrapperSpec, byte_width
 
 if TYPE_CHECKING:
     from finn.transformation.fpgadataflow.loop_rolling import LoopBodyInputType
@@ -340,7 +341,7 @@ class Requant_rtl(Requant, RTLBackend):
             if self.get_input_datatype(0) == "FLOAT32":
                 self._generate_hdl_embedded_float(model, fpgapart, clk, code_gen_dir)
             else:
-                self._generate_hdl_embedded(model, fpgapart, clk, code_gen_dir)
+                self.generate_wrapper(model, fpgapart)
         elif mem_mode == "internal_decoupled":
             self._generate_hdl_decoupled(model, fpgapart, clk, code_gen_dir)
         else:
@@ -351,85 +352,47 @@ class Requant_rtl(Requant, RTLBackend):
         self.set_nodeattr("ipgen_path", code_gen_dir)
         self.set_nodeattr("ip_path", code_gen_dir)
 
-    def _generate_hdl_embedded(
-        self, model: ModelWrapper, fpgapart: str, clk: float, code_gen_dir: str
-    ) -> None:
-        """Embedded mode: constant-fold scale/bias into the SV datapath."""
-        # Get parameters
+    def get_wrapper_spec(self, model: ModelWrapper, fpgapart: str) -> WrapperSpec:
+        """Embedded mode, integer input: scale and bias constant-folded into the
+        datapath as the [PE][CF] shortreal arrays of requant_axi."""
         pe = self.get_nodeattr("PE")
         num_channels = self.get_nodeattr("NumChannels")
         cf = num_channels // pe  # Channel fold
-
         idt = self.get_input_datatype(0)
         odt = self.get_output_datatype()
         k = idt.bitwidth()  # Input precision
         n = odt.bitwidth()  # Output precision
 
-        version = self._dsp_version(fpgapart)
-
-        # Get scale and bias from model
+        # Get scale and bias from model, broadcast to all channels if scalar
         scale = self.get_scale(model)
         bias = self.get_bias(model)
-
-        # Broadcast scalar scale/bias to all channels if needed
         if scale.size == 1:
             scale = np.full(num_channels, scale.item(), dtype=np.float32)
         if bias.size == 1:
             bias = np.full(num_channels, bias.item(), dtype=np.float32)
 
-        # Reshape for PE interleaving: [PE][CF]
-        # The RTL expects scales and biases in [PE][CF] layout
-        scale_reshaped = scale.reshape(cf, pe).T  # [PE][CF]
-        bias_reshaped = bias.reshape(cf, pe).T  # [PE][CF]
+        # The RTL expects scales and biases in [PE][CF] layout, as float32
+        scale_reshaped = scale.reshape(cf, pe).T.astype(np.float32)
+        bias_reshaped = bias.reshape(cf, pe).T.astype(np.float32)
 
-        scales_sv = _sv_shortreal_array(scale_reshaped)
-        biases_sv = _sv_shortreal_array(bias_reshaped)
-
-        # Calculate stream widths (byte-aligned)
-        in_stream_width = ((pe * k + 7) // 8) * 8
-        out_stream_width = ((pe * n + 7) // 8) * 8
-
-        top_module_name = self.get_verilog_top_module_name()
-        rtllib_dir = resources.join("rtllib", "requant/hdl/")
-
-        # Generate SystemVerilog implementation module (with _impl suffix)
-        sv_template_path = rtllib_dir + "requant_wrapper_template.sv"
-        with open(sv_template_path, "r") as f:
-            sv_template = f.read()
-
-        sv_code = sv_template
-        sv_code = sv_code.replace("$TOP_MODULE_NAME$", top_module_name)
-        sv_code = sv_code.replace("$VERSION$", str(version))
-        sv_code = sv_code.replace("$K$", str(k))
-        sv_code = sv_code.replace("$N$", str(n))
-        sv_code = sv_code.replace("$C$", str(num_channels))
-        sv_code = sv_code.replace("$PE$", str(pe))
-        sv_code = sv_code.replace("$SCALES$", scales_sv)
-        sv_code = sv_code.replace("$BIASES$", biases_sv)
-        sv_code = sv_code.replace("$SIGNED_OUT$", str(int(odt.signed())))
-        sv_code = sv_code.replace("$SIGNED_IN$", str(int(idt.signed())))
-        sv_code = sv_code.replace("$IN_STREAM_WIDTH$", str(in_stream_width))
-        sv_code = sv_code.replace("$OUT_STREAM_WIDTH$", str(out_stream_width))
-
-        sv_output_path = os.path.join(code_gen_dir, top_module_name + "_impl.sv")
-        with open(sv_output_path, "w") as f:
-            f.write(sv_code)
-
-        # Generate Verilog stub wrapper (for IP packaging - must be .v)
-        v_template_path = rtllib_dir + "requant_wrapper_template.v"
-        with open(v_template_path, "r") as f:
-            v_template = f.read()
-
-        v_code = v_template
-        v_code = v_code.replace("$TOP_MODULE_NAME$", top_module_name)
-        v_code = v_code.replace("$IN_STREAM_WIDTH$", str(in_stream_width))
-        v_code = v_code.replace("$OUT_STREAM_WIDTH$", str(out_stream_width))
-
-        v_output_path = os.path.join(code_gen_dir, top_module_name + ".v")
-        with open(v_output_path, "w") as f:
-            f.write(v_code)
-
-        self.set_nodeattr("gen_top_module", top_module_name)
+        return WrapperSpec(
+            "nonlin/requant_axi",
+            {
+                "VERSION": self._dsp_version(fpgapart),
+                "K": k,
+                "N": n,
+                "C": num_channels,
+                "PE": pe,
+                "SCALES": scale_reshaped,
+                "BIASES": bias_reshaped,
+                "SIGNED_OUT": odt.signed(),
+                "SIGNED_IN": idt.signed(),
+            },
+            [
+                Stream("in0_V", "s_axis", pe * k, top_width=byte_width(pe * k)),
+                Stream("out0_V", "m_axis", pe * n, top_width=byte_width(pe * n)),
+            ],
+        )
 
     def _generate_hdl_embedded_float(
         self, model: ModelWrapper, fpgapart: str, clk: float, code_gen_dir: str
@@ -601,6 +564,9 @@ class Requant_rtl(Requant, RTLBackend):
 
         decoupled = self.get_nodeattr("mem_mode") == "internal_decoupled"
 
+        if self.get_input_datatype(0) != "FLOAT32" and not decoupled:
+            # integer, embedded: the library's requant_axi and the generated wrapper
+            return RTLBackend.get_rtl_file_list(self, abspath)
         if self.get_input_datatype(0) == "FLOAT32":
             # requantf core (DSPFP32 via fmaf); Versal only.
             rtllib_dir = resources.join("rtllib", "requantf/hdl/")
@@ -623,21 +589,12 @@ class Requant_rtl(Requant, RTLBackend):
                 ] + fifo_rtl_files()
         else:
             rtllib_dir = resources.join("rtllib", "requant/hdl/")
-            if decoupled:
-                rtl_files = [
-                    rtllib_dir + "requant_decoupled.sv",
-                    rtllib_dir + "requant_axi_decoupled.sv",
-                    # generated Verilog wrapper (directly instantiates the SV core)
-                    os.path.join(code_gen_dir, top_module + ".v"),
-                ] + fifo_rtl_files()
-            else:
-                rtl_files = [
-                    rtllib_dir + "requant.sv",
-                    rtllib_dir + "requant_axi.sv",
-                    # generated SystemVerilog impl + Verilog stub wrapper
-                    os.path.join(code_gen_dir, top_module + "_impl.sv"),
-                    os.path.join(code_gen_dir, top_module + ".v"),
-                ] + fifo_rtl_files()
+            rtl_files = [
+                rtllib_dir + "requant_decoupled.sv",
+                rtllib_dir + "requant_axi_decoupled.sv",
+                # generated Verilog wrapper (directly instantiates the SV core)
+                os.path.join(code_gen_dir, top_module + ".v"),
+            ] + fifo_rtl_files()
 
         if abspath:
             return rtl_files
@@ -648,6 +605,8 @@ class Requant_rtl(Requant, RTLBackend):
         """Return the Vivado IPI Tcl commands that instantiate this node."""
         if self.get_nodeattr("mem_mode") == "internal_decoupled":
             return self._code_generation_ipi_decoupled()
+        if self.get_input_datatype(0) != "FLOAT32":
+            return RTLBackend.code_generation_ipi(self)
 
         sourcefiles = self.get_rtl_file_list(abspath=True)
 
