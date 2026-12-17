@@ -34,6 +34,7 @@ from typing import Any
 from finn import resources
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
 from finn.custom_op.fpgadataflow.streamingfifo import StreamingFIFO
+from finn.util import finnlib
 from finn.util.basic import fifo_rtl_files, tcl_list
 
 
@@ -113,8 +114,12 @@ class StreamingFIFO_rtl(StreamingFIFO, RTLBackend):
     def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
         """The shared FIFO sources plus the per-node wrapper generate_hdl() wrote."""
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen") + "/" if abspath else ""
-        return [code_gen_dir + self.get_nodeattr("gen_top_module") + ".v"] + fifo_rtl_files(
-            abspath, gauge=True
+        gauge = finnlib.rtl_files("infra/fifo_gauge")
+        gauge = gauge if abspath else [os.path.basename(f) for f in gauge]
+        return (
+            gauge
+            + [code_gen_dir + self.get_nodeattr("gen_top_module") + ".v"]
+            + fifo_rtl_files(abspath)
         )
 
     node_simulation = False

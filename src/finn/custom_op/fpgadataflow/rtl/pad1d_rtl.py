@@ -11,9 +11,10 @@ from typing import Any
 
 from finn.custom_op.fpgadataflow.pad1d import Pad1D
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
+from finn.util import finnlib
 from finn.util.basic import tcl_list
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
-from finn.util.pad import pad_hdl, pad_hdl_dir
+from finn.util.pad import pad_hdl
 
 
 class Pad1D_rtl(Pad1D, RTLBackend):
@@ -125,7 +126,7 @@ class Pad1D_rtl(Pad1D, RTLBackend):
     def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
         if abspath:
             return [
-                os.path.join(pad_hdl_dir(), "pad.sv"),
+                *finnlib.rtl_files("shape/pad"),
                 os.path.join(
                     self.get_nodeattr("code_gen_dir_ipgen"),
                     self.get_nodeattr("gen_top_module") + ".v",

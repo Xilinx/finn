@@ -45,8 +45,8 @@ from qonnx.custom_op.registry import getCustomOp
 from qonnx.util.basic import gen_finn_dt_tensor, roundup_to_integer_multiple
 from typing import Any, Dict, Optional, Sequence, Tuple, Union, cast
 
-from finn import resources
 from finn.resources.prepare import GOLDEN_FILES, golden_dir
+from finn.util import finnlib
 from finn.util.data_packing import finnpy_to_packed_bytearray
 from finn.util.fpga_part import fabric_generation
 from finn.util.fpgadataflow import get_hw_custom_op
@@ -178,23 +178,18 @@ def get_pynq_golden_dir(board: str) -> str:
     return str(golden_dir(board))
 
 
-def fifo_rtl_files(abspath: bool = True, gauge: bool = False) -> list[str]:
-    """Return the shared FIFO RTL sources, referenced in place so that the flat
-    elaboration namespace only ever sees one declaration of module fifo."""
-    names = (["fifo_gauge.sv"] if gauge else []) + ["fifo.sv"]
-    if not abspath:
-        return names
-    rtlsrc = resources.join("rtllib", "fifo", "hdl")
-    return [os.path.join(rtlsrc, n) for n in names]
+def fifo_rtl_files(abspath: bool = True) -> list[str]:
+    """Return the shared FIFO core from the kernel library."""
+    files = finnlib.rtl_files("infra/fifo")
+    return files if abspath else [os.path.basename(f) for f in files]
 
 
 def arith_rtl_files(names: Sequence[str], abspath: bool = True) -> list[str]:
-    """Return the shared arithmetic RTL sources (finn-rtllib/arith) named in
-    names, referenced in place like the FIFO sources."""
-    if not abspath:
-        return list(names)
-    rtlsrc = resources.join("rtllib", "arith")
-    return [os.path.join(rtlsrc, n) for n in names]
+    """Return shared arithmetic sources from the kernel library."""
+    files = list(
+        dict.fromkeys(f for name in names for f in finnlib.rtl_files("arith/" + Path(name).stem))
+    )
+    return files if abspath else [os.path.basename(f) for f in files]
 
 
 def get_vivado_root() -> str:

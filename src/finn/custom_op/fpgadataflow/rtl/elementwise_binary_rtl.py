@@ -18,6 +18,7 @@ from finn import resources
 from finn.custom_op.fpgadataflow import elementwise_binary
 from finn.custom_op.fpgadataflow.elementwise_binary import ElementwiseBinaryOperation
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
+from finn.util import finnlib
 from finn.util.basic import arith_rtl_files, fifo_rtl_files, tcl_list
 from finn.util.data_packing import (
     npy_to_rtlsim_input,
@@ -170,20 +171,18 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
         if abspath:
             code_gen_dir = f"{self.get_nodeattr('code_gen_dir_ipgen')}/"
             rtllib_dir = resources.join("rtllib", "eltwise/")
-            input_gen_dir = resources.join("rtllib", "input_gen/hdl/")
         else:
             code_gen_dir = ""
             rtllib_dir = ""
-            input_gen_dir = ""
 
         top_module = self.get_nodeattr("gen_top_module")
         return (
             [
-                f"{input_gen_dir}input_gen.sv",
                 f"{rtllib_dir}eltwise.sv",
                 f"{rtllib_dir}binopi.sv",
                 f"{code_gen_dir}{top_module}.v",
             ]
+            + (finnlib.rtl_files("shape/input_gen") if abspath else ["input_gen.sv"])
             + arith_rtl_files(["binopf.sv", "int_to_fp32.sv"], abspath)
             + fifo_rtl_files(abspath)
         )

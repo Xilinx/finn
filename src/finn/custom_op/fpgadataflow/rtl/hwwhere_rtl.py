@@ -11,15 +11,12 @@ from typing import Any
 from finn import resources
 from finn.custom_op.fpgadataflow.hwwhere import HWWhere
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
+from finn.util import finnlib
 from finn.util.basic import tcl_list
 
 
 def _rtlsrc_dir() -> str:
     return resources.join("rtllib", "where/hdl")
-
-
-def _input_gen_dir() -> str:
-    return resources.join("rtllib", "input_gen/hdl")
 
 
 class HWWhere_rtl(HWWhere, RTLBackend):
@@ -108,14 +105,12 @@ class HWWhere_rtl(HWWhere, RTLBackend):
         if abspath:
             code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen") + "/"
             rtllib_dir = _rtlsrc_dir() + "/"
-            input_gen_dir = _input_gen_dir() + "/"
         else:
             code_gen_dir = ""
             rtllib_dir = ""
-            input_gen_dir = ""
 
-        return [
-            input_gen_dir + "input_gen.sv",
+        shared = finnlib.rtl_files("shape/input_gen")
+        return (shared if abspath else [os.path.basename(f) for f in shared]) + [
             rtllib_dir + "where.sv",
             code_gen_dir + self.get_nodeattr("gen_top_module") + "_core.sv",
             code_gen_dir + self.get_nodeattr("gen_top_module") + ".v",

@@ -52,6 +52,7 @@ from finn import resources
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 from finn.transformation.fpgadataflow.fifo_sizing.tav import load_tav_npy, save_tav_npy
 from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import model_for
+from finn.util import finnlib
 from finn.util.basic import fifo_rtl_files, is_versal, tcl_list
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 from finn.util.dotp_lowering import (
@@ -750,8 +751,8 @@ class DotProd(HWCustomOp):
             files.append("memstream/hdl/memstream.sv")
         elif mem_mode == "external_mem":
             # the wrapper converts the DMA width to the weight width with vpc
-            files = ["skid/skid.sv", "fetch_weights/fetch_weights.sv"]
-            files += ["fetch_weights/local_weight_buffer.sv", "dwc/hdl/vpc.sv"]
+            files = ["fetch_weights/fetch_weights.sv"]
+            files += ["fetch_weights/local_weight_buffer.sv"]
             cdma = os.path.join(rtllib, "cdma")
             for sub in ("", "cdma_a", "cdma_u", "cdma_x"):
                 d = os.path.join(cdma, sub)
@@ -760,13 +761,23 @@ class DotProd(HWCustomOp):
                     for f in sorted(os.listdir(d))
                     if f.endswith((".sv", ".svh"))
                 ]
-            return [wrapper] + [os.path.join(rtllib, f) for f in files] + fifo_rtl_files()
+            return (
+                [wrapper]
+                + [os.path.join(rtllib, f) for f in files]
+                + finnlib.rtl_files("infra/skid")
+                + finnlib.rtl_files("shape/vpc")
+                + fifo_rtl_files()
+            )
         else:
             files = ["dynload/hdl/dynamic_load.sv"]
             layout = self.get_weight_layout()
             if layout.wsimd < layout.pe * layout.simd:
                 # the loader takes a tile in several beats
-                files += ["dwc/hdl/vpc.sv", "dwc/hdl/dwc_axi.sv"]
+                return (
+                    [wrapper]
+                    + [os.path.join(rtllib, f) for f in files]
+                    + finnlib.rtl_files("shape/dwc_axi")
+                )
         return [wrapper] + [os.path.join(rtllib, f) for f in files]
 
     def instantiate_ip(self, cmd: list[str], hier: str | None) -> str:

@@ -48,6 +48,7 @@ from finn.custom_op.fpgadataflow import templates
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
 from finn.transformation.fpgadataflow.annotate_cycles import AnnotateCycles
+from finn.util import finnlib
 from finn.util.basic import make_build_dir, tcl_list, tcl_string, verilog_sources
 from finn.util.create import adjacency_list
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
@@ -913,7 +914,6 @@ class FINNLoop(HWCustomOp, RTLBackend):
                 "-vlnv xilinx.com:interface:axis_rtl:1.0 /%s/m_axis_%d" % (bd_name, pid)
             )
         # get stream tap (+ skid)  components
-        skid_file = resources.join("rtllib", "skid/skid.sv")
         stream_tap_dir = resources.join("rtllib", "stream_tap/hdl/")
         file_suffix = "_stream_tap_wrapper.v"
         # automatically find stream tap verilog components in code generation directory
@@ -923,12 +923,10 @@ class FINNLoop(HWCustomOp, RTLBackend):
             if fname.endswith(file_suffix):
                 st_verilog_files.append(os.path.join(code_gen_dir, fname))
                 st_tmpl_names.append(fname[:-2])
-        dwc_rtllib_dir = resources.join("rtllib", "dwc/hdl/")
         sourcefiles = st_verilog_files + [
             stream_tap_dir + "stream_tap.sv",
-            skid_file,
-            dwc_rtllib_dir + "vpc.sv",
         ]
+        sourcefiles += finnlib.rtl_files("infra/skid") + finnlib.rtl_files("shape/vpc")
         for f in sourcefiles:
             cmd += ["add_files -norecurse %s" % tcl_list(f)]
 
@@ -1428,6 +1426,11 @@ class FINNLoop(HWCustomOp, RTLBackend):
         template = template.replace("@PRJFOLDER@", vivado_stitch_proj_dir)
         template = template.replace("@FPGAPART@", fpgapart)
         template = template.replace("@RTLLIB@", tcl_string(resources.path("rtllib")))
+        shared = finnlib.rtl_files("infra/skid") + finnlib.rtl_files("infra/fifo_gauge")
+        shared += finnlib.rtl_files("infra/fifo")
+        template = template.replace(
+            "@SHARED_RTL@", "\n".join("add_files -norecurse " + tcl_list(f) for f in shared)
+        )
         template = template.replace(
             "@TOP_VERILOG_FILE@",
             f"{self.get_nodeattr('code_gen_dir_ipgen')}/{self.onnx_node.name}_wrapper.v",

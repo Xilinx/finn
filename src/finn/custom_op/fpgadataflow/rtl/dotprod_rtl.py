@@ -34,7 +34,7 @@ from typing import Any, cast
 from finn import resources
 from finn.custom_op.fpgadataflow.dotprod import STREAMED_MEM_MODES, DotProd
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
-from finn.util import compressor_dotp, compressor_sched
+from finn.util import compressor_dotp, compressor_sched, finnlib
 from finn.util.basic import (
     DSP_VERSIONS,
     get_dsp_block,
@@ -54,15 +54,11 @@ RTL_FILES = [
     "dotp/hdl/dotp_add_multi.sv",
     "dotp/hdl/dotp.sv",
     "dotp/hdl/dotp_8sx9_dsp58.sv",
-    "skid/skid.sv",
     "dotp/hdl/dotp_weights_tile.sv",
     "dotp/hdl/dotp_axi.sv",
-    "input_gen/hdl/input_gen.sv",
     "delay/hdl/delay_line.sv",
     "window/hdl/window.sv",
     "window/hdl/colbuf_window.sv",
-    "pad/hdl/pad.sv",
-    "crop/hdl/crop.sv",
     "dotp/hdl/dotprod.sv",
 ]
 
@@ -794,6 +790,12 @@ class DotProd_rtl(DotProd, RTLBackend):
             code_gen_dir = rtllib = ""
         top = self.get_nodeattr("gen_top_module")
         files = [rtllib + f for f in RTL_FILES]
+        shared = [
+            f
+            for kernel in ("infra/skid", "shape/input_gen", "shape/pad", "shape/crop")
+            for f in finnlib.rtl_files(kernel)
+        ]
+        files += shared if abspath else [os.path.basename(f) for f in shared]
         if self.get_nodeattr("addMultiImpl") == "compressor" or self._fabric():
             fabric = FABRIC_FILES if self._fabric() else []
             files[1:1] = [rtllib + f for f in COMPRESSOR_FILES + fabric]

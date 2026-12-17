@@ -329,6 +329,7 @@ set_property -dict [list \
     CONFIG.c_s_axis_s2mm_tdata_width {256} \
 ] [get_ips cdma_datamover]
 
+@SHARED_RTL@
 set finn_rtllib @RTLLIB@
 add_files -norecurse [list "$finn_rtllib/cdma/cdma_top.sv"]
 add_files -norecurse [list "$finn_rtllib/cdma/krnl_counter.sv"]
@@ -344,7 +345,6 @@ add_files -norecurse [list "$finn_rtllib/cdma/cdma_u/axi_dma_wr_u.sv"]
 add_files -norecurse [list "$finn_rtllib/cdma/cdma_x/cdma_x.sv"]
 add_files -norecurse [list "$finn_rtllib/cdma/cdma_x/cdma_x_rd.sv"]
 add_files -norecurse [list "$finn_rtllib/cdma/cdma_x/cdma_x_wr.sv"]
-add_files -norecurse [list "$finn_rtllib/skid/skid.sv"]
 add_files -norecurse [list "$finn_rtllib/mlo/infrastructure/intermediate_frames.sv"]
 add_files -norecurse [list "$finn_rtllib/mlo/infrastructure/mux.sv"]
 add_files -norecurse [list "$finn_rtllib/mlo/infrastructure/demux.sv"]
@@ -352,8 +352,6 @@ add_files -norecurse [list "$finn_rtllib/mlo/loop_control.sv"]
 add_files -norecurse [list "$finn_rtllib/mlo/address_config.sv"]
 add_files -norecurse [list "$finn_rtllib/axi/hdl/axilite.sv"]
 add_files -norecurse "@TOP_VERILOG_FILE@"
-add_files -norecurse [list "$finn_rtllib/fifo/hdl/fifo_gauge.sv"]
-add_files -norecurse [list "$finn_rtllib/fifo/hdl/fifo.sv"]
 
 @IP_GEN@
 

@@ -37,6 +37,7 @@ from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
 from finn.custom_op.fpgadataflow.streamingdatawidthconverter import (
     StreamingDataWidthConverter,
 )
+from finn.util import finnlib
 from finn.util.basic import tcl_list
 
 
@@ -98,18 +99,15 @@ class StreamingDataWidthConverter_rtl(StreamingDataWidthConverter, RTLBackend):
     def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
         if abspath:
             code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen") + "/"
-            rtllib_dir = resources.join("rtllib", "dwc/hdl/")
         else:
             code_gen_dir = ""
-            rtllib_dir = ""
 
         verilog_files = [
-            rtllib_dir + "dwc_axi.sv",
-            rtllib_dir + "vpc.sv",
             code_gen_dir + self.get_nodeattr("gen_top_module") + ".v",
         ]
 
-        return verilog_files
+        shared = finnlib.rtl_files("shape/dwc_axi")
+        return (shared if abspath else [os.path.basename(f) for f in shared]) + verilog_files
 
     def code_generation_ipi(self) -> list[str]:
         """Constructs and returns the TCL for node instantiation in Vivado IPI."""

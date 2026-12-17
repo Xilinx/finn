@@ -21,6 +21,7 @@ import re
 from qonnx.core.datatype import DataType
 
 from finn import resources
+from finn.util import finnlib
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
 from finn.util.weight_layout import WeightLayout, to_hex
@@ -41,7 +42,7 @@ DOTP_AXI = [
         "dotp_weights_tile.sv",
         "dotp_axi.sv",
     ]
-] + [os.path.join(RTLLIB, "skid", "skid.sv")]
+] + finnlib.rtl_files("infra/skid")
 
 SERVER_SOURCES = {
     MEMSTREAM: [
@@ -49,14 +50,13 @@ SERVER_SOURCES = {
         os.path.join(RTLLIB, "memstream", "hdl", "memstream.sv"),
         os.path.join(RTLLIB, "memstream", "hdl", "memstream_axi.sv"),
     ],
-    DYNLOAD: [
-        os.path.join(RTLLIB, "dwc", "hdl", "vpc.sv"),
-        os.path.join(RTLLIB, "dwc", "hdl", "dwc_axi.sv"),
+    DYNLOAD: finnlib.rtl_files("shape/dwc_axi")
+    + [
         os.path.join(RTLLIB, "dynload", "hdl", "dynamic_load.sv"),
     ],
-    FETCH: [
-        os.path.join(RTLLIB, "dwc", "hdl", "vpc.sv"),
-        os.path.join(RTLLIB, "fifo", "hdl", "fifo.sv"),
+    FETCH: finnlib.rtl_files("shape/vpc")
+    + finnlib.rtl_files("infra/fifo")
+    + [
         os.path.join(RTLLIB, "cdma", "cdma_u", "axi_dma_rd_u.sv"),
         os.path.join(RTLLIB, "fetch_weights", "local_weight_buffer.sv"),
         os.path.join(RTLLIB, "fetch_weights", "fetch_weights.sv"),

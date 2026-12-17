@@ -16,6 +16,7 @@ from typing import Any
 from finn import resources
 from finn.custom_op.fpgadataflow.inner_shuffle import InnerShuffle
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
+from finn.util import finnlib
 from finn.util.basic import tcl_list
 
 
@@ -66,13 +67,11 @@ class InnerShuffle_rtl(InnerShuffle, RTLBackend):
     def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
         if abspath:
             code_gen_dir = f"{self.get_nodeattr('code_gen_dir_ipgen')}/"
-            rtllib_dir = resources.path("rtllib") + "/"
         else:
             code_gen_dir = ""
-            rtllib_dir = ""
         top_module = self.get_nodeattr("gen_top_module")
-        return [
-            f"{rtllib_dir}input_gen/hdl/input_gen.sv",
+        shared = finnlib.rtl_files("shape/input_gen")
+        return (shared if abspath else [os.path.basename(f) for f in shared]) + [
             f"{code_gen_dir}{top_module}_core.sv",
             f"{code_gen_dir}{top_module}.v",
         ]

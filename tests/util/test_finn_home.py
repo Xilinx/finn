@@ -23,6 +23,12 @@ from finn.xsi import paths
 pytestmark = pytest.mark.util
 
 
+@pytest.fixture(scope="module")
+def library():
+    # Resolve under the original environment before function-scoped state isolation.
+    return resources.path("finnlib")
+
+
 @pytest.fixture
 def state(tmp_path, monkeypatch):
     for name in list(os.environ):
@@ -153,13 +159,17 @@ def tclsh(tmp_path, script):
 
 
 @pytest.mark.skipif(not shutil.which("tclsh"), reason="tclsh is not installed")
-def test_rtl_resources_reach_ipi_tcl_as_one_file_each(state, tmp_path, monkeypatch):
+def test_rtl_resources_reach_ipi_tcl_as_one_file_each(library, state, tmp_path, monkeypatch):
     from onnx import helper  # noqa: PLC0415
     from qonnx.custom_op.registry import getCustomOp  # noqa: PLC0415
 
     rtllib = tmp_path / 'rtl lib $HOME [x] "q"'
     shutil.copytree(resources.path("rtllib"), rtllib)
     monkeypatch.setenv("FINN_RESOURCES_RTLLIB", str(rtllib))
+    original_library = library
+    library = tmp_path / 'kernel lib $HOME [x] "q"'
+    shutil.copytree(original_library, library)
+    monkeypatch.setenv("FINN_RESOURCES_FINNLIB", str(library))
     generated = tmp_path / "generated"
     generated.mkdir()
     for name in ("dotprod_memstream_wrapper.v", "fifo.v"):
@@ -201,7 +211,7 @@ def test_rtl_resources_reach_ipi_tcl_as_one_file_each(state, tmp_path, monkeypat
     result = tclsh(tmp_path, VIVADO_ADD_FILES + "\n".join(commands))
     files = [Path(f) for f in result.splitlines()]
     assert len(files) == len(commands) and all(f.is_file() for f in files)
-    assert [f.name for f in files if f.is_relative_to(rtllib)] == [
+    assert [f.name for f in files if f.is_relative_to(rtllib) or f.is_relative_to(library)] == [
         "axilite.sv",
         "memstream_axi.sv",
         "memstream.sv",
@@ -212,7 +222,7 @@ def test_rtl_resources_reach_ipi_tcl_as_one_file_each(state, tmp_path, monkeypat
 
 @pytest.mark.skipif(not shutil.which("tclsh"), reason="tclsh is not installed")
 @pytest.mark.parametrize("name", ["rtl lib", 'rtl lib $HOME [x] "q"'])
-def test_a_stitched_project_reads_rtl_resources_whole(name, state, tmp_path, monkeypatch):
+def test_a_stitched_project_reads_rtl_resources_whole(name, library, state, tmp_path, monkeypatch):
     from onnx import TensorProto, helper  # noqa: PLC0415
     from qonnx.core.datatype import DataType  # noqa: PLC0415
     from qonnx.core.modelwrapper import ModelWrapper  # noqa: PLC0415
@@ -229,6 +239,10 @@ def test_a_stitched_project_reads_rtl_resources_whole(name, state, tmp_path, mon
     rtllib = tmp_path / name
     shutil.copytree(resources.path("rtllib"), rtllib)
     monkeypatch.setenv("FINN_RESOURCES_RTLLIB", str(rtllib))
+    original_library = library
+    library = tmp_path / ("kernel " + name)
+    shutil.copytree(original_library, library)
+    monkeypatch.setenv("FINN_RESOURCES_FINNLIB", str(library))
     build = tmp_path / "build"
     monkeypatch.setenv("FINN_BUILD_DIR", str(build))
     # An RTL DotProd with its weights in a memstream, between RTL FIFOs: no tool generates them.
@@ -282,8 +296,9 @@ def test_a_stitched_project_reads_rtl_resources_whole(name, state, tmp_path, mon
     )
     result = tclsh(tmp_path, VIVADO_ADD_FILES + repositories + "\n".join(commands))
     paths = [Path(p) for p in result.splitlines()]
-    assert [p for p in paths if not (p.is_relative_to(rtllib) or p.is_relative_to(build))] == []
-    resources_read = [p for p in paths if p.is_relative_to(rtllib)]
+    roots = (rtllib, library, build)
+    assert [p for p in paths if not any(p.is_relative_to(r) for r in roots)] == []
+    resources_read = [p for p in paths if p.is_relative_to(rtllib) or p.is_relative_to(library)]
     assert all(p.exists() for p in resources_read)
     assert {"memstream", "fifo.sv", "memstream.sv", "dotp.sv", "sim_ctrl.v"} <= {
         p.name for p in resources_read
