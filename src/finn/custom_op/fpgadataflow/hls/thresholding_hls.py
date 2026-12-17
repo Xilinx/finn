@@ -35,14 +35,22 @@ from qonnx.core.datatype import BaseDataType, DataType, FixedPointType
 from qonnx.core.modelwrapper import ModelWrapper
 from typing import Any, cast
 
-from finn import resources
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
 from finn.custom_op.fpgadataflow.thresholding import Thresholding
+from finn.util import finnlib
 from finn.util.basic import tcl_list
 from finn.util.data_packing import (
     hls_datatype_str,
     npy_to_rtlsim_input,
     rtlsim_output_to_npy,
+)
+from finn.util.rtl_wrapper import (
+    AxiLite,
+    Stream,
+    Wrapper,
+    byte_width,
+    emit_wrapper,
+    file_names,
 )
 
 # ONNX i/o tensor shape assumptions for Thresholding:
@@ -130,24 +138,46 @@ class Thresholding_hls(Thresholding, HLSBackend):
     def get_axilite_bridge_name(self) -> str:
         return cast(str, self.onnx_node.name + "_axilite")
 
-    def generate_axilite_bridge(self, model: ModelWrapper) -> None:
-        """Fill the Verilog wrapper of axilite_stream that turns AXI-lite accesses
-        into the kernel's configuration requests and responses."""
+    def generate_axilite_bridge(self, model: ModelWrapper) -> Wrapper:
+        """Write the wrapper of the library's axilite_stream_axi that turns AXI-lite
+        accesses into the kernel's configuration requests and responses; return
+        what was written."""
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-        template_path = resources.join("rtllib", "axi/hdl/axilite_stream_template.v")
-        with open(template_path, "r") as f:
-            template = f.read()
         addr_bits = self.get_cfg_addr_bits(model)
-        values = {
-            "$MODULE_NAME$": self.get_axilite_bridge_name(),
-            "$ADDR_WIDTH$": str(addr_bits + 2),
-            "$IP_DATA_WIDTH$": str(self.get_input_datatype(1).bitwidth()),
-            "$IP_ADDR_WIDTH$": str(addr_bits),
-        }
-        for key, value in values.items():
-            template = template.replace(key, value)
-        with open(os.path.join(code_gen_dir, self.get_axilite_bridge_name() + ".v"), "w") as f:
-            f.write(template)
+        data_bits = self.get_input_datatype(1).bitwidth()
+        # the request carries the write flag, the address and the data; the top
+        # rounds both streams to whole bytes
+        req_bits = data_bits + addr_bits + 1
+        wrapper = emit_wrapper(
+            self.get_axilite_bridge_name(),
+            "infra/axilite_stream_axi",
+            {
+                "ADDR_WIDTH": addr_bits + 2,
+                "IP_DATA_WIDTH": data_bits,
+                "IP_ADDR_WIDTH": addr_bits,
+            },
+            [
+                AxiLite(addr_bits + 2),
+                Stream(
+                    "m_axis_req",
+                    "m_axis_req",
+                    req_bits,
+                    top_width=byte_width(req_bits),
+                    lowercase=True,
+                ),
+                Stream(
+                    "s_axis_rsp",
+                    "s_axis_rsp",
+                    data_bits,
+                    top_width=byte_width(data_bits),
+                    lowercase=True,
+                ),
+            ],
+        )
+        for name, text in wrapper.files.items():
+            with open(os.path.join(code_gen_dir, name), "w") as f:
+                f.write(text)
+        return wrapper
 
     def _hls_value(self, dtype: BaseDataType) -> Callable[[float], str]:
         """Return a formatter of threshold values as C++ initializer literals."""
@@ -378,7 +408,6 @@ class Thresholding_hls(Thresholding, HLSBackend):
         axilite_name = intf["axilite"][0]
         bridge = self.get_axilite_bridge_name()
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-        axi_dir = resources.join("rtllib", "axi/hdl/")
         cmd = [
             "create_bd_cell -type hier %s" % node_name,
             "create_bd_pin -dir I -type clk /%s/%s" % (node_name, clk_name),
@@ -392,10 +421,8 @@ class Thresholding_hls(Thresholding, HLSBackend):
             "create_bd_cell -type ip -vlnv %s /%s/%s"
             % (self.get_nodeattr("ip_vlnv"), node_name, node_name),
         ]
-        for f in [
-            axi_dir + "axilite.sv",
-            axi_dir + "axilite_stream.sv",
-            os.path.join(code_gen_dir, bridge + ".v"),
+        for f in finnlib.rtl_files("infra/axilite_stream_axi") + [
+            os.path.join(code_gen_dir, name) for name in file_names(bridge)
         ]:
             cmd.append("add_files -norecurse %s" % tcl_list(f))
         cmd.append("create_bd_cell -type module -reference %s /%s/%s" % (bridge, node_name, bridge))
