@@ -38,7 +38,8 @@ from finn.util.fpgadataflow import is_hls_node, is_rtl_node
 
 
 class ReplaceVerilogRelPaths(Transformation):
-    """Convert ./ relative file paths to absolute ones for generated Verilog"""
+    """Convert ./ relative file paths to absolute ones for generated Verilog and
+    SystemVerilog (the cores of wrappers, which carry the generics)"""
 
     def __init__(self) -> None:
         super().__init__()
@@ -54,7 +55,7 @@ class ReplaceVerilogRelPaths(Transformation):
                     if ipgen_path is not None and os.path.isdir(ipgen_path):
                         for dname, dirs, files in os.walk(ipgen_path):
                             for fname in files:
-                                if fname.endswith(".v"):
+                                if fname.endswith((".v", ".sv")):
                                     fpath = os.path.join(dname, fname)
                                     with open(fpath, "r") as f:
                                         s = f.read()

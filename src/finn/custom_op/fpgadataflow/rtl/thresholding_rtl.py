@@ -26,6 +26,7 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+import math
 import numpy as np
 import os
 from onnx import GraphProto, NodeProto
@@ -34,19 +35,24 @@ from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.util.basic import roundup_to_integer_multiple
 from typing import Any
 
-from finn import resources
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
 from finn.custom_op.fpgadataflow.thresholding import Thresholding
-from finn.util.basic import tcl_list
+from finn.util import finnlib
 from finn.util.data_packing import (
     npy_to_rtlsim_input,
     pack_innermost_dim_as_hex_string,
     rtlsim_output_to_npy,
 )
+from finn.util.rtl_wrapper import AxiLite, Stream, WrapperSpec, byte_width
+
+
+def _clog2(x: int) -> int:
+    """$clog2 of SystemVerilog: the bits of an index below x, 0 for x <= 1."""
+    return math.ceil(math.log2(x)) if x > 1 else 0
 
 
 class Thresholding_rtl(Thresholding, RTLBackend):
-    """Class that corresponds to finn-rtllib 'thresholding' function."""
+    """Thresholding by binary search, the kernel library's thresholding_axi."""
 
     def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
@@ -89,16 +95,20 @@ class Thresholding_rtl(Thresholding, RTLBackend):
                 dat_files.append(thresh_file)
         return dat_files
 
-    def prepare_codegen_rtl_values(self, model: ModelWrapper) -> dict[str, list[str]]:
-        """All dictionary values produced in this function are to replace
-        their key value(s) in the RTL template files"""
-        code_gen_dict = {}
-
-        t_path = self.get_nodeattr("code_gen_dir_ipgen")
-
+    def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
+        """Write the initial thresholds of the stage memories (a FINNLoop body
+        node's come from the loop) and the wrapper of get_wrapper_spec."""
         if not self.get_nodeattr("mlo_max_iter"):
-            self.generate_params(model, t_path)
+            self.generate_params(model, self.get_nodeattr("code_gen_dir_ipgen"))
+        self.generate_wrapper(model, fpgapart, clk)
 
+    def get_wrapper_spec(
+        self, model: ModelWrapper, fpgapart: str, clk: float | None = None
+    ) -> WrapperSpec:
+        """thresholding_axi of the library: the AXI-lite port and the set selection
+        stream are pins of the Verilog top in every configuration (in1_V is the
+        node's interface only in a FINNLoop body, the AXI-lite only for runtime
+        writeable thresholds); the top rounds its streams to whole bytes."""
         bias = self.get_nodeattr("ActVal")  # activation bias value
         input_data_type = self.get_nodeattr("inputDataType")  # input/threshold precision
         pe = self.get_nodeattr("PE")
@@ -135,33 +145,6 @@ class Thresholding_rtl(Thresholding, RTLBackend):
         if thresholds_shape[0] == 1:
             num_channels = pe
 
-        code_gen_dict["$THRESHOLDS_PATH$"] = ['"./%s_"' % self.onnx_node.name]
-
-        # Identify the module name
-        code_gen_dict["$MODULE_NAME_AXI_WRAPPER$"] = [self.get_verilog_top_module_name()]
-        # Set the top module name - AXI wrapper
-        code_gen_dict["$TOP_MODULE$"] = code_gen_dict["$MODULE_NAME_AXI_WRAPPER$"]
-
-        # Identify the module variables
-        i_bitwidth = idt.bitwidth()
-
-        code_gen_dict["$N$"] = [str(n_thres_steps)]  # number of needed thresholds
-        code_gen_dict["$WT$"] = [
-            str(wdt.bitwidth())
-        ]  # threshold precision - convert bitwidth to string
-        code_gen_dict["$WI$"] = [str(i_bitwidth)]  # input precision - convert bitwidth to string
-        code_gen_dict["$C$"] = [str(num_channels)]  # number of channels
-        code_gen_dict["$BIAS$"] = [str(bias)]  # activation bias value
-        code_gen_dict["$PE$"] = [str(pe)]  # requires C = M*PE
-        mlo_max_iter = self.get_nodeattr("mlo_max_iter")
-        if mlo_max_iter:
-            code_gen_dict["$SETS$"] = [str(mlo_max_iter)]
-        else:
-            code_gen_dict["$SETS$"] = [str(1)]
-
-        # comparison policy of the RTL kernel, by the input datatype
-        code_gen_dict["$CMP$"] = [self.get_comparison_policy()]
-
         # The output carries the biased result in the full width of the output
         # datatype, which may exceed the minimum the RTL needs.
         o_bits = self.get_output_datatype().bitwidth()
@@ -169,22 +152,57 @@ class Thresholding_rtl(Thresholding, RTLBackend):
             f"{self.onnx_node.name}: outputDataType {self.get_output_datatype().name} is too "
             f"narrow for {n_thres_steps} thresholds with ActVal {bias}."
         )
-        code_gen_dict["$O_BITS$"] = [str(o_bits)]
 
-        rt_weights = self.get_nodeattr("runtime_writeable_weights")
-        code_gen_dict["$USE_AXILITE$"] = [str(rt_weights)]
+        i_bits = idt.bitwidth()
+        t_bits = wdt.bitwidth()
+        sets = self.get_nodeattr("mlo_max_iter") or 1
+        # Keep the template's set, channel fold, PE, threshold and byte fields.
+        addr_width = (
+            _clog2(sets) + _clog2(num_channels // pe) + _clog2(pe) + _clog2(n_thres_steps) + 2
+        )
+        set_bits = _clog2(sets) if sets > 2 else 1
+        generics = {
+            "WI": i_bits,  # input precision
+            "WT": t_bits,  # threshold precision
+            "N": n_thres_steps,  # number of thresholds
+            "C": num_channels,
+            "PE": pe,  # requires C = M*PE
+            # comparison policy of the RTL kernel, by the input datatype
+            "CMP": self.get_comparison_policy(),
+            "BIAS": bias,
+            "SETS": sets,
+            # the initial thresholds, <name>_threshs_<pe>_<stage>.dat, relative to
+            # the code generation directory until ReplaceVerilogRelPaths
+            "THRESHOLDS_PATH": "./%s_" % self.onnx_node.name,
+            "USE_AXILITE": bool(self.get_nodeattr("runtime_writeable_weights")),
+            "DEPTH_TRIGGER_URAM": self.get_nodeattr("depth_trigger_uram"),
+            "DEPTH_TRIGGER_BRAM": self.get_nodeattr("depth_trigger_bram"),
+            "DEEP_PIPELINE": bool(self.get_nodeattr("deep_pipeline")),
+            "O_BITS": o_bits,
+        }
+        return WrapperSpec(
+            "nonlin/thresholding_axi",
+            generics,
+            [
+                AxiLite(addr_width, prot=False),
+                Stream("in1_V", "s_axis_set", set_bits, top_width=byte_width(set_bits)),
+                Stream("in0_V", "s_axis", pe * i_bits, top_width=byte_width(pe * i_bits)),
+                Stream("out0_V", "m_axis", pe * o_bits, top_width=byte_width(pe * o_bits)),
+            ],
+        )
 
-        depth_trigger_uram = self.get_nodeattr("depth_trigger_uram")
-        depth_trigger_bram = self.get_nodeattr("depth_trigger_bram")
-        deep_pipeline = self.get_nodeattr("deep_pipeline")
-        code_gen_dict["$DEPTH_TRIGGER_URAM$"] = [str(depth_trigger_uram)]
-        code_gen_dict["$DEPTH_TRIGGER_BRAM$"] = [str(depth_trigger_bram)]
-        code_gen_dict["$DEEP_PIPELINE$"] = [str(deep_pipeline)]
-        return code_gen_dict
+    def get_wrapper_intf_names(self) -> dict[str, list[Any]]:
+        """The node's interfaces and the set selection stream in1_V, which the
+        wrapper has also where the node has a single threshold set, at the top's
+        width (the set index rounded to whole bytes), which the spec states."""
+        intf = self.get_verilog_top_module_intf_names()
+        streams = [s for s in intf["s_axis"] if s[0] != "in1_V"]
+        intf["s_axis"] = streams + [("in1_V", None)]
+        return intf
 
     def get_comparison_policy(self) -> str:
         """Return the class name of the comparison policy of thresholding_pkg
-        (finn-rtllib) for the input datatype: the order key of the IEEE format
+        (the kernel library) for the input datatype: the order key of the IEEE format
         for floating-point inputs, two's complement or unsigned comparison for
         integer and fixed-point inputs. Floating-point thresholds must have the
         type of the input."""
@@ -206,60 +224,8 @@ class Thresholding_rtl(Thresholding, RTLBackend):
         result leaves combinationally and its pointer register is optimized away."""
         if self.get_nodeattr("numSteps") < 2 and not self.get_nodeattr("deep_pipeline"):
             return []
-        xdc = resources.join("rtllib", "thresholding/hdl/thresholding.xdc")
-        return [(xdc, "thresholding")]
-
-    def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
-        """Thresholding binary search RTL file list"""
-        if abspath:
-            code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen") + "/"
-            rtllib_dir = resources.join("rtllib", "thresholding/hdl/")
-            axi_dir = resources.join("rtllib", "axi/hdl/")
-        else:
-            code_gen_dir = ""
-            rtllib_dir = ""
-            axi_dir = ""
-
-        verilog_files = [
-            axi_dir + "axilite.sv",
-            rtllib_dir + "thresholding_pkg.sv",
-            rtllib_dir + "thresholding.sv",
-            rtllib_dir + "thresholding_axi.sv",
-            code_gen_dir + self.get_nodeattr("gen_top_module") + ".v",
-        ]
-        return verilog_files
-
-    def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
-        """Prepare HDL files from templates for synthesis"""
-        # Generate a dictionary of values to put in RTL template
-        code_gen_dict = self.prepare_codegen_rtl_values(model)
-
-        # Retrieve the destination directory for the final RTL files
-        code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-
-        # Set the 'gen_top_module' attribute for use later
-        # by xsi and IPI generation
-        self.set_nodeattr("gen_top_module", code_gen_dict["$TOP_MODULE$"][0])
-        rtlsrc = resources.join("rtllib", "thresholding/hdl")
-        template_path = rtlsrc + "/thresholding_template_wrapper.v"
-        with open(template_path, "r") as f:
-            template_wrapper = f.read()
-        for key in code_gen_dict:
-            # transform list into long string separated by '\n'
-            code_gen_line = "\n".join(code_gen_dict[key])
-            template_wrapper = template_wrapper.replace(key, code_gen_line)
-        with open(
-            os.path.join(code_gen_dir, self.get_nodeattr("gen_top_module") + ".v"),
-            "w",
-        ) as f:
-            f.write(template_wrapper)
-
-        # set ipgen_path and ip_path so that HLS-Synth transformation
-        # and stich_ip transformation do not complain
-        # i.e. during the HLSSynthIP() transformation
-        self.set_nodeattr("ipgen_path", code_gen_dir)
-        self.set_nodeattr("ip_path", code_gen_dir)
-        return
+        xdc = [p for p, kind in finnlib.sources("nonlin/thresholding_axi") if kind == "xdc"]
+        return [(path, "thresholding") for path in xdc]
 
     def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         mode = self.get_nodeattr("exec_mode")
@@ -331,21 +297,6 @@ class Thresholding_rtl(Thresholding, RTLBackend):
                     mode
                 )
             )
-
-    def code_generation_ipi(self) -> list[str]:
-        """Constructs and returns the TCL commands for node instantiation as an RTL
-        block."""
-        cmd = []
-        for rtl_file in self.get_rtl_file_list(abspath=True):
-            cmd.append("add_files -norecurse %s" % tcl_list(rtl_file))
-
-        # Create an RTL block, not an IP core (-type ip)
-        cmd.append(
-            "create_bd_cell -type module -reference %s %s"
-            % (self.get_nodeattr("gen_top_module"), self.onnx_node.name)
-        )
-
-        return cmd
 
     def generate_params(self, model: ModelWrapper, path: str, fpgapart: str | None = None) -> None:
         thresholds = model.get_initializer(self.onnx_node.input[1])
