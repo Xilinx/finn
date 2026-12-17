@@ -16,6 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from onnx import TensorProto, helper
 from pathlib import Path
+from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.util.basic import qonnx_make_model
@@ -29,7 +30,8 @@ from finn.custom_op.fpgadataflow.rtl.elementwise_binary_rtl import (
 )
 from finn.custom_op.fpgadataflow.rtl.hwwhere_rtl import HWWhere_rtl
 from finn.custom_op.fpgadataflow.rtl.inner_shuffle_rtl import InnerShuffle_rtl
-from finn.util import finnlib
+from finn.util import finnlib, memstream
+from finn.util.memstream import memstream_wrapper
 from finn.util.rtl_wrapper import (
     AxiLite,
     AxiMaster,
@@ -1076,3 +1078,107 @@ def test_the_float_and_decoupled_nonlinear_backends_instantiate_their_tops(
     w = op.generate_wrapper(model, part)
     _check(w)
     assert stream in w.ports
+
+
+# ----------------------------------------------------------------------------
+# Wrappers of the backends: thresholding, its AXI-lite bridge, the memory streamer
+
+
+def _thresholding_model(op_type, c, pe, steps, idt, tdt, odt, **attrs):
+    """A model of one thresholding node with sorted thresholds."""
+    inp = helper.make_tensor_value_info("inp", TensorProto.FLOAT, [1, 4, c])
+    outp = helper.make_tensor_value_info("outp", TensorProto.FLOAT, [1, 4, c])
+    backend = op_type.rsplit("_", 1)[1]
+    node = helper.make_node(
+        op_type,
+        ["inp", "thresh"],
+        ["outp"],
+        domain="finn.custom_op.fpgadataflow." + backend,
+        backend="fpgadataflow",
+        name="t0",
+        NumChannels=c,
+        PE=pe,
+        numSteps=steps,
+        inputDataType=idt,
+        weightDataType=tdt,
+        outputDataType=odt,
+        numInputVectors=[1, 4],
+        **attrs,
+    )
+    model = ModelWrapper(qonnx_make_model(helper.make_graph([node], "g", [inp], [outp])))
+    model.set_tensor_datatype("thresh", DataType[tdt])
+    t = np.sort(np.random.default_rng(0).integers(-100, 100, (c, steps)), axis=-1)
+    model.set_initializer("thresh", t.astype(np.float32))
+    return model
+
+
+@pytest.mark.parametrize(
+    "cfg, addr, set_pin",
+    [
+        # a fold of 8, 2 PEs, 15 thresholds: 3+1+4 address bits of thresholds, 2 of bytes
+        (dict(c=16, pe=2, steps=15, idt="INT8", tdt="INT8", odt="UINT4"), 10, 8),
+        # three sets in a loop body, runtime writeable: 2 bits of set index
+        (
+            dict(c=6, pe=3, steps=7, idt="INT8", tdt="INT8", odt="INT4", ActVal=-4)
+            | dict(mlo_max_iter=3, runtime_writeable_weights=1),
+            10,
+            8,
+        ),
+    ],
+)
+def test_thresholding_rtl_wrapper(cfg, addr, set_pin):
+    model = _thresholding_model("Thresholding_rtl", **cfg)
+    op = getCustomOp(model.graph.node[0])
+    spec = op.get_wrapper_spec(model, "xczu7ev-ffvc1156-2-e")
+    w = emit_wrapper("t0", spec.kernel, spec.generics, spec.ports, spec.sim_generics)
+    _check(w)
+    pins = {p.pin: p for p in w.pins}
+    assert pins["s_axilite_AWADDR"].pin_width == addr and "s_axilite_AWPROT" not in pins
+    assert pins["in1_V_TDATA"].pin_width == set_pin
+    # the data streams as the node declares them
+    intf = op.get_verilog_top_module_intf_names()
+    assert pins["in0_V_TDATA"].pin_width == dict(intf["s_axis"])["in0_V"]
+    assert pins["out0_V_TDATA"].pin_width == dict(intf["m_axis"])["out0_V"]
+
+
+def test_thresholding_hls_axilite_bridge(tmp_path):
+    model = _thresholding_model(
+        "Thresholding_hls", 6, 2, 15, "INT8", "INT8", "UINT4", runtime_writeable_weights=1
+    )
+    op = getCustomOp(model.graph.node[0])
+    op.set_nodeattr("code_gen_dir_ipgen", str(tmp_path))
+    w = op.generate_axilite_bridge(model)
+    _check(w)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["t0_axilite.v", "t0_axilite_core.sv"]
+    top = w.files["t0_axilite.v"]
+    # 2 bits of fold, 1 of PE, 4 of threshold: a request of 16 bits (write flag, address
+    # and threshold), a byte of response
+    assert "input [8:0] s_axilite_AWADDR," in top and "input [2:0] s_axilite_AWPROT," in top
+    assert "output [15:0] m_axis_req_tdata," in top and "input [7:0] s_axis_rsp_tdata," in top
+
+
+@pytest.mark.parametrize(
+    "sets, depth, width, addr, set_pin",
+    [
+        (1, 64, 36, 9, 8),  # 64 lines of two words
+        (3, 16, 8, 8, 8),  # 48 lines of a word
+        (256, 2, 64, 12, 8),  # 512 lines of two words, 8 bits of set index
+    ],
+)
+def test_memstream_wrapper(tmp_path, sets, depth, width, addr, set_pin):
+    w = memstream_wrapper(
+        "m0" + memstream.SUFFIX, sets, depth, width, "/data/memblock.dat", pumped=True
+    )
+    _check(w)
+    pins = {p.pin: p for p in w.pins}
+    assert pins["s_axilite_AWADDR"].pin_width == addr and "s_axilite_AWPROT" in pins
+    assert pins["s_axis_0_tdata"].pin_width == set_pin
+    assert pins["m_axis_0_tdata"].pin_width == (width + 7) // 8 * 8
+    assert w.generics["PUMPED_MEMORY"] == "1'b1" and w.generics["INIT_FILE"] == (
+        '"/data/memblock.dat"'
+    )
+    files = memstream.memstream_files(str(tmp_path), w.top)
+    assert files[-2:] == [str(tmp_path / "m0_memstream_wrapper_core.sv")] + [
+        str(tmp_path / "m0_memstream_wrapper.v")
+    ]
+    assert finnlib.rtl_files(memstream.KERNEL) == files[:-2]
