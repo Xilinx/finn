@@ -17,6 +17,7 @@ A kernel is named as the library names it, ``<group>/<module>`` below ``rtl/``.
 import importlib.util
 import os
 import sys
+from collections.abc import Iterable
 from types import ModuleType
 from typing import Literal, cast
 
@@ -174,7 +175,22 @@ def sources(kernel: str) -> list[tuple[str, SourceKind]]:
     return [(str(s.path), cast(SourceKind, s.kind)) for s in _reader().sources(kernel)]
 
 
-def rtl_files(kernel: str) -> list[str]:
-    """The HDL sources of a kernel (SystemVerilog and VHDL), dependencies first;
-    without its constraint files, which a caller adds where it needs them."""
-    return [path for path, kind in sources(kernel) if kind != "xdc"]
+def rtl_files(*kernels: str) -> list[str]:
+    """The HDL sources of the kernels (SystemVerilog and VHDL), dependencies first
+    and each file once; without their constraint files (xdc_files)."""
+    return _once(path for kernel in kernels for path, kind in sources(kernel) if kind != "xdc")
+
+
+def vhdl_files(*kernels: str) -> list[str]:
+    """Those of rtl_files that the library reads as VHDL-2019."""
+    return _once(path for kernel in kernels for path, kind in sources(kernel) if kind == "vhdl2019")
+
+
+def xdc_files(*kernels: str) -> list[str]:
+    """The constraint files of the kernels, each once. The library's reader does not
+    say in which step or scope a constraint applies; the caller chooses."""
+    return _once(path for kernel in kernels for path, kind in sources(kernel) if kind == "xdc")
+
+
+def _once(paths: Iterable[str]) -> list[str]:
+    return list(dict.fromkeys(paths))

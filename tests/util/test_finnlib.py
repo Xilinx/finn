@@ -68,6 +68,16 @@ def test_a_kernels_sources_come_from_the_reader_of_the_current_root(tmp_path, mo
             os.path.join(rtl, "shape", "crop_axi.sv"),
         ]
         assert ("%s/shape/top.xdc" % rtl, "xdc") in finnlib.sources("shape/crop_axi")
+        # several kernels: each file once, where it is first listed
+        assert finnlib.rtl_files("shape/crop_axi", "shape/pad") == [
+            os.path.join(rtl, "shape", "dep.sv"),
+            os.path.join(rtl, "shape", "crop_axi.sv"),
+            os.path.join(rtl, "shape", "pad.sv"),
+        ]
+        assert finnlib.xdc_files("shape/crop_axi", "shape/pad") == [
+            os.path.join(rtl, "shape", "top.xdc")
+        ]
+        assert finnlib.vhdl_files("shape/crop_axi") == []
 
 
 def test_the_hls_directory_is_the_one_of_the_current_root(tmp_path, monkeypatch):
