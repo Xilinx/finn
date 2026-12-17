@@ -169,6 +169,13 @@ def _reader() -> ModuleType:
     return reader
 
 
+def kernel_dir(kernel: str) -> str:
+    """The directory of a kernel's build configuration, where the library also keeps
+    what belongs to the kernel but is no source its reader lists: a Tcl generator,
+    a packaged IP's directory."""
+    return os.path.dirname(os.path.join(rtl_root(), kernel))
+
+
 def sources(kernel: str) -> list[tuple[str, SourceKind]]:
     """The sources of a kernel and how each is read, dependencies first, as the
     library's reader lists them. Paths are absolute, below the current root."""
