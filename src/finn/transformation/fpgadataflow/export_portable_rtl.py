@@ -15,7 +15,7 @@ from qonnx.custom_op.base import CustomOp
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
 
-from finn import resources
+from finn.util import finnlib
 from finn.util.basic import verilog_sources
 from finn.util.fpgadataflow import is_hls_node, is_rtl_node
 from finn.util.rtl_wrapper import render
@@ -76,7 +76,7 @@ class ExportPortableRTL(Transformation):
         verilog_files = verilog_sources(vivado_stitch_proj)
         # the kernel library may live anywhere (a checkout, a wheel, an override): its files
         # are known by their location, not by the directory's name.
-        rtllib_root = os.path.realpath(resources.join("finnlib", "rtl"))
+        rtllib_root = os.path.realpath(finnlib.rtl_root())
 
         for src_file in verilog_files:
             if not os.path.isfile(src_file):
