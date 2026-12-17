@@ -16,6 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from onnx import helper
 from pathlib import Path
+from typing import Any
 
 from finn.custom_op.fpgadataflow.rtl.crop_rtl import Crop_rtl
 from finn.util import finnlib
@@ -68,8 +69,8 @@ def _items(text: str) -> list[str]:
 # SystemVerilog constant expressions of the tops' headers, evaluated here as the
 # language defines them for the integers they use.
 _TOKEN = re.compile(
-    r"\s*(\d*'[sS]?[bBoOdDhH][0-9a-fA-F_]+|\d[\d_]*|int'|\$?[A-Za-z_]\w*"
-    r"|\*\*|<<|>>|<=|>=|==|!=|&&|\|\||[-+*/%()?:<>!~])"
+    r"\s*(\d*'[sS]?[bBoOdDhH][0-9a-fA-F_]+|\d[\d_]*|int'|'\{|\$?[A-Za-z_]\w*|\"[^\"]*\""
+    r"|\*\*|<<|>>|<=|>=|==|!=|&&|\|\||[-+*/%()?:<>!~\[\]{},])"
 )
 _BINARY = {"||": 1, "&&": 2, "==": 3, "!=": 3, "<": 4, "<=": 4, ">": 4, ">=": 4}
 _BINARY |= {"<<": 5, ">>": 5, "+": 6, "-": 6, "*": 7, "/": 7, "%": 7, "**": 8}
@@ -99,8 +100,20 @@ def _apply(op: str, a: int, b: int) -> int:
     )
 
 
-def _evaluate(text: str, name: Callable[[str], int]) -> int:
-    """The value of a constant expression, its identifiers' values by ``name``."""
+@dataclass(frozen=True)
+class _Fill:
+    """An array of one value in every element, ``'{default: value}``."""
+
+    value: Any
+
+    def __getitem__(self, index: int) -> Any:
+        return self.value
+
+
+def _evaluate(text: str, name: Callable[[str], Any]) -> Any:
+    """The value of a constant expression, its identifiers' values by ``name``:
+    integers, strings, and arrays (assignment patterns, indexed as declared
+    ``[N]``, element 0 first)."""
     text = text.strip()
     tokens, i = [], 0
     while i < len(text):
@@ -120,7 +133,7 @@ def _evaluate(text: str, name: Callable[[str], int]) -> int:
     def peek() -> str | None:
         return tokens[pos] if pos < len(tokens) else None
 
-    def ternary() -> int:
+    def ternary() -> Any:
         cond = binary(1)
         if peek() != "?":
             return cond
@@ -130,18 +143,40 @@ def _evaluate(text: str, name: Callable[[str], int]) -> int:
         b = ternary()
         return a if cond else b
 
-    def binary(least: int) -> int:
+    def binary(least: int) -> Any:
         value = unary()
         while (op := peek()) in _BINARY and _BINARY[op] >= least:
             take()
             value = _apply(op, value, binary(_BINARY[op] + (op != "**")))
         return value
 
-    def unary() -> int:
+    def unary() -> Any:
         token = take()
         if token in ("-", "+", "!", "~"):
             v = unary()
             return {"-": -v, "+": v, "!": int(not v), "~": ~v}[token]
+        value = primary(token)
+        while peek() == "[":
+            take("[")
+            value = value[ternary()]
+            take("]")
+        return value
+
+    def primary(token: str) -> Any:
+        if token == "'{":
+            if peek() == "default":
+                take("default")
+                take(":")
+                fill = _Fill(ternary())
+                take("}")
+                return fill
+            items = [ternary()]
+            while (sep := take()) == ",":
+                items.append(ternary())
+            assert sep == "}", text
+            return items
+        if token.startswith('"'):
+            return token[1:-1]
         if token in ("(", "int'"):
             if token == "int'":
                 take("(")
@@ -180,9 +215,9 @@ class _Top:
 
     def widths(self, given: dict[str, str]) -> dict[str, tuple[str, int]]:
         """Each port's direction and width, for the parameters given (as rendered)."""
-        values: dict[str, int] = {}
+        values: dict[str, Any] = {}
 
-        def name(n: str) -> int:
+        def name(n: str) -> Any:
             if n not in values:
                 text = given.get(n, self.params.get(n) or self.local.get(n))
                 assert text is not None, "%s has no value" % n
@@ -196,6 +231,19 @@ class _Top:
                 width *= abs(_evaluate(msb, name) - _evaluate(lsb, name)) + 1
             result[port] = (direction, width)
         return result
+
+
+def _range_bounds(text: str) -> tuple[str, str]:
+    """``msb:lsb`` of a packed range, split at the colon no ``?`` claims."""
+    pending = 0
+    for j, c in enumerate(text):
+        if c == "?":
+            pending += 1
+        elif c == ":" and pending:
+            pending -= 1
+        elif c == ":":
+            return text[:j], text[j + 1 :]
+    raise ValueError("no range in [%s]" % text)
 
 
 def _declared(kernel: str) -> _Top:
@@ -216,7 +264,7 @@ def _declared(kernel: str) -> _Top:
                 top.params[name] = default or None
     inner, _ = _balanced(text, text.index("(", i))
     for item in _items(inner):
-        ranges = re.findall(r"\[([^\]:]*):([^\]]*)\]", item)
+        ranges = [_range_bounds(r) for r in re.findall(r"\[([^\]]*)\]", item)]
         decl = re.sub(r"\[[^\]]*\]", "", item)
         top.ports[_IDENT.findall(decl)[-1]] = (decl.split()[0], ranges)
     return top
@@ -530,6 +578,25 @@ def test_an_output_without_a_pin_is_left_open():
         Tied("base_address", False, 64, "64'h0"),
     )
     assert [p.kind for p in w.ports] == ["aximm", "m_axis", "ap_none"]
+
+
+def test_widths_from_array_parameters():
+    # where's stream widths index its shape arrays: a broadcast operand takes one lane
+    shapes = {"OUT_SHAPE": [2, 8], "COND_SHAPE": [2, 1], "X_SHAPE": [2, 8]}
+    w = emit_wrapper(
+        "wh_0",
+        "shape/where_axi",
+        {"DATA_WIDTH": 8, "PE": 4, "NDIMS": 2} | shapes,  # Y_SHAPE by its default, all ones
+        [
+            Stream("in0_V", "s_axis_cond", 1),
+            Stream("in1_V", "s_axis_x", 32),
+            Stream("in2_V", "s_axis_y", 8),
+            Stream("out0_V", "m_axis_output", 32),
+        ],
+    )
+    _check(w)
+    assert ".COND_SHAPE('{2, 1})" in w.files["wh_0_core.sv"]
+    assert [p.pin_width for p in w.ports] == [8, 32, 8, 32]
 
 
 def test_dotprod_tied_clock_and_a_generic_under_xilinx_simulator():
