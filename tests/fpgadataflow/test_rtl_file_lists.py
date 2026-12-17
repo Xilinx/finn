@@ -7,6 +7,7 @@ import pytest
 import ast
 import inspect
 import numpy as np
+import os
 import re
 import shlex
 import textwrap
@@ -472,3 +473,96 @@ def test_a_pwpolyf_and_a_fifo_in_one_design_define_each_module_once():
         assert library_fifo in {Path(f).resolve() for f in files}
         _modules(files)
     _modules(lists[0] + lists[1])
+
+
+# ----------------------------------------------------------------------------
+# The library's part of a file list is the closure its reader gives for the
+# kernels the operator instantiates; the rest are the files the operator writes.
+
+CLOSURE_PART = "xcvc1902-vsva2197-2MP-e-S"
+CLOSURE_CLK_NS = 5.0
+RTL = "finn.custom_op.fpgadataflow.rtl"
+
+
+def _node_model(op_type, shape, idt, odt, **attrs):
+    inp = helper.make_tensor_value_info("inp", TensorProto.FLOAT, list(shape["in"]))
+    outp = helper.make_tensor_value_info("outp", TensorProto.FLOAT, list(shape["out"]))
+    node = helper.make_node(
+        op_type, ["inp"], ["outp"], domain=RTL, backend="fpgadataflow", name=op_type + "_0", **attrs
+    )
+    graph = helper.make_graph([node], op_type.lower(), [inp], [outp])
+    model = ModelWrapper(qonnx_make_model(graph, producer_name="rtl-file-lists"))
+    model.set_tensor_datatype("inp", idt)
+    model.set_tensor_datatype("outp", odt)
+    return model
+
+
+def _inner_shuffle():
+    return _node_model(
+        "InnerShuffle_rtl",
+        {"in": (1, 4, 4), "out": (1, 4, 4)},
+        DataType["UINT8"],
+        DataType["UINT8"],
+        data_type="UINT8",
+        in_shape=[1, 4, 4],
+        transpose_in_shape=[1, 4, 4],
+        SIMD=2,
+    )
+
+
+def _softmax():
+    return _node_model(
+        "HWSoftmax_rtl",
+        {"in": (1, 3, 3, 12), "out": (1, 3, 3, 12)},
+        DataType["INT8"],
+        DataType["FLOAT32"],
+        ifm_dim=[1, 3, 3, 12],
+        SIMD=1,
+        input_data_type="INT8",
+        NumChannels=12,
+    )
+
+
+def _pwpolyf():
+    return _node_model(
+        "PWPolyF_rtl",
+        {"in": (1, 4), "out": (1, 4)},
+        DataType["FLOAT32"],
+        DataType["FLOAT32"],
+        func="gelu",
+        K=3,
+        degree=2,
+        NumChannels=4,
+        PE=1,
+        inputDataType="FLOAT32",
+        outputDataType="FLOAT32",
+        numInputVectors=[1],
+    )
+
+
+# each operator, the library kernels it instantiates, and the files of its own it writes
+CLOSURE_CASES = {
+    "InnerShuffle_rtl": (_inner_shuffle, ["shape/input_gen_axi"], ["_core.sv", ".v"]),
+    "HWSoftmax_rtl": (_softmax, ["nonlin/softmaxf_axi"], ["_core.sv", ".v"]),
+    "PWPolyF_rtl": (_pwpolyf, ["nonlin/pwpolyf_axi"], ["_core.sv", ".v"]),
+}
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.parametrize("op_type", sorted(CLOSURE_CASES))
+def test_rtl_file_list_is_the_library_closure_and_the_generated_files(op_type):
+    make, kernels, generated = CLOSURE_CASES[op_type]
+    model = make().transform(PrepareIP(CLOSURE_PART, CLOSURE_CLK_NS))
+    inst = getCustomOp(model.get_nodes_by_op_type(op_type)[0])
+    files = inst.get_rtl_file_list(abspath=True)
+
+    assert [f for f in files if not os.path.isfile(f)] == []
+    rtl = finnlib.rtl_root()
+    library = [f for f in files if os.path.commonpath([f, rtl]) == rtl]
+    assert library == finnlib.rtl_files(*kernels)
+    code_gen_dir = inst.get_nodeattr("code_gen_dir_ipgen")
+    own = [os.path.relpath(f, code_gen_dir) for f in files if f not in library]
+    top = inst.get_nodeattr("gen_top_module")
+    assert sorted(own) == sorted(
+        name if name.endswith("_pkg.sv") else top + name for name in generated
+    )
