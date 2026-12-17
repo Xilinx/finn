@@ -14,7 +14,9 @@
 
 import pytest
 
+import json
 import numpy as np
+import os
 from onnx import TensorProto, helper, numpy_helper
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
@@ -36,6 +38,7 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
+from finn.util.vivado import parse_ooc_synth_results
 from finn_test_helpers import assert_midstream_reset, tree_model_test
 
 FPGA_PART = "xc7z020clg400-1"
@@ -316,3 +319,48 @@ def test_crop_rtl_tree_model_token_counts():
     model = make_crop_modelwrapper([1, 8, 16], 1, [0, 1, 2, 3], DataType["INT8"])
     model = model.transform(InferCrop())
     assert get_tree_model(getCustomOp(model.graph.node[0])) is None
+
+
+@pytest.mark.fpgadataflow
+def test_crop_rtl_lut_estimate():
+    model = make_crop_modelwrapper([1, 8, 8, 16], 1, list(range(1, 7)), DataType["INT8"])
+    model = model.transform(InferCrop())
+    model = model.transform(SpecializeLayers(FPGA_PART))
+    assert model.graph.node[0].op_type == "Crop_rtl"
+    inst = getCustomOp(model.graph.node[0])
+    luts = inst.lut_estimation(FPGA_PART)
+    assert luts > 0
+    inst.set_nodeattr("SIMD", 16)
+    assert inst.lut_estimation(FPGA_PART) > luts
+
+
+#: ishape, axis, indices, idt, SIMD
+CROP_RES_CASES = {
+    "rows_simd1": ([1, 8, 8, 16], 1, list(range(1, 7)), "INT8", 1),
+    "rows_simd16": ([1, 8, 8, 16], 1, list(range(1, 7)), "INT8", 16),
+    "cols_simd8": ([1, 32, 32, 64], 2, list(range(4, 28)), "INT4", 8),
+    "cols_simd32": ([1, 16, 16, 32], 2, list(range(2, 14)), "INT8", 32),
+}
+
+
+@pytest.mark.parametrize("name", CROP_RES_CASES)
+@pytest.mark.fpgadataflow
+@pytest.mark.vivado
+@pytest.mark.slow
+def test_crop_rtl_lut_estimate_against_synthesis(name):
+    """The estimate within 30 % of out-of-context place and route of the layer."""
+    ishape, axis, indices, idt, simd = CROP_RES_CASES[name]
+    model = make_crop_modelwrapper(ishape, axis, indices, DataType[idt])
+    model = model.transform(InferCrop())
+    model = model.transform(SpecializeLayers(FPGA_PART))
+    model = model.transform(GiveUniqueNodeNames())
+    assert model.graph.node[0].op_type == "Crop_rtl"
+    inst = getCustomOp(model.graph.node[0])
+    inst.set_nodeattr("SIMD", simd)
+    est = inst.lut_estimation(FPGA_PART)
+    model = model.transform(PrepareIP(FPGA_PART, CLK_NS))
+    model = model.transform(CreateStitchedIP(FPGA_PART, CLK_NS, run_pnr=True))
+    syn = parse_ooc_synth_results(model.get_metadata_prop("vivado_stitch_proj"))["LUT"]
+    with open(os.path.join(os.environ["FINN_BUILD_DIR"], "crop_lut_estimate.jsonl"), "a") as f:
+        f.write(json.dumps({"case": name, "est": est, "syn": syn}) + "\n")
+    assert abs(est - syn) <= 0.3 * syn, (est, syn)
