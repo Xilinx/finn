@@ -12,7 +12,10 @@ from qonnx.transformation.infer_shapes import InferShapes
 from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
 
 import finn.core.onnx_exec as oxe
-from finn.transformation.streamline.reorder import MoveScalarLinearPastInvariants
+from finn.transformation.streamline.reorder import (
+    MoveScalarLinearPastInvariants,
+    MoveTransposePastGather,
+)
 
 
 def make_model(first, first_inputs, first_attrs, ishape, axis, params=None, outputs=("outp",)):
@@ -30,6 +33,25 @@ def make_model(first, first_inputs, first_attrs, ishape, axis, params=None, outp
         model.set_initializer(name, value)
     model = model.transform(InferShapes())
     return model.transform(InferDataTypes())
+
+
+@pytest.mark.streamline
+@pytest.mark.parametrize("axis", [1, 2, -2])
+def test_move_transpose_past_gather(axis):
+    ishape = [1, 8, 6, 5]
+    model = make_model("Transpose", [], {"perm": [0, 2, 3, 1]}, ishape, axis)
+    x = gen_finn_dt_tensor(DataType["INT8"], ishape)
+    y = oxe.execute_onnx(model, {"inp": x})["outp"]
+    model = model.transform(MoveTransposePastGather())
+    assert [n.op_type for n in model.graph.node] == ["Gather", "Transpose"]
+    assert np.array_equal(oxe.execute_onnx(model, {"inp": x})["outp"], y)
+
+
+@pytest.mark.streamline
+def test_move_transpose_past_gather_skips_fork():
+    model = make_model("Transpose", [], {"perm": [0, 2, 3, 1]}, [1, 8, 6, 5], 1, None, ("a", "b"))
+    model = model.transform(MoveTransposePastGather())
+    assert [n.op_type for n in model.graph.node] == ["Transpose", "Gather", "Gather"]
 
 
 @pytest.mark.streamline
