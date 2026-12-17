@@ -558,6 +558,7 @@ class MoveScalarLinearPastInvariants(Transformation):
         "Slice",
         "Squeeze",
         "Unsqueeze",
+        "Gather",
     }
 
     def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
