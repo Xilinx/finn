@@ -14,7 +14,7 @@ configured by the layer's lowering, plus what only the RTL kernel has:
   by input_gen from banks (``finn.util.taps``) and serialized by an output
   reorder taking LANES results per beat.
 - Several kernel positions per beat (DotProd.uses_window): the window core
-  (``finn-rtllib/window``, ``finn.util.window``) replaces the read nest, a
+  (the library's ``shape/window``, ``finn.util.window``) replaces the read nest, a
   dot product completing every S = KW/G window beats; for depthwise layers
   with its own lanes. A SIMD below the window beat selects its R slices in
   turn (width split, no buffer), a dot product completing every S*R beats.
@@ -204,7 +204,7 @@ def _strip(levels: list[tuple[int, int]]) -> tuple[list[int], list[int]]:
 
 
 class DotProd_rtl(DotProd, RTLBackend):
-    """DotProd on the finn-rtllib dotprod composition around dotp_axi."""
+    """DotProd on the kernel library's dotprod composition around dotp_axi."""
 
     def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {

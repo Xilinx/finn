@@ -19,10 +19,8 @@ from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.general import GiveUniqueNodeNames
 from qonnx.util.basic import gen_finn_dt_tensor
 from test_fpgadataflow_dotprod import CLK_NS, PART, PART_DSP58, conv, fc
-from test_fpgadataflow_dotprod_compressor import COMPRESSOR_FILES
 
 import finn.core.onnx_exec as oxe
-from finn import resources
 from finn.custom_op.fpgadataflow.rtl.dotprod_rtl import FABRIC_COMB_DEPTH, FAMILY_CODES
 from finn.transformation.bipolar_to_xnor import ConvertBipolarToXnorPopcount
 from finn.transformation.fpgadataflow.create_stitched_ip import CreateStitchedIP
@@ -40,14 +38,6 @@ from finn.util.vivado import parse_ooc_synth_results
 compressor_dotp = finnlib.load_module("arith/compressor_dotp.py")
 
 GLBL = "data/verilog/src/glbl.v"
-
-#: The fabric dot product's sources in finn-rtllib, after the compressor trees'
-FABRIC_FILES = [
-    "arith/mul_comp_map.sv",
-    "arith/booth_comp_map.sv",
-    "arith/compress_dotp_core.sv",
-    "arith/compress_dotp.vhdl",
-]
 
 PART_7SERIES = "xc7z020clg400-1"
 
@@ -192,9 +182,8 @@ def test_compress_dotp_tb(case: tuple) -> None:
     sim_dir = make_build_dir("compress_dotp_tb_")
     index = os.path.join(sim_dir, "dotp.idx")
     compressor_dotp.write_dotp_cache(index, [(key, compressor_dotp.schedule_for(key))])
-    rtllib = resources.join("finnlib", "rtl")
-    sources = [os.path.join(rtllib, f) for f in COMPRESSOR_FILES + FABRIC_FILES]
-    sources += [os.path.join(rtllib, "arith/compress_dotp_tb.sv")]
+    sources = finnlib.rtl_files("arith/compress_dotp")
+    sources += [os.path.join(finnlib.kernel_dir("arith/compress_dotp"), "compress_dotp_tb.sv")]
     with open(os.path.join(sim_dir, "tb.prj"), "w") as f:
         for src in sources:
             f.write("%s work %s\n" % ("vhdl2019" if src.endswith(".vhdl") else "sv", src))
