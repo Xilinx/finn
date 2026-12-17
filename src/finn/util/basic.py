@@ -46,7 +46,6 @@ from qonnx.util.basic import gen_finn_dt_tensor, roundup_to_integer_multiple
 from typing import Any, Dict, Optional, Sequence, Tuple, Union, cast
 
 from finn.resources.prepare import GOLDEN_FILES, golden_dir
-from finn.util import finnlib
 from finn.util.data_packing import finnpy_to_packed_bytearray
 from finn.util.fpga_part import fabric_generation
 from finn.util.fpgadataflow import get_hw_custom_op
@@ -176,20 +175,6 @@ def get_pynq_golden_dir(board: str) -> str:
     board."""
 
     return str(golden_dir(board))
-
-
-def fifo_rtl_files(abspath: bool = True) -> list[str]:
-    """Return the shared FIFO core from the kernel library."""
-    files = finnlib.rtl_files("infra/fifo")
-    return files if abspath else [os.path.basename(f) for f in files]
-
-
-def arith_rtl_files(names: Sequence[str], abspath: bool = True) -> list[str]:
-    """Return shared arithmetic sources from the kernel library."""
-    files = list(
-        dict.fromkeys(f for name in names for f in finnlib.rtl_files("arith/" + Path(name).stem))
-    )
-    return files if abspath else [os.path.basename(f) for f in files]
 
 
 def get_vivado_root() -> str:
