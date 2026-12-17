@@ -351,8 +351,12 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
         node_name = self.onnx_node.name
         top_module = self.get_nodeattr("gen_top_module")
 
-        for f in self.get_rtl_file_list(abspath=True):
+        files = self.get_rtl_file_list(abspath=True)
+        for f in files:
             cmd.append("add_files -norecurse %s" % tcl_list(f))
+        vhdl = [f for f in files if f.endswith(".vhdl")]
+        if vhdl:
+            cmd.append("set_property FILE_TYPE {VHDL 2019} [get_files %s]" % tcl_list(*vhdl))
 
         # Always create the core inside the hierarchical wrapper
         cmd.append(

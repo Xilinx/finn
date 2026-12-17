@@ -834,6 +834,23 @@ def test_the_backends_block_design_reads_the_librarys_vhdl_as_vhdl_2019(tmp_path
     assert tcl.index(marked[0]) < len(tcl) - 1 and tcl[-1].startswith("create_bd_cell")
 
 
+def test_the_elementwise_hierarchy_reads_the_librarys_vhdl_as_vhdl_2019(tmp_path):
+    node = helper.make_node("ElementwiseAdd_rtl", ["x", "y"], ["out"], name="elt_0")
+    op = ElementwiseAdd_rtl(node)
+    # Use a library kernel that contains VHDL to check the hierarchy's file handling.
+    op.set_nodeattr("gen_kernel", "linalg/dotprod")
+    op.set_nodeattr("gen_top_module", "elt_0_top")
+    op.set_nodeattr("code_gen_dir_ipgen", str(tmp_path))
+    vhdl = [f for f in op.get_rtl_file_list(abspath=True) if f.endswith(".vhdl")]
+    assert vhdl
+    tcl = []
+    op.instantiate_ip(tcl)
+    marked = [c for c in tcl if c.startswith("set_property FILE_TYPE {VHDL 2019}")]
+    assert len(marked) == 1 and all(f in marked[0] for f in vhdl)
+    assert tcl.index(marked[0]) < len(tcl) - 1
+    assert tcl[-1] == "create_bd_cell -type hier -reference elt_0_top /elt_0/elt_0"
+
+
 def test_the_target_clock_reaches_the_backends_spec(monkeypatch):
     seen = []
 
