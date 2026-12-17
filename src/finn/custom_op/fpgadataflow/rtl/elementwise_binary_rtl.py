@@ -81,7 +81,7 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
         lhs_float = lhs_dtype == DataType["FLOAT32"]
         rhs_float = rhs_dtype == DataType["FLOAT32"]
         both_int = not lhs_float and not rhs_float
-        op_name = self._get_rtl_op_name()  # e.g. '"ADD"'
+        op_name = self._get_rtl_op_name()
 
         # Validate type constraints mirroring RTL parameter validation
         if lhs_float:
@@ -96,7 +96,7 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
             assert (
                 lhs_dtype.signed() == rhs_dtype.signed()
             ), "Int/int path requires matching signedness"
-            if op_name == '"MUL"':
+            if op_name == "MUL":
                 max_w = 24 if lhs_dtype.signed() else 23
                 assert (
                     lhs_dtype.bitwidth() <= max_w
@@ -104,7 +104,7 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
 
         # Validate output width matches RTL O_WIDTH derivation
         if both_int:
-            if op_name == '"MUL"':
+            if op_name == "MUL":
                 expected_owidth = 2 * lhs_dtype.bitwidth()
             else:
                 expected_owidth = lhs_dtype.bitwidth() + 1
@@ -141,7 +141,7 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
             "arith/eltwise_axi",
             {
                 "PE": self.get_nodeattr("PE"),
-                "OP": self._get_rtl_op_name().strip('"'),
+                "OP": self._get_rtl_op_name(),
                 "B_SCALE": np.float32(1.0),
                 "A_FLOAT": lhs_float,
                 "B_FLOAT": rhs_float,
@@ -549,18 +549,18 @@ class ElementwiseAdd_rtl(ElementwiseBinary_rtl, elementwise_binary.ElementwiseAd
     """RTL implementation of elementwise addition."""
 
     def _get_rtl_op_name(self) -> str:
-        return '"ADD"'
+        return "ADD"
 
 
 class ElementwiseSub_rtl(ElementwiseBinary_rtl, elementwise_binary.ElementwiseSub):
     """RTL implementation of elementwise subtraction."""
 
     def _get_rtl_op_name(self) -> str:
-        return '"SUB"'
+        return "SUB"
 
 
 class ElementwiseMul_rtl(ElementwiseBinary_rtl, elementwise_binary.ElementwiseMul):
     """RTL implementation of elementwise multiplication."""
 
     def _get_rtl_op_name(self) -> str:
-        return '"MUL"'
+        return "MUL"
