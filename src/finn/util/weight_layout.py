@@ -59,7 +59,25 @@ from finn.util.data_packing import hls_datatype_str
 from finn.util.memstream import SUFFIX as MEMSTREAM_SUFFIX
 from finn.util.memstream import memstream_wrapper
 from finn.util.mlo import DMA_DATA_BITS
-from finn.util.rtl_wrapper import Stream, Wrapper, WrapperSpec, emit_wrapper, file_names
+from finn.util.rtl_wrapper import (
+    AxiMaster,
+    Bits,
+    Open,
+    PortSpec,
+    Signal,
+    Stream,
+    Tie,
+    Wrapper,
+    WrapperSpec,
+    emit_wrapper,
+    file_names,
+)
+
+#: Address width of the weight fetcher's AXI master and base address (ADDR_BITS)
+FETCH_ADDR_BITS = 64
+
+#: Width of the weight fetcher's layer index stream (IDX_BITS)
+FETCH_IDX_BITS = 16
 
 
 def byte_aligned(bits: int) -> int:
@@ -468,8 +486,8 @@ class WeightLayout:
         return words
 
     def fetch_weights_params(self, n_reps: int, data_bits: int = DMA_DATA_BITS) -> dict[str, int]:
-        """Parameters of the fetch_weights wrapper replaying the matrix n_reps
-        times. Its MH x MW is the whole tile set, all phases included."""
+        """Parameters of the weight fetcher replaying the matrix n_reps times.
+        Its MH x MW is the whole tile set, all phases included."""
         return {
             "MW": self.k,
             "MH": self.phases * self.rows,
@@ -529,31 +547,45 @@ class WeightLayout:
             ],
         )
 
-    def write_fetch_weights_wrapper(
+    def fetch_weights_wrapper_spec(
         self,
-        name: str,
-        path: str,
         n_reps: int,
         n_layers: int = 1,
         mlo: bool = False,
         address_offset: int = 0,
         base_address: bool = False,
         data_bits: int = DMA_DATA_BITS,
-    ) -> None:
-        """Write the fetch_weights wrapper ``<name>_fetch_weights_wrapper`` to
-        path, replaying the matrix n_reps times. With mlo, the layer index
-        comes from the in_idx0_V stream; with base_address, the external
-        memory base from a port (DDR) rather than 0 (HBM)."""
-        values: dict[str, int | str] = {
-            "MODULE_NAME_AXI_WRAPPER": name + "_fetch_weights_wrapper",
-            "N_LAYERS": n_layers,
-            "EN_MLO": "EN_MLO" if mlo else "NO_MLO",
-            "ADDRESS_OFFSET": address_offset,
-            **self.fetch_weights_params(n_reps, data_bits),
-        }
-        _fill_template("fetch_weights/fetch_weights_wrapper.v", values, path)
+    ) -> WrapperSpec:
+        """The weight fetcher (the kernel library's infra/fetch_weights_axi)
+        replaying the matrix n_reps times from external memory over the AXI
+        master axi_mm, as the stream out0_V; out_done pulses per completed
+        transfer. With mlo, the layer index comes from the in_idx0_V stream,
+        otherwise layer 0 is fetched and the wrapper has no index pins; with
+        base_address, the external memory base comes from the base_address
+        input (DDR), otherwise it is 0 (HBM) and the wrapper has no such pin.
+        The weights sit at address_offset from the base."""
+        ports: list[PortSpec] = [
+            Signal("out_done", "done", 1, output=True),
+            AxiMaster("axi_mm", "m_axi_weights", FETCH_ADDR_BITS, data_bits, lowercase=True),
+        ]
         if base_address:
-            with open(path) as f:
-                text = f.read()
-            with open(path, "w") as f:
-                f.write("`define HAS_BASE_ADDRESS\n" + text)
+            ports.append(Signal("base_address", "base_address", FETCH_ADDR_BITS))
+        else:
+            ports.append(Tie("base_address", FETCH_ADDR_BITS))
+        if mlo:
+            ports.append(Stream("in_idx0_V", "s_axis_idx", FETCH_IDX_BITS, lowercase=True))
+        else:
+            ports += [
+                Tie("s_axis_idx_tvalid", 1, 1),
+                Open("s_axis_idx_tready", 1),
+                Tie("s_axis_idx_tdata", FETCH_IDX_BITS),
+            ]
+        ports.append(Stream("out0_V", "m_axis_output", self.beat_bits, lowercase=True))
+        generics: dict[str, int | bool | Bits] = {
+            **self.fetch_weights_params(n_reps, data_bits),
+            "N_LAYERS": n_layers,
+            "ADDRESS_OFFSET": Bits(address_offset, FETCH_ADDR_BITS),
+            "EN_MLO": mlo,
+            "HAS_BASE_ADDRESS": base_address,
+        }
+        return WrapperSpec("infra/fetch_weights_axi", generics, ports)

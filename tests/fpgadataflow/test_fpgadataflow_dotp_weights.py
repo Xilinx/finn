@@ -6,9 +6,9 @@ Runs ``finn-rtllib/dotp/tb/dotp_weights_tb.sv`` in xsim: memstream (also
 pumped), dynamic_load (also TH > 1) and fetch_weights behind an AXI memory
 model (TH = 1 through its local weight buffer, TH > 1 straight into the tile
 buffer of dotp_axi). The wrappers are generated with the parameters the layout
-declares, as the DotProd op does: the dynamic loader's by the wrapper utility
-around the kernel library's top, the others from their templates. The
-testbench checks the outputs of dotp_axi against its own products of the
+declares, as the DotProd op does: the memstream's, the dynamic loader's and
+the weight fetcher's by the wrapper utility around the kernel library's tops.
+The testbench checks the outputs of dotp_axi against its own products of the
 logical matrix.
 
 The mutation cases repack the server contents with a wrong tile order or a
@@ -47,17 +47,8 @@ DOTP_AXI = [
     ]
 ] + finnlib.rtl_files("infra/skid")
 
-SERVER_SOURCES = {
-    # the kernel library's memstream_axi_ap: listed by _simulate
-    MEMSTREAM: [],
-    FETCH: finnlib.rtl_files("shape/vpc")
-    + finnlib.rtl_files("infra/fifo")
-    + [
-        os.path.join(RTLLIB, "cdma", "cdma_u", "axi_dma_rd_u.sv"),
-        os.path.join(RTLLIB, "fetch_weights", "local_weight_buffer.sv"),
-        os.path.join(RTLLIB, "fetch_weights", "fetch_weights.sv"),
-    ],
-}
+# the kernel library's memstream_axi_ap and the core of the wrapper: listed by _simulate
+MEMSTREAM_SOURCES: list[str] = []
 
 
 def cfg(server, shape, pe, simd, wbits, th=1, lanes=1, depthwise=False, **kw):
@@ -195,18 +186,16 @@ def _prepare(c: dict, sim_dir: str) -> tuple[dict, list[str]]:
     if c["server"] == MEMSTREAM:
         with open(os.path.join(sim_dir, "init.dat"), "w") as f:
             f.write("\n".join(layout.memstream_init(w, pumped=c["pumped"])) + "\n")
-        layout.write_memstream_wrapper(
-            "dut", os.path.join(sim_dir, "server.v"), "init.dat", pumped=c["pumped"]
-        )
-    elif c["server"] == DYNLOAD:
+        server = os.path.join(sim_dir, "server.v")
+        layout.write_memstream_wrapper("dut", server, "init.dat", pumped=c["pumped"])
+        return generics, MEMSTREAM_SOURCES + [server]
+    if c["server"] == DYNLOAD:
         words = layout.dynload_words(w)
         with open(os.path.join(sim_dir, "dyn.dat"), "w") as f:
             f.write("\n".join(to_hex(words, layout.dynload_bits)) + "\n")
         generics["DYN_BEATS"] = len(words)
         spec = layout.dynload_wrapper_spec(passes)
         wrapper = write_server_wrapper("dut_dynamic_load_wrapper", spec, sim_dir)
-        server = [os.path.join(sim_dir, f) for f in wrapper.files]
-        return generics, finnlib.rtl_files(spec.kernel) + server
     else:
         data_bits = c["data_bits"]
         # layer 0 holds other weights: layer 1 is only right at its offset
@@ -216,10 +205,10 @@ def _prepare(c: dict, sim_dir: str) -> tuple[dict, list[str]]:
             f.write("\n".join(to_hex(words, data_bits)) + "\n")
         generics["DATA_BITS"] = data_bits
         generics["DDR_WORDS"] = len(words)
-        layout.write_fetch_weights_wrapper(
-            "dut", os.path.join(sim_dir, "server.v"), passes, 2, mlo=True, data_bits=data_bits
-        )
-    return generics, SERVER_SOURCES[c["server"]] + [os.path.join(sim_dir, "server.v")]
+        spec = layout.fetch_weights_wrapper_spec(passes, 2, mlo=True, data_bits=data_bits)
+        wrapper = write_server_wrapper("dut_fetch_weights_wrapper", spec, sim_dir)
+    server = [os.path.join(sim_dir, f) for f in wrapper.files]
+    return generics, finnlib.rtl_files(spec.kernel) + server
 
 
 def _simulate(c: dict) -> tuple[list, str]:
