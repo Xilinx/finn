@@ -341,7 +341,7 @@ class Requant_rtl(Requant, RTLBackend):
             if self.get_input_datatype(0) == "FLOAT32":
                 self._generate_hdl_embedded_float(model, fpgapart, clk, code_gen_dir)
             else:
-                self.generate_wrapper(model, fpgapart)
+                self.generate_wrapper(model, fpgapart, clk)
         elif mem_mode == "internal_decoupled":
             self._generate_hdl_decoupled(model, fpgapart, clk, code_gen_dir)
         else:
@@ -352,7 +352,9 @@ class Requant_rtl(Requant, RTLBackend):
         self.set_nodeattr("ipgen_path", code_gen_dir)
         self.set_nodeattr("ip_path", code_gen_dir)
 
-    def get_wrapper_spec(self, model: ModelWrapper, fpgapart: str) -> WrapperSpec:
+    def get_wrapper_spec(
+        self, model: ModelWrapper, fpgapart: str, clk: float | None = None
+    ) -> WrapperSpec:
         """Embedded mode, integer input: scale and bias constant-folded into the
         datapath as the [PE][CF] shortreal arrays of requant_axi."""
         pe = self.get_nodeattr("PE")

@@ -38,7 +38,9 @@ class Crop_rtl(Crop, RTLBackend):
             "CROP_W": self.get_nodeattr("CropWest"),
         }
 
-    def get_wrapper_spec(self, model: ModelWrapper, fpgapart: str) -> WrapperSpec:
+    def get_wrapper_spec(
+        self, model: ModelWrapper, fpgapart: str, clk: float | None = None
+    ) -> WrapperSpec:
         generics = dict(self._get_template_param_dict())
         width = int(generics.pop("FOLD_WIDTH"))
         return WrapperSpec(

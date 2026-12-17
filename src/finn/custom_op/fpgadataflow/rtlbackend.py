@@ -67,19 +67,25 @@ class RTLBackend(ABC, BackendHost):
             "gen_kernel": ("s", False, ""),
         }
 
-    def get_wrapper_spec(self, model: ModelWrapper, fpgapart: str) -> WrapperSpec:
+    def get_wrapper_spec(
+        self, model: ModelWrapper, fpgapart: str, clk: float | None = None
+    ) -> WrapperSpec:
         """The node's kernel of the library, its generics and its port map, which
-        generate_hdl renders into the node's Verilog top (finn.util.rtl_wrapper)."""
+        generate_hdl renders into the node's Verilog top (finn.util.rtl_wrapper).
+        ``clk`` is the target clock period in ns, for generics that depend on it;
+        None where the caller states none."""
         raise NotImplementedError("%s has no wrapper of a library kernel" % self.onnx_node.op_type)
 
     def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
         """Write the node's Verilog top and its core from get_wrapper_spec."""
-        self.generate_wrapper(model, fpgapart)
+        self.generate_wrapper(model, fpgapart, clk)
 
-    def generate_wrapper(self, model: ModelWrapper, fpgapart: str) -> Wrapper:
+    def generate_wrapper(
+        self, model: ModelWrapper, fpgapart: str, clk: float | None = None
+    ) -> Wrapper:
         """Render the wrapper of get_wrapper_spec into code_gen_dir_ipgen, record
         its top and kernel in the node and return what was written."""
-        spec = self.get_wrapper_spec(model, fpgapart)
+        spec = self.get_wrapper_spec(model, fpgapart, clk)
         topname = self.get_verilog_top_module_name()
         wrapper = emit_wrapper(
             topname,

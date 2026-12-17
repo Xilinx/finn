@@ -35,7 +35,9 @@ class LayerNorm_rtl(LayerNorm, RTLBackend):
         my_attrs.update(LayerNorm.get_nodeattr_types(self))
         return my_attrs
 
-    def get_wrapper_spec(self, model: ModelWrapper, fpgapart: str) -> WrapperSpec:
+    def get_wrapper_spec(
+        self, model: ModelWrapper, fpgapart: str, clk: float | None = None
+    ) -> WrapperSpec:
         simd = self.get_nodeattr("SIMD")
         n = self.get_normal_input_shape()[-1]
         assert (

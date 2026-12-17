@@ -645,3 +645,19 @@ def test_the_backends_block_design_reads_the_librarys_vhdl_as_vhdl_2019(tmp_path
     marked = [c for c in tcl if c.startswith("set_property FILE_TYPE {VHDL 2019}")]
     assert len(marked) == 1 and all(f in marked[0] for f in vhdl)
     assert tcl.index(marked[0]) < len(tcl) - 1 and tcl[-1].startswith("create_bd_cell")
+
+
+def test_the_target_clock_reaches_the_backends_spec(monkeypatch):
+    seen = []
+
+    def spec(self, model, fpgapart, clk=None):
+        seen.append(clk)
+        raise RuntimeError("only the spec's arguments are of interest")
+
+    monkeypatch.setattr(Crop_rtl, "get_wrapper_spec", spec)
+    node = helper.make_node(
+        "Crop_rtl", ["inp"], ["outp"], domain="finn.custom_op.fpgadataflow.rtl", name="n0"
+    )
+    with pytest.raises(RuntimeError):
+        Crop_rtl(node).generate_hdl(None, "xcvc1902-vsva2197-2MP-e-S", 3.3)
+    assert seen == [3.3]
