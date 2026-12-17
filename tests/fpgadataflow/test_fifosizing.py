@@ -491,6 +491,38 @@ def test_fifo_gauge_overflow_sentinel_matches_rtl():
         "maxcount would truncate on readout" % (match.group(1), gauge_bits)
     )
 
+    count_width = int(match.group(1))
+    for depth in (16, 512):
+        node = helper.make_node(
+            "StreamingFIFO_rtl",
+            ["inp"],
+            ["outp"],
+            name="fifo",
+            domain="finn.custom_op.fpgadataflow.rtl",
+            backend="fpgadataflow",
+            depth=depth,
+            folded_shape=[1, 4, 2],
+            normal_shape=[1, 8],
+            dataType="INT8",
+            depth_monitor=1,
+        )
+        graph = helper.make_graph(
+            [node],
+            "fifo_readout",
+            [helper.make_tensor_value_info("inp", TensorProto.FLOAT, [1, 8])],
+            [helper.make_tensor_value_info("outp", TensorProto.FLOAT, [1, 8])],
+        )
+        model = ModelWrapper(qonnx_make_model(graph))
+        spec = getCustomOp(model.graph.node[0]).get_wrapper_spec(model, FPGAPART)
+        readout = {p.pin: p.width for p in spec.ports if p.pin in ("count", "maxcount")}
+        assert readout == {
+            "count": count_width,
+            "maxcount": count_width,
+        }, "the node's FIFO readout must carry COUNT_WIDTH bits from the top"
+        assert all(
+            width >= gauge_bits for width in readout.values()
+        ), "the node's FIFO readout would truncate the gauge's counter"
+
 
 @pytest.mark.slow
 @pytest.mark.vivado

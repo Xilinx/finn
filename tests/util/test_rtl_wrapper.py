@@ -14,8 +14,11 @@ import numpy as np
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from onnx import helper
+from onnx import TensorProto, helper
 from pathlib import Path
+from qonnx.core.modelwrapper import ModelWrapper
+from qonnx.custom_op.registry import getCustomOp
+from qonnx.util.basic import qonnx_make_model
 from typing import Any
 
 from finn.custom_op.fpgadataflow.rtl.crop_rtl import Crop_rtl
@@ -761,3 +764,107 @@ def test_a_wrapper_stream_may_take_its_width_from_the_spec(monkeypatch, tmp_path
     except ValueError:
         written = {}
     assert list(written) == (["n0_core.sv", "n0.v"] if accepted else [])
+
+
+_STREAM_TOP_CASES = [
+    (
+        "SelectToken_rtl",
+        dict(NumTokens=4, NumChannels=4, TokenIndex=2, SIMD=1, inputDataType="INT6"),
+    ),
+    (
+        "SelectToken_rtl",
+        dict(NumTokens=4, NumChannels=4, TokenIndex=-1, SIMD=2, inputDataType="UINT4"),
+    ),
+    (
+        "Pad1D_rtl",
+        dict(
+            NumTokens=3, NumChannels=4, SIMD=1, PadLeft=1, PadRight=0, inputDataType="INT6", Eager=1
+        ),
+    ),
+    (
+        "Pad1D_rtl",
+        dict(
+            NumTokens=3,
+            NumChannels=4,
+            SIMD=2,
+            PadLeft=2,
+            PadRight=1,
+            inputDataType="FLOAT32",
+            Eager=0,
+        ),
+    ),
+    (
+        "StreamingDataWidthConverter_rtl",
+        dict(shape=[1, 4], inWidth=2, outWidth=4, dataType="BIPOLAR"),
+    ),
+    (
+        "StreamingDataWidthConverter_rtl",
+        dict(shape=[1, 24], inWidth=24, outWidth=16, dataType="INT4"),
+    ),
+    (
+        "StreamingFIFO_rtl",
+        dict(
+            depth=16,
+            folded_shape=[1, 4, 3],
+            normal_shape=[1, 12],
+            dataType="INT2",
+            ram_style="srl",
+            depth_monitor=1,
+        ),
+    ),
+    (
+        "StreamingFIFO_rtl",
+        dict(
+            depth=512,
+            folded_shape=[1, 4, 8],
+            normal_shape=[1, 32],
+            dataType="UINT4",
+            ram_style="block",
+            depth_monitor=0,
+        ),
+    ),
+    ("TLastMarker_rtl", dict(NumIters=5, StreamWidth=12, ElemWidth=12, Direction="out")),
+    ("TLastMarker_rtl", dict(NumIters=1, StreamWidth=64, ElemWidth=64, Direction="in")),
+    ("StreamingReshape_rtl", dict(in_shape=[1, 3, 4], out_shape=[1, 12], PE=1, DataType="UINT7")),
+    ("StreamingReshape_rtl", dict(in_shape=[1, 3, 4], out_shape=[1, 12], PE=4, DataType="INT4")),
+]
+
+
+@pytest.mark.parametrize(
+    "kind,attrs",
+    _STREAM_TOP_CASES,
+    ids=[f"{kind}-{i}" for i, (kind, _) in enumerate(_STREAM_TOP_CASES)],
+)
+def test_stream_backend_specs_match_the_canonical_headers(kind, attrs):
+    inputs = ["inp", "left", "right"] if kind == "Pad1D_rtl" else ["inp"]
+    node = helper.make_node(
+        kind,
+        inputs,
+        ["out"],
+        name="dut",
+        domain="finn.custom_op.fpgadataflow.rtl",
+        backend="fpgadataflow",
+        **attrs,
+    )
+    graph = helper.make_graph(
+        [node],
+        "stream_header",
+        [helper.make_tensor_value_info("inp", TensorProto.FLOAT, [1, 3, 4])],
+        [helper.make_tensor_value_info("out", TensorProto.FLOAT, [1, 3, 4])],
+    )
+    model = ModelWrapper(qonnx_make_model(graph))
+    if kind == "Pad1D_rtl":
+        model.set_initializer("left", np.array([[[-1, -2, -3, -4]]], dtype=np.float32))
+        model.set_initializer("right", np.array([[[0.5, 1, 2, 3]]], dtype=np.float32))
+    inst = getCustomOp(model.graph.node[0])
+    spec = inst.get_wrapper_spec(model, "xczu7ev-ffvc1156-2-e", 5.0)
+    wrapper = emit_wrapper(
+        inst.get_verilog_top_module_name(),
+        spec.kernel,
+        spec.generics,
+        spec.ports,
+        spec.sim_generics,
+        ifdef_generics=spec.ifdef_generics,
+        clocked=spec.clocked,
+    )
+    _check(wrapper)
