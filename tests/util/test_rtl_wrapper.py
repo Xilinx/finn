@@ -24,11 +24,14 @@ from finn.util.rtl_wrapper import (
     AxiMaster,
     Bits,
     Clk2x,
+    Open,
     Pin,
     Port,
     Raw,
     Signal,
     Stream,
+    Tie,
+    Tied,
     Wrapper,
     emit_wrapper,
     render,
@@ -239,6 +242,7 @@ def _check(wrapper: Wrapper) -> None:
     given = {n: v for g in wrapper.sim_generics.values() for n, v in g.items()}
     widths = top.widths(given | wrapper.generics)
     bound = [(p.port, p.output, p.top_width) for p in wrapper.pins if p.port is not None]
+    bound += [(t.port, t.output, t.width) for t in wrapper.ties]
     for port, output, width in bound:
         assert widths[port] == ("output" if output else "input", width), (port, widths[port])
 
@@ -458,6 +462,75 @@ def test_an_axi_master_side_band_signals_and_lower_case_pins():
     assert [p.kind for p in w.ports] == ["aximm", "s_axis", "m_axis", "ap_none", "ap_none"]
 
 
+LOOP = {"FM_ELEMS": 64, "N_LAYERS": 4, "ELEM_BITS": 8, "ILEN_BITS": 32, "OLEN_BITS": 24}
+LOOP |= {"DATA_BITS": 256, "N_OUTSTANDING_DMAS": 4}
+LOOP_PORTS = [
+    AxiMaster("m_axi_intermediate_frame", "m_axi_intermediate_frame", 64, 256, lowercase=True),
+    Stream("m_axis_core_in", "m_axis_core_in", 32, lowercase=True),
+    Stream("m_axis_core_in_fw_idx", "m_axis_core_in_fw_idx", 16, lowercase=True),
+    Stream("s_axis_core_out", "s_axis_core_out", 24, lowercase=True),
+    Stream("s_axis_core_out_fw_idx", "s_axis_core_out_fw_idx", 16, lowercase=True),
+    Stream("in0_V", "s_axis_input", 32, lowercase=True),
+    Stream("out0_V", "m_axis_output", 24, lowercase=True),
+]
+
+
+def test_an_input_without_a_pin_is_tied_to_a_constant():
+    # the loop controller without an address offset: no base_address pin, a zero base
+    w = emit_wrapper(
+        "lc_0",
+        "infra/loop_control_axi",
+        LOOP | {"HAS_BASE_ADDRESS": False},
+        LOOP_PORTS + [Tie("base_address", 64)],
+    )
+    _check(w)
+    assert "base_address" not in w.files["lc_0.v"]
+    assert ".base_address(64'h0)" in w.files["lc_0_core.sv"]
+    assert w.ties == (Tied("base_address", False, 64, "64'h0"),)
+    assert "base_address" not in {p.pin for p in w.pins} | {p.pin for p in w.ports}
+    # with an offset, the base address is a pin as any side-band input
+    w = emit_wrapper(
+        "lc_0",
+        "infra/loop_control_axi",
+        LOOP | {"HAS_BASE_ADDRESS": True, "ADDRESS_OFFSET": Bits(0x1000, 64)},
+        LOOP_PORTS + [Signal("base_address", "base_address", 64)],
+    )
+    _check(w)
+    assert "input [63:0] base_address\n" in w.files["lc_0.v"] and w.ties == ()
+    assert ".base_address(base_address)" in w.files["lc_0_core.sv"]
+
+
+def test_an_output_without_a_pin_is_left_open():
+    # the weight fetcher without a layer index or base address: the index stream's
+    # inputs tied as the old wrapper drove them, its ready left open
+    w = emit_wrapper(
+        "fw_0",
+        "infra/fetch_weights_axi",
+        {"MW": 64, "MH": 32, "PE": 4, "SIMD": 8, "N_REPS": 1, "WEIGHT_WIDTH": 4}
+        | {"N_LAYERS": 1, "DATA_BITS": 256, "EN_MLO": False, "HAS_BASE_ADDRESS": False},
+        [
+            AxiMaster("axi_mm", "m_axi_weights", 64, 256, lowercase=True),
+            Tie("s_axis_idx_tvalid", 1, 1),
+            Open("s_axis_idx_tready", 1),
+            Tie("s_axis_idx_tdata", 16),
+            Stream("out0_V", "m_axis_output", 128, lowercase=True),
+            Tie("base_address", 64),
+            Signal("out_done", "done", 1, output=True),
+        ],
+    )
+    _check(w)
+    core, top = w.files["fw_0_core.sv"], w.files["fw_0.v"]
+    assert "idx" not in top and "base_address" not in top
+    assert ".s_axis_idx_tready()" in core and ".s_axis_idx_tvalid(1'h1)" in core
+    assert w.ties == (
+        Tied("s_axis_idx_tvalid", False, 1, "1'h1"),
+        Tied("s_axis_idx_tready", True, 1, None),
+        Tied("s_axis_idx_tdata", False, 16, "16'h0"),
+        Tied("base_address", False, 64, "64'h0"),
+    )
+    assert [p.kind for p in w.ports] == ["aximm", "m_axis", "ap_none"]
+
+
 def test_dotprod_tied_clock_and_a_generic_under_xilinx_simulator():
     w = emit_wrapper(
         "m_0",
@@ -512,14 +585,26 @@ def test_a_generic_under_two_macros_is_refused():
         )
 
 
-def test_a_port_of_the_top_is_connected_once():
+@pytest.mark.parametrize(
+    "ports",
+    [
+        [Stream("in1_V", "s_axis_x", 8), Stream("in2_V", "s_axis_x", 8)],
+        [Signal("x", "y_pe", 8), Tie("y_pe", 8)],  # pinned and tied
+        [Tie("cond", 1), Open("cond", 1)],
+    ],
+)
+def test_a_port_of_the_top_is_connected_once(ports):
     with pytest.raises(ValueError):
-        emit_wrapper(
-            "w",
-            "shape/where_axi",
-            {"DATA_WIDTH": 8},
-            [Stream("in1_V", "s_axis_x", 8), Stream("in2_V", "s_axis_x", 8)],
-        )
+        emit_wrapper("w", "shape/where_axi", {"DATA_WIDTH": 8}, ports)
+
+
+@pytest.mark.parametrize(
+    "make", [lambda: Tie("a", 8, 256), lambda: Tie("a", 0), lambda: Open("a", 0)]
+)
+def test_a_tie_holds_its_value_at_the_ports_width(make):
+    with pytest.raises(ValueError):
+        port = make()
+        emit_wrapper("w", "shape/crop_axi", CROP, CROP_STREAMS + [port])
 
 
 def test_every_physical_pin_is_described():

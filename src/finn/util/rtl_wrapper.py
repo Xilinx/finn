@@ -15,6 +15,10 @@ Verilog top, so FINN wraps each canonical top in two files, rendered here from d
 - ``<top>_core.sv``, its SystemVerilog core: the canonical top with its generics
   as SystemVerilog literals, the streams padded to whole bytes at FINN's pins.
 
+Every port of the canonical top is connected: to a pin of the Verilog top, or,
+where FINN's interface has no pin for it, an input to a constant (Tie) and an
+output to nothing (Open), each stated in the port map and listed in the result.
+
 For example::
 
     wrapper = emit_wrapper(
@@ -165,7 +169,30 @@ class Clk2x:
     tied: bool = False
 
 
-PortSpec = Union[Stream, Signal, AxiLite, AxiMaster, Clk2x]
+@dataclass(frozen=True)
+class Tie:
+    """An input ``port`` of the top bound to a constant inside the wrapper, with no
+    pin of the Verilog top: ``value`` as a sized literal of the port's ``width``
+    (``64'h0``). Only inputs are tied; an output without a pin is Open."""
+
+    port: str
+    width: int
+    value: int = 0
+
+    def __post_init__(self) -> None:
+        Bits(self.value, self.width)  # the value fits the port
+
+
+@dataclass(frozen=True)
+class Open:
+    """An output ``port`` of the top left unconnected on purpose, with no pin of the
+    Verilog top; ``width`` is the port's, for the description."""
+
+    port: str
+    width: int
+
+
+PortSpec = Union[Stream, Signal, AxiLite, AxiMaster, Clk2x, Tie, Open]
 
 
 @dataclass(frozen=True)
@@ -196,18 +223,31 @@ class Pin:
 
 
 @dataclass(frozen=True)
+class Tied:
+    """A port of the top without a pin of the Verilog top, as rendered: an input
+    tied to ``value`` (the literal), or an output left open (``value`` None)."""
+
+    port: str
+    output: bool
+    width: int
+    value: str | None
+
+
+@dataclass(frozen=True)
 class Wrapper:
     """What emit_wrapper rendered: the Verilog top's name ``top``, the library
     kernel (``<group>/<module>``) and the module it instantiates, its interfaces
-    (``ports``) and every physical pin in order (``pins``, the clocks and reset
-    first), every generic as rendered (``sim_generics``: by the macro they are set
-    under) and the files by name, in the order a tool reads them."""
+    (``ports``), every physical pin in order (``pins``, the clocks and reset
+    first), the top's ports without a pin (``ties``), every generic as rendered
+    (``sim_generics``: by the macro they are set under) and the files by name, in
+    the order a tool reads them."""
 
     top: str
     kernel: str
     module: str
     ports: tuple[Port, ...]
     pins: tuple[Pin, ...]
+    ties: tuple[Tied, ...]
     generics: dict[str, str]
     sim_generics: dict[str, dict[str, str]]
     files: dict[str, str]
@@ -381,13 +421,23 @@ def _check_width(what: str, width: int) -> None:
         raise ValueError(f"{what}: width {width} is not positive")
 
 
-def _interfaces(ports: Sequence[PortSpec]) -> tuple[list[Port], list[Pin], Clk2x | None]:
-    """The described pins and the wires of the ports, in order."""
+def _interfaces(
+    ports: Sequence[PortSpec],
+) -> tuple[list[Port], list[Pin], Clk2x | None, list[Tied]]:
+    """The described pins, the wires of the ports and the ports without a pin, in
+    order."""
     described: list[Port] = []
     wires: list[Pin] = []
     clk2x: Clk2x | None = None
+    ties: list[Tied] = []
     for p in ports:
-        if isinstance(p, Clk2x):
+        if isinstance(p, Tie):
+            _check_width(p.port, p.width)
+            ties.append(Tied(p.port, False, p.width, render(Bits(p.value, p.width))))
+        elif isinstance(p, Open):
+            _check_width(p.port, p.width)
+            ties.append(Tied(p.port, True, p.width, None))
+        elif isinstance(p, Clk2x):
             if clk2x is not None:
                 raise ValueError("ap_clk2x is given twice")
             clk2x = p
@@ -421,13 +471,13 @@ def _interfaces(ports: Sequence[PortSpec]) -> tuple[list[Port], list[Pin], Clk2x
         else:
             raise TypeError(f"Unknown port {p!r}")
     names = [d.pin for d in described if d.kind != "ap_none"] + [w.pin for w in wires]
-    for name in names:
+    for name in names + [t.port for t in ties]:
         if not _IDENT.fullmatch(name):
             raise ValueError(f"{name!r} is not a Verilog identifier")
     duplicates = sorted({n for n in names if names.count(n) > 1})
     if duplicates or {"ap_clk", "ap_rst_n"} & set(names):
         raise ValueError(f"Pins given twice or reserved: {duplicates or ['ap_clk', 'ap_rst_n']}")
-    return described, wires, clk2x
+    return described, wires, clk2x, ties
 
 
 # ----------------------------------------------------------------------------
@@ -515,6 +565,7 @@ def _sv_core(
     module: str,
     wires: list[Pin],
     clk2x: Clk2x | None,
+    ties: list[Tied],
     generics: dict[str, str],
     sim_generics: dict[str, dict[str, str]],
     clocked: bool,
@@ -556,6 +607,8 @@ def _sv_core(
             conns.append((port, w.pin + "_top"))
         else:
             conns.append((port, "%s[%d:0]" % (w.pin, w.top_width - 1)))
+    # inputs tied to a constant, outputs left open
+    conns += [(t.port, t.value or "") for t in ties]
 
     lines.append("\t%s #(" % module)
     lines += _parameters(generics, sim_generics)
@@ -586,12 +639,14 @@ def emit_wrapper(
     ``generics`` are the top's parameters, connected by name (give every one the
     top declares without a default). ``ports`` map FINN's interfaces to the top's
     (Stream, Signal, AxiLite, AxiMaster, Clk2x), in the order of the Verilog top's
-    pins after ``ap_clk``, ``ap_clk2x`` and ``ap_rst_n``. ``sim_generics`` are set
-    under ``FINN_SIMULATION``, which FINN's own simulations define; a generic given
-    in both is ``generics``' value elsewhere. ``ifdef_generics`` sets generics under
-    other macros (``XILINX_SIMULATOR``, which tells xsim from synthesis). A top
-    without ``ap_clk`` and ``ap_rst_n`` (``clocked=False``, a wire) keeps both as
-    pins of the Verilog top, for the block design, and leaves them unconnected.
+    pins after ``ap_clk``, ``ap_clk2x`` and ``ap_rst_n``, and bind the top's ports
+    that have no pin: an input to a constant (Tie), an output to nothing (Open).
+    ``sim_generics`` are set under ``FINN_SIMULATION``, which FINN's own
+    simulations define; a generic given in both is ``generics``' value elsewhere.
+    ``ifdef_generics`` sets generics under other macros (``XILINX_SIMULATOR``,
+    which tells xsim from synthesis). A top without ``ap_clk`` and ``ap_rst_n``
+    (``clocked=False``, a wire) keeps both as pins of the Verilog top, for the
+    block design, and leaves them unconnected.
 
     Returns the files' text and a description (Wrapper); writes nothing.
     """
@@ -618,7 +673,7 @@ def emit_wrapper(
 
     rendered = {n: render(v) for n, v in generics.items()}
     rendered_sim = {m: {n: render(v) for n, v in g.items()} for m, g in macros.items() if g}
-    described, wires, clk2x = _interfaces(ports)
+    described, wires, clk2x, ties = _interfaces(ports)
     clk2x_pin = clk2x is not None and not clk2x.tied
     if clk2x is not None and not clocked:
         raise ValueError("A top without ap_clk has no ap_clk2x")
@@ -628,14 +683,17 @@ def emit_wrapper(
     clocks.append(Pin("ap_rst_n", "ap_rst_n" if clocked else None, False, 1, 1))
     formals = [p.port for p in clocks + wires if p.port is not None]
     formals += ["ap_clk2x"] if clk2x is not None and clk2x.tied else []
+    formals += [t.port for t in ties]
     twice = sorted({f for f in formals if formals.count(f) > 1})
     if twice:
         raise ValueError(f"Ports of {module} connected twice: {twice}")
 
     core, verilog = file_names(top)
     files = {
-        core: _sv_core(top, kernel, module, wires, clk2x, rendered, rendered_sim, clocked),
+        core: _sv_core(top, kernel, module, wires, clk2x, ties, rendered, rendered_sim, clocked),
         verilog: _verilog_top(top, kernel, described, wires, clk2x_pin),
     }
     pins = tuple(clocks + wires)
-    return Wrapper(top, kernel, module, tuple(described), pins, rendered, rendered_sim, files)
+    return Wrapper(
+        top, kernel, module, tuple(described), pins, tuple(ties), rendered, rendered_sim, files
+    )
