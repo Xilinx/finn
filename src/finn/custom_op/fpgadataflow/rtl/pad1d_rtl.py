@@ -11,10 +11,9 @@ from typing import Any
 
 from finn.custom_op.fpgadataflow.pad1d import Pad1D
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
-from finn.util import finnlib
-from finn.util.basic import tcl_list
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
-from finn.util.pad import pad_hdl
+from finn.util.pad import pad_wrapper_spec
+from finn.util.rtl_wrapper import Bits, WrapperSpec
 
 
 class Pad1D_rtl(Pad1D, RTLBackend):
@@ -74,13 +73,12 @@ class Pad1D_rtl(Pad1D, RTLBackend):
             pad_values = np.repeat(pad_values, pad_count, axis=1)
         return pad_values
 
-    def _pack_pad_data(self, model: ModelWrapper, ind: int) -> str:
+    def _pack_pad_data(self, model: ModelWrapper, ind: int) -> Bits:
         dtype = self.get_input_datatype()
         bitwidth = dtype.bitwidth()
         if self._get_pad_count(ind) == 0:
             data_width = self._get_pad_data_width(ind)
-            hex_digits = (data_width + 3) // 4
-            return "%d'h%0*x" % (data_width, hex_digits, 0)
+            return Bits(0, data_width)
 
         pad_values = self._get_pad_values(model, ind)
 
@@ -95,19 +93,17 @@ class Pad1D_rtl(Pad1D, RTLBackend):
         for i, value in enumerate(pad_values.flatten()):
             packed |= self._pack_value(value, dtype) << (i * bitwidth)
         data_width = self._get_pad_data_width(ind)
-        hex_digits = (data_width + 3) // 4
-        return "%d'h%0*x" % (data_width, hex_digits, packed)
+        return Bits(packed, data_width)
 
-    def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
+    def get_wrapper_spec(
+        self, model: ModelWrapper, fpgapart: str, clk: float | None = None
+    ) -> WrapperSpec:
         simd = self.get_nodeattr("SIMD")
         num_channels = self.get_nodeattr("NumChannels")
         assert num_channels % simd == 0, "SIMD must divide NumChannels"
 
-        topname = self.get_verilog_top_module_name()
-        self.set_nodeattr("gen_top_module", topname)
-        # a single row of PadLeft + NumTokens + PadRight tokens
-        hdl = pad_hdl(
-            topname,
+        # A single row of PadLeft + NumTokens + PadRight tokens.
+        return pad_wrapper_spec(
             c=num_channels,
             pe=simd,
             w=self.get_input_datatype().bitwidth(),
@@ -117,32 +113,6 @@ class Pad1D_rtl(Pad1D, RTLBackend):
             eager=self.get_nodeattr("Eager"),
             tokens=(self._pack_pad_data(model, 1), self._pack_pad_data(model, 2)),
         )
-        code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-        with open(os.path.join(code_gen_dir, topname + ".v"), "w") as f:
-            f.write(hdl)
-        self.set_nodeattr("ipgen_path", code_gen_dir)
-        self.set_nodeattr("ip_path", code_gen_dir)
-
-    def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
-        if abspath:
-            return [
-                *finnlib.rtl_files("shape/pad"),
-                os.path.join(
-                    self.get_nodeattr("code_gen_dir_ipgen"),
-                    self.get_nodeattr("gen_top_module") + ".v",
-                ),
-            ]
-        return ["pad.sv", self.get_nodeattr("gen_top_module") + ".v"]
-
-    def code_generation_ipi(self) -> list[str]:
-        cmd = []
-        for f in self.get_rtl_file_list(abspath=True):
-            cmd.append("add_files -norecurse %s" % tcl_list(f))
-        cmd.append(
-            "create_bd_cell -type module -reference %s %s"
-            % (self.get_nodeattr("gen_top_module"), self.onnx_node.name)
-        )
-        return cmd
 
     def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         mode = self.get_nodeattr("exec_mode")
