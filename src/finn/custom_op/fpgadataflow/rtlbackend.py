@@ -88,6 +88,7 @@ class RTLBackend(ABC, BackendHost):
             spec.ports,
             spec.sim_generics,
             ifdef_generics=spec.ifdef_generics,
+            clocked=spec.clocked,
         )
         self._check_wrapper_streams(wrapper)
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
@@ -104,9 +105,15 @@ class RTLBackend(ABC, BackendHost):
         self.set_nodeattr("ip_path", code_gen_dir)
         return wrapper
 
+    def get_wrapper_intf_names(self) -> dict[str, list[Any]]:
+        """The interfaces the wrapper of get_wrapper_spec must have: the node's,
+        unless the node is a hierarchy around it (a core beside its parameter
+        memory), whose backend states the wrapper's own here."""
+        return self.get_verilog_top_module_intf_names()
+
     def _check_wrapper_streams(self, wrapper: Wrapper) -> None:
-        """The wrapper's streams are the node's interfaces, at their widths."""
-        intf = self.get_verilog_top_module_intf_names()
+        """The wrapper's streams are those of get_wrapper_intf_names, at their widths."""
+        intf = self.get_wrapper_intf_names()
         declared = {
             (kind, name, width) for kind in ("s_axis", "m_axis") for name, width in intf[kind]
         }
@@ -153,8 +160,13 @@ class RTLBackend(ABC, BackendHost):
         return files if abspath else [os.path.basename(f) for f in files]
 
     def code_generation_ipi(self) -> list[str]:
-        """Tcl commands that add the node's RTL files and instantiate its top."""
-        cmd = ["add_files -norecurse %s" % tcl_list(f) for f in self.get_rtl_file_list(True)]
+        """Tcl commands that add the node's RTL files and instantiate its top. The
+        library's VHDL is VHDL-2019."""
+        files = self.get_rtl_file_list(True)
+        cmd = ["add_files -norecurse %s" % tcl_list(f) for f in files]
+        vhdl = [f for f in files if f.endswith(".vhdl")]
+        if vhdl:
+            cmd.append("set_property FILE_TYPE {VHDL 2019} [get_files %s]" % tcl_list(*vhdl))
         cmd.append(
             "create_bd_cell -type module -reference %s %s"
             % (self.get_nodeattr("gen_top_module"), self.onnx_node.name)

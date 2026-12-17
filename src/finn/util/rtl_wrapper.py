@@ -34,7 +34,7 @@ import numpy as np
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Union
+from typing import Union, cast
 
 #: The macro FINN defines for its own simulations (stitched IP and FIFO sizing).
 FINN_SIMULATION = "FINN_SIMULATION"
@@ -45,8 +45,8 @@ _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 @dataclass(frozen=True)
 class Bits:
     """An integer literal of a stated width, ``<width>'h<hex>``, for a parameter
-    the top declares with a size (``bit [63:0]``). Negative values are written in
-    two's complement."""
+    the top declares with a size (``bit [63:0]``): any value the width holds,
+    unsigned or signed; negative values are written in two's complement."""
 
     value: int
     width: int
@@ -54,7 +54,7 @@ class Bits:
     def __post_init__(self) -> None:
         if self.width < 1:
             raise ValueError(f"Bits: width {self.width} is not positive")
-        if not -(1 << self.width) < self.value < (1 << self.width):
+        if not -(1 << (self.width - 1)) <= self.value < (1 << self.width):
             raise ValueError(f"Bits: {self.value} does not fit {self.width} bits")
 
 
@@ -86,15 +86,17 @@ Value = Union[
 @dataclass(frozen=True)
 class Stream:
     """An AXI-Stream: FINN's interface ``pin`` (``in0_V``) on the top's stream
-    ``port`` (``s_axis_input``, ``m_axis_output``, ``s_axis``); the prefix ``s_axis``
-    or ``m_axis`` of the port says its direction.
+    ``port`` (``s_axis_input``, ``m_axis_output``, ``s_axis``). The prefix ``s_axis``
+    or ``m_axis`` of the port says its direction; ``output`` states it for a port
+    named otherwise (``s_params``).
 
     ``width`` is the stream's logical width. ``top_width`` is the width of the top's
     ``tdata`` where it declares another than the logical one (tops that round their
     streams to whole bytes themselves). The pin is ``top_width`` (by default
     ``width``) rounded up to whole bytes, or ``pin_width`` where FINN declares a
     pin of another width. An input pin is truncated to the top's width, an output
-    is zero-extended from it. ``last`` adds ``tlast``.
+    is zero-extended from it. ``last`` adds ``tlast``. The pins' suffixes are
+    upper case (``in0_V_TDATA``), or lower case with ``lowercase`` (``in0_V_tdata``).
     """
 
     pin: str
@@ -103,6 +105,20 @@ class Stream:
     top_width: int | None = None
     pin_width: int | None = None
     last: bool = False
+    output: bool | None = None
+    lowercase: bool = False
+
+    def is_output(self) -> bool:
+        """Whether the stream leaves the top."""
+        if self.output is not None:
+            return self.output
+        if self.port.startswith("m_axis"):
+            return True
+        if self.port.startswith("s_axis"):
+            return False
+        raise ValueError(
+            f"Stream {self.pin}: {self.port} is neither s_axis nor m_axis; state its direction"
+        )
 
 
 @dataclass(frozen=True)
@@ -129,13 +145,16 @@ class AxiLite:
 
 @dataclass(frozen=True)
 class AxiMaster:
-    """An AXI4 master: FINN's ``pin`` on the top's ``port`` (``m_axi_weights``)."""
+    """An AXI4 master: FINN's ``pin`` on the top's ``port`` (``m_axi_weights``).
+    The pins' suffixes are upper case (``axi_mm_ARADDR``), or lower case with
+    ``lowercase`` (``axi_mm_araddr``)."""
 
     pin: str
     port: str
     addr_width: int
     data_width: int
     id_width: int = 2
+    lowercase: bool = False
 
 
 @dataclass(frozen=True)
@@ -164,16 +183,31 @@ class Port:
 
 
 @dataclass(frozen=True)
+class Pin:
+    """One physical pin of the Verilog top: its name, the top's port it drives or
+    is driven by (None: unconnected, the clock and reset of a top without them),
+    its direction and its widths at the pin and at the top."""
+
+    pin: str
+    port: str | None
+    output: bool
+    pin_width: int
+    top_width: int
+
+
+@dataclass(frozen=True)
 class Wrapper:
     """What emit_wrapper rendered: the Verilog top's name ``top``, the library
-    kernel (``<group>/<module>``) and the module it instantiates, every pin, every
-    generic as rendered (``sim_generics``: by the macro they are set under) and the
-    files by name, in the order a tool reads them."""
+    kernel (``<group>/<module>``) and the module it instantiates, its interfaces
+    (``ports``) and every physical pin in order (``pins``, the clocks and reset
+    first), every generic as rendered (``sim_generics``: by the macro they are set
+    under) and the files by name, in the order a tool reads them."""
 
     top: str
     kernel: str
     module: str
     ports: tuple[Port, ...]
+    pins: tuple[Pin, ...]
     generics: dict[str, str]
     sim_generics: dict[str, dict[str, str]]
     files: dict[str, str]
@@ -189,6 +223,7 @@ class WrapperSpec:
     ports: Sequence[PortSpec]
     sim_generics: Mapping[str, Value] | None = None
     ifdef_generics: Mapping[str, Mapping[str, Value]] | None = None
+    clocked: bool = True
 
 
 def byte_width(bits: int) -> int:
@@ -203,6 +238,16 @@ def file_names(top: str) -> list[str]:
 
 # ----------------------------------------------------------------------------
 # Literals
+
+
+def _escape(byte: int) -> str:
+    """One byte of a string literal: printable ASCII as it is, quotes and
+    backslashes escaped, any other byte as an octal escape (IEEE 1800 5.9.1)."""
+    if byte in (0x22, 0x5C):
+        return "\\" + chr(byte)
+    if 0x20 <= byte < 0x7F:
+        return chr(byte)
+    return "\\%03o" % byte
 
 
 def render(value: Value) -> str:
@@ -230,7 +275,7 @@ def render(value: Value) -> str:
             raise ValueError(f"{value} has no SystemVerilog literal")
         return repr(value)
     if isinstance(value, str):
-        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+        return '"' + "".join(_escape(b) for b in value.encode("utf-8")) + '"'
     if isinstance(value, np.ndarray):
         if value.ndim == 0:
             return render(value[()])
@@ -246,34 +291,29 @@ def render(value: Value) -> str:
 # Signals of the interfaces
 
 
-@dataclass(frozen=True)
-class _Wire:
-    """One signal: its name at the pin and at the top, its widths and direction."""
-
-    pin: str
-    port: str
-    output: bool
-    pin_width: int
-    top_width: int
-
-
 def _range(width: int) -> str:
     return "[%d:0] " % (width - 1) if width > 1 else ""
 
 
-def _stream_wires(s: Stream, pin_width: int, top_width: int) -> list[_Wire]:
-    output = s.port.startswith("m_axis")
+def _pin(interface: str, role: str, lowercase: bool) -> str:
+    """A pin of an interface: its name and the signal's role, the role in upper or
+    lower case."""
+    return interface + "_" + (role.lower() if lowercase else role)
+
+
+def _stream_wires(s: Stream, pin_width: int, top_width: int) -> list[Pin]:
+    output = s.is_output()
     wires = [
-        _Wire(s.pin + "_TDATA", s.port + "_tdata", output, pin_width, top_width),
-        _Wire(s.pin + "_TVALID", s.port + "_tvalid", output, 1, 1),
-        _Wire(s.pin + "_TREADY", s.port + "_tready", not output, 1, 1),
+        Pin(_pin(s.pin, "TDATA", s.lowercase), s.port + "_tdata", output, pin_width, top_width),
+        Pin(_pin(s.pin, "TVALID", s.lowercase), s.port + "_tvalid", output, 1, 1),
+        Pin(_pin(s.pin, "TREADY", s.lowercase), s.port + "_tready", not output, 1, 1),
     ]
     if s.last:
-        wires.append(_Wire(s.pin + "_TLAST", s.port + "_tlast", output, 1, 1))
+        wires.append(Pin(_pin(s.pin, "TLAST", s.lowercase), s.port + "_tlast", output, 1, 1))
     return wires
 
 
-def _axilite_wires(a: AxiLite) -> list[_Wire]:
+def _axilite_wires(a: AxiLite) -> list[Pin]:
     aw, dw = a.addr_width, a.data_width
     # (signal, output from the slave, width)
     signals: list[tuple[str, bool, int]] = [
@@ -297,10 +337,10 @@ def _axilite_wires(a: AxiLite) -> list[_Wire]:
         ("RDATA", True, dw),
         ("RRESP", True, 2),
     ]
-    return [_Wire(a.pin + "_" + n, a.port + "_" + n, o, w, w) for n, o, w in signals]
+    return [Pin(a.pin + "_" + n, a.port + "_" + n, o, w, w) for n, o, w in signals]
 
 
-def _aximm_wires(m: AxiMaster) -> list[_Wire]:
+def _aximm_wires(m: AxiMaster) -> list[Pin]:
     aw, dw, iw = m.addr_width, m.data_width, m.id_width
     signals: list[tuple[str, bool, int]] = []
     for ch in ("AR", "AW"):
@@ -333,7 +373,7 @@ def _aximm_wires(m: AxiMaster) -> list[_Wire]:
         ("BREADY", True, 1),
         ("BVALID", False, 1),
     ]
-    return [_Wire(m.pin + "_" + n, m.port + "_" + n, o, w, w) for n, o, w in signals]
+    return [Pin(_pin(m.pin, n, m.lowercase), m.port + "_" + n, o, w, w) for n, o, w in signals]
 
 
 def _check_width(what: str, width: int) -> None:
@@ -341,10 +381,10 @@ def _check_width(what: str, width: int) -> None:
         raise ValueError(f"{what}: width {width} is not positive")
 
 
-def _interfaces(ports: Sequence[PortSpec]) -> tuple[list[Port], list[_Wire], Clk2x | None]:
+def _interfaces(ports: Sequence[PortSpec]) -> tuple[list[Port], list[Pin], Clk2x | None]:
     """The described pins and the wires of the ports, in order."""
     described: list[Port] = []
-    wires: list[_Wire] = []
+    wires: list[Pin] = []
     clk2x: Clk2x | None = None
     for p in ports:
         if isinstance(p, Clk2x):
@@ -354,8 +394,7 @@ def _interfaces(ports: Sequence[PortSpec]) -> tuple[list[Port], list[_Wire], Clk
             if not p.tied:
                 described.append(Port("ap_clk2x", "clk2x", "ap_clk2x", 1, 1))
         elif isinstance(p, Stream):
-            if not p.port.startswith(("s_axis", "m_axis")):
-                raise ValueError(f"Stream {p.pin}: {p.port} is neither s_axis nor m_axis")
+            output = p.is_output()
             top_width = p.top_width if p.top_width is not None else p.width
             pin_width = p.pin_width if p.pin_width is not None else byte_width(top_width)
             _check_width(p.pin, p.width)
@@ -364,13 +403,13 @@ def _interfaces(ports: Sequence[PortSpec]) -> tuple[list[Port], list[_Wire], Clk
                     f"Stream {p.pin}: widths logical {p.width}, top {top_width} and pin "
                     f"{pin_width} must not decrease"
                 )
-            kind = "m_axis" if p.port.startswith("m_axis") else "s_axis"
+            kind = "m_axis" if output else "s_axis"
             described.append(Port(p.pin, kind, p.port, p.width, pin_width))
             wires += _stream_wires(p, pin_width, top_width)
         elif isinstance(p, Signal):
             _check_width(p.pin, p.width)
             described.append(Port(p.pin, "ap_none", p.port, p.width, p.width))
-            wires.append(_Wire(p.pin, p.port, p.output, p.width, p.width))
+            wires.append(Pin(p.pin, p.port, p.output, p.width, p.width))
         elif isinstance(p, AxiLite):
             _check_width(p.pin, p.addr_width)
             described.append(Port(p.pin, "axilite", p.port, p.data_width, p.data_width))
@@ -395,14 +434,14 @@ def _interfaces(ports: Sequence[PortSpec]) -> tuple[list[Port], list[_Wire], Clk
 # The two files
 
 
-def _decl(wire: _Wire, sv: bool) -> str:
+def _decl(wire: Pin, sv: bool) -> str:
     direction = "output" if wire.output else "input"
     net = " wire" if sv else ""
     return "%s%s %s%s" % (direction, net, _range(wire.pin_width), wire.pin)
 
 
 def _verilog_top(
-    top: str, kernel: str, described: list[Port], wires: list[_Wire], clk2x_pin: bool
+    top: str, kernel: str, described: list[Port], wires: list[Pin], clk2x_pin: bool
 ) -> str:
     busif = ":".join(d.pin for d in described if d.kind in ("s_axis", "m_axis", "axilite", "aximm"))
     clk_param = "ASSOCIATED_RESET ap_rst_n"
@@ -431,7 +470,7 @@ def _verilog_top(
         if bundle[0] in aximm:
             lines.append(
                 '\t(* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 %s %s" *)'
-                % (bundle[0], bundle[1])
+                % (bundle[0], bundle[1].upper())
             )
         lines.append("\t" + _decl(w, False) + ("," if i < len(wires) - 1 else ""))
     lines.append(");")
@@ -474,10 +513,11 @@ def _sv_core(
     top: str,
     kernel: str,
     module: str,
-    wires: list[_Wire],
+    wires: list[Pin],
     clk2x: Clk2x | None,
     generics: dict[str, str],
     sim_generics: dict[str, dict[str, str]],
+    clocked: bool,
 ) -> str:
     clk2x_pin = clk2x is not None and not clk2x.tied
     lines = [
@@ -502,17 +542,20 @@ def _sv_core(
     if padded:
         lines.append("")
 
-    conns = [("ap_clk", "ap_clk")]
+    # a top without clock and reset (a wire) leaves them unconnected
+    conns = [("ap_clk", "ap_clk")] if clocked else []
     if clk2x is not None:
         conns.append(("ap_clk2x", "ap_clk" if clk2x.tied else "ap_clk2x"))
-    conns.append(("ap_rst_n", "ap_rst_n"))
+    if clocked:
+        conns.append(("ap_rst_n", "ap_rst_n"))
     for w in wires:
+        port = cast(str, w.port)  # an interface's wires are all connected
         if w.pin_width == w.top_width:
-            conns.append((w.port, w.pin))
+            conns.append((port, w.pin))
         elif w.output:
-            conns.append((w.port, w.pin + "_top"))
+            conns.append((port, w.pin + "_top"))
         else:
-            conns.append((w.port, "%s[%d:0]" % (w.pin, w.top_width - 1)))
+            conns.append((port, "%s[%d:0]" % (w.pin, w.top_width - 1)))
 
     lines.append("\t%s #(" % module)
     lines += _parameters(generics, sim_generics)
@@ -535,6 +578,7 @@ def emit_wrapper(
     sim_generics: Mapping[str, Value] | None = None,
     *,
     ifdef_generics: Mapping[str, Mapping[str, Value]] | None = None,
+    clocked: bool = True,
 ) -> Wrapper:
     """Render the Verilog top ``top`` of the library kernel ``kernel``
     (``<group>/<module>``, the canonical top, e.g. ``shape/crop_axi``).
@@ -545,7 +589,9 @@ def emit_wrapper(
     pins after ``ap_clk``, ``ap_clk2x`` and ``ap_rst_n``. ``sim_generics`` are set
     under ``FINN_SIMULATION``, which FINN's own simulations define; a generic given
     in both is ``generics``' value elsewhere. ``ifdef_generics`` sets generics under
-    other macros (``XILINX_SIMULATOR``, which tells xsim from synthesis).
+    other macros (``XILINX_SIMULATOR``, which tells xsim from synthesis). A top
+    without ``ap_clk`` and ``ap_rst_n`` (``clocked=False``, a wire) keeps both as
+    pins of the Verilog top, for the block design, and leaves them unconnected.
 
     Returns the files' text and a description (Wrapper); writes nothing.
     """
@@ -574,10 +620,22 @@ def emit_wrapper(
     rendered_sim = {m: {n: render(v) for n, v in g.items()} for m, g in macros.items() if g}
     described, wires, clk2x = _interfaces(ports)
     clk2x_pin = clk2x is not None and not clk2x.tied
+    if clk2x is not None and not clocked:
+        raise ValueError("A top without ap_clk has no ap_clk2x")
+    clocks = [Pin("ap_clk", "ap_clk" if clocked else None, False, 1, 1)]
+    if clk2x_pin:
+        clocks.append(Pin("ap_clk2x", "ap_clk2x", False, 1, 1))
+    clocks.append(Pin("ap_rst_n", "ap_rst_n" if clocked else None, False, 1, 1))
+    formals = [p.port for p in clocks + wires if p.port is not None]
+    formals += ["ap_clk2x"] if clk2x is not None and clk2x.tied else []
+    twice = sorted({f for f in formals if formals.count(f) > 1})
+    if twice:
+        raise ValueError(f"Ports of {module} connected twice: {twice}")
 
     core, verilog = file_names(top)
     files = {
-        core: _sv_core(top, kernel, module, wires, clk2x, rendered, rendered_sim),
+        core: _sv_core(top, kernel, module, wires, clk2x, rendered, rendered_sim, clocked),
         verilog: _verilog_top(top, kernel, described, wires, clk2x_pin),
     }
-    return Wrapper(top, kernel, module, tuple(described), rendered, rendered_sim, files)
+    pins = tuple(clocks + wires)
+    return Wrapper(top, kernel, module, tuple(described), pins, rendered, rendered_sim, files)
