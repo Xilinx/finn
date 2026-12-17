@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import zipfile
 from pathlib import Path
 
@@ -50,13 +51,26 @@ def wheel(tmp_path_factory):
     out = tmp_path_factory.mktemp("dist")
     # The PEP 517 backend in this environment: no download, no build isolation.
     subprocess.run(
+        [sys.executable, "-c", "from setuptools import build_meta; build_meta.build_sdist('dist')"],
+        cwd=source,
+        check=True,
+        capture_output=True,
+    )
+    archive = next((source / "dist").glob("finn-*.tar.gz"))
+    unpacked = tmp_path_factory.mktemp("sdist")
+    with tarfile.open(archive) as sdist:
+        names = sdist.getnames()
+        assert any(n.endswith("/finn_xsi/finn_xsi/adapter.py") for n in names)
+        assert not any("_template." in n for n in names)
+        sdist.extractall(unpacked, filter="data")
+    subprocess.run(
         [
             sys.executable,
             "-c",
             "import sys; from setuptools import build_meta; build_meta.build_wheel(sys.argv[1])",
             str(out),
         ],
-        cwd=source,
+        cwd=next(unpacked.iterdir()),
         check=True,
         capture_output=True,
     )
