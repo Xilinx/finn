@@ -211,6 +211,8 @@ class SetFolding(Transformation):
         ]
         # these ops use SIMD parallelism, up to a max value of NumChannels
         simd_ops = [
+            "Crop_hls",
+            "Crop_rtl",
             "StreamingSplit_hls",
             "StreamingConcat_hls",
             "LayerNorm_rtl",

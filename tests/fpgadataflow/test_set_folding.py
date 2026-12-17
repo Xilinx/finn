@@ -29,7 +29,7 @@
 import pytest
 
 import numpy as np
-from onnx import TensorProto, helper
+from onnx import TensorProto, helper, numpy_helper
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
@@ -232,3 +232,31 @@ def test_set_folding_unset_options_take_defaults():
     tr = SetFolding(1000, mvau_wwidth_max=None, two_pass_relaxation=None)
     assert tr.mvau_wwidth_max == 36
     assert tr.two_pass_relaxation is True
+
+
+@pytest.mark.parametrize("part", ["xcvc1902-vsva2197-2MP-e-S", "xczu7ev-ffvc1156-2-e"])
+@pytest.mark.fpgadataflow
+def test_set_folding_crop(part):
+    """A Crop takes the smallest SIMD that meets the target."""
+    ishape = [1, 16, 16, 32]
+    inp = helper.make_tensor_value_info("inp", TensorProto.FLOAT, ishape)
+    outp = helper.make_tensor_value_info("outp", TensorProto.FLOAT, None)
+    indices = numpy_helper.from_array(np.arange(1, 15, dtype=np.int64), name="indices")
+    gather = helper.make_node("Gather", ["inp", "indices"], ["outp"], axis=1)
+    graph = helper.make_graph([gather], "crop", [inp], [outp], [indices])
+    model = ModelWrapper(qonnx_make_model(graph), fix_missing_initializer_valueinfo=True)
+    model = model.transform(InferShapes())
+    model.set_tensor_datatype("inp", DataType["INT8"])
+    model.set_tensor_datatype("outp", DataType["INT8"])
+    model = model.transform(to_hw.InferCrop())
+    model = model.transform(SpecializeLayers(part))
+    model = model.transform(GiveUniqueNodeNames())
+    assert model.graph.node[0].op_type.startswith("Crop_")
+
+    inst = getCustomOp(model.graph.node[0])
+    target_cycles = inst.get_exp_cycles() // 4
+    model = model.transform(SetFolding(target_cycles_per_frame=target_cycles))
+    inst = getCustomOp(model.graph.node[0])
+    simd = inst.get_nodeattr("SIMD")
+    assert simd > 1 and ishape[-1] % simd == 0
+    assert inst.get_exp_cycles() < target_cycles
