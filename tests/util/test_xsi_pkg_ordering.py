@@ -26,7 +26,7 @@ from finn_xsi.srcutil import is_pkg_src, order_pkg_first, prj_text  # noqa: E402
 @pytest.mark.parametrize(
     "path",
     [
-        # a generic *_pkg suffix should catch any new finn-rtllib
+        # a generic *_pkg suffix should catch any new kernel library
         # package without manually editing a whitelist
         "/path/to/dotp_pkg.sv",
         "/path/to/thresholding_pkg.v",
