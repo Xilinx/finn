@@ -12,15 +12,13 @@
 
 import math
 import numpy as np
-import os
 from onnx import GraphProto, NodeProto
 from qonnx.core.modelwrapper import ModelWrapper
 from typing import Any
 
-from finn import resources
 from finn.custom_op.fpgadataflow.layernorm import LayerNorm
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
-from finn.util.basic import arith_rtl_files, fifo_rtl_files, tcl_list
+from finn.util.rtl_wrapper import Stream, WrapperSpec
 
 
 class LayerNorm_rtl(LayerNorm, RTLBackend):
@@ -37,73 +35,24 @@ class LayerNorm_rtl(LayerNorm, RTLBackend):
         my_attrs.update(LayerNorm.get_nodeattr_types(self))
         return my_attrs
 
-    def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
-        rtllib_dir = resources.join("rtllib", "layernorm/")
-        template_path = rtllib_dir + "layernorm_wrapper_template.v"
+    def get_wrapper_spec(self, model: ModelWrapper, fpgapart: str) -> WrapperSpec:
         simd = self.get_nodeattr("SIMD")
-        topname = self.get_verilog_top_module_name()
         n = self.get_normal_input_shape()[-1]
         assert (
             n % simd == 0
         ), """Requirement N (last dim) divisable by SIMD is violated.
             Please set SIMD to a different value"""
-        code_gen_dict = {
-            "$N$": int(n),
-            "$SIMD$": int(simd),
-            "$NUM_RSQRT_REFINEMENTS$": self.get_nodeattr("numRsqrtRefinements"),
-            "$TOP_MODULE_NAME$": topname,
-        }
-
-        # save top module name so we can refer to it after this node has been renamed
-        # (e.g. by GiveUniqueNodeNames(prefix) during MakeZynqProject)
-        self.set_nodeattr("gen_top_module", self.get_verilog_top_module_name())
-
-        # apply code generation to templates
-        code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-        with open(template_path, "r") as f:
-            template = f.read()
-        for key, value in code_gen_dict.items():
-            template = template.replace(key, str(value))
-
-        with open(
-            os.path.join(code_gen_dir, self.get_nodeattr("gen_top_module") + ".v"),
-            "w",
-        ) as f:
-            f.write(template)
-
-        # set ipgen_path and ip_path so that HLS-Synth transformation
-        # and stich_ip transformation do not complain
-        self.set_nodeattr("ipgen_path", code_gen_dir)
-        self.set_nodeattr("ip_path", code_gen_dir)
-
-    def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
-        if abspath:
-            code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen") + "/"
-            rtllib_dir = resources.join("rtllib", "layernorm/")
-        else:
-            code_gen_dir = ""
-            rtllib_dir = ""
-
-        return (
-            [
-                rtllib_dir + "layernorm.sv",
-                rtllib_dir + "accuf.sv",
-                rtllib_dir + "rsqrtf.sv",
-                code_gen_dir + self.get_nodeattr("gen_top_module") + ".v",
-            ]
-            + arith_rtl_files(["binopf.sv"], abspath)
-            + fifo_rtl_files(abspath)
+        width = 32 * simd
+        return WrapperSpec(
+            "nonlin/layernorm_axi",
+            {
+                "N": int(n),
+                "SIMD": int(simd),
+                "NUM_RSQRT_REFINEMENTS": self.get_nodeattr("numRsqrtRefinements"),
+            },
+            [Stream("in0_V", "s_axis_input", width), Stream("out0_V", "m_axis_output", width)],
+            sim_generics={"FORCE_BEHAVIORAL": True},
         )
-
-    def code_generation_ipi(self) -> list[str]:
-        cmd = []
-        for f in self.get_rtl_file_list(abspath=True):
-            cmd.append("add_files -norecurse %s" % tcl_list(f))
-        cmd.append(
-            "create_bd_cell -type module -reference %s %s"
-            % (self.get_nodeattr("gen_top_module"), self.onnx_node.name)
-        )
-        return cmd
 
     def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         mode = self.get_nodeattr("exec_mode")
