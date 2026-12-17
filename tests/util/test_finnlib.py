@@ -43,13 +43,16 @@ def _library(root: Path, sched: str = "VALUE = 1\n") -> Path:
     (root / "rtl" / "arith" / "finnlib_test_producer.py").write_text(
         "import finnlib_test_sched as sched\n"
     )
+    (root / "rtl" / "linalg").mkdir()
+    (root / "rtl" / "linalg" / "finnlib_test_other.py").write_text("VALUE = 0\n")
     return root
 
 
 @pytest.fixture
-def scripts() -> Iterator[None]:
+def scripts(monkeypatch) -> Iterator[None]:
+    monkeypatch.setattr(finnlib, "_scripts", {})
     yield
-    for name in ("finnlib_test_sched", "finnlib_test_producer"):
+    for name in ("finnlib_test_sched", "finnlib_test_producer", "finnlib_test_other"):
         sys.modules.pop(name, None)
 
 
@@ -71,10 +74,39 @@ def test_scripts_import_their_siblings_once(tmp_path, monkeypatch, scripts):
     producer = finnlib.load_module("arith/finnlib_test_producer.py")
     assert producer.sched is finnlib.load_module("arith/finnlib_test_sched.py")
     assert producer is finnlib.load_module("arith/finnlib_test_producer.py")
-    # another copy of the same library: the same scripts
+    other = finnlib.load_module("linalg/finnlib_test_other.py")
+    # another copy of the same library: the same scripts, each in its own directory
     monkeypatch.setenv("FINN_RESOURCES_FINNLIB", str(_library(tmp_path / "b")))
     assert finnlib.load_module("arith/finnlib_test_producer.py") is producer
+    assert finnlib.load_module("linalg/finnlib_test_other.py") is other
     # a different script of the same name is refused
     monkeypatch.setenv("FINN_RESOURCES_FINNLIB", str(_library(tmp_path / "c", "VALUE = 2\n")))
     with pytest.raises(ImportError):
         finnlib.load_module("arith/finnlib_test_sched.py")
+
+
+def test_another_copy_with_a_different_sibling_is_refused(tmp_path, monkeypatch, scripts):
+    monkeypatch.setenv("FINN_RESOURCES_FINNLIB", str(_library(tmp_path / "a")))
+    producer = finnlib.load_module("arith/finnlib_test_producer.py")
+    assert producer.sched.VALUE == 1
+    # the producer is the same file, the scheduler it imported is not
+    monkeypatch.setenv("FINN_RESOURCES_FINNLIB", str(_library(tmp_path / "b", "VALUE = 2\n")))
+    with pytest.raises(ImportError):
+        finnlib.load_module("arith/finnlib_test_producer.py")
+    # nor is a copy compared with files changed in place since they were imported
+    monkeypatch.setenv("FINN_RESOURCES_FINNLIB", str(tmp_path / "a"))
+    (tmp_path / "a" / "rtl" / "arith" / "finnlib_test_sched.py").write_text("VALUE = 3\n")
+    monkeypatch.setenv("FINN_RESOURCES_FINNLIB", str(_library(tmp_path / "c", "VALUE = 3\n")))
+    with pytest.raises(ImportError):
+        finnlib.load_module("arith/finnlib_test_producer.py")
+
+
+def test_a_reader_that_fails_to_import_is_not_kept(tmp_path, monkeypatch):
+    root = _library(tmp_path / "a")
+    (root / "rtl" / "abc_reader.py").write_text("raise RuntimeError('broken reader')\n")
+    monkeypatch.setenv("FINN_RESOURCES_FINNLIB", str(root))
+    names = set(sys.modules)
+    for _ in range(2):
+        with pytest.raises(RuntimeError):
+            finnlib.rtl_files("shape/crop_axi")
+    assert set(sys.modules) == names

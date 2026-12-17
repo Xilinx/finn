@@ -31,45 +31,75 @@ def rtl_root() -> str:
     return resources.join("finnlib", "rtl")
 
 
+# The library's scripts loaded so far, by bare name: each file's path below ``rtl/`` and
+# its contents when imported, so that a copy of the library at another root can be compared.
+_scripts: dict[str, tuple[str, bytes]] = {}
+
+
 def load_module(relpath: str) -> ModuleType:
     """Import a Python script of the library by its path below ``rtl/``.
 
     The library's scripts are not a package; they import their siblings by bare
     name (``import compressor_sched``). A script is imported under its own bare
     name with its directory searched first, so a script and the siblings it imports
-    are each loaded once per process. A script loaded before from another copy of
-    the library (another root) is that module again if its file is the same, byte
-    for byte; a different module of the same name refuses the import.
+    are each loaded once per process. Asked for from another copy of the library
+    (another root), the script loaded before is returned only if every script of
+    the library loaded so far is, byte for byte, the file at its path below the new
+    root as it was when imported; otherwise the import is refused, as is a module of
+    the same name from elsewhere.
     """
-    path = os.path.realpath(os.path.join(rtl_root(), relpath))
+    root = os.path.realpath(rtl_root())
+    path = os.path.realpath(os.path.join(root, relpath))
+    directory = os.path.dirname(path)
     name = os.path.splitext(os.path.basename(path))[0]
     loaded = sys.modules.get(name)
     if loaded is not None:
         origin = os.path.realpath(getattr(loaded, "__file__", None) or "")
-        if origin != path and not _same_file(origin, path):
+        if name not in _scripts:
             raise ImportError(f"Module {name} ({origin}) is not the kernel library's {path}")
+        if origin != path:
+            stale = [
+                below
+                for below, text in _scripts.values()
+                if _read(os.path.join(root, below)) != text
+            ]
+            if stale:
+                raise ImportError(
+                    f"The kernel library at {root} differs from the one its scripts were "
+                    f"loaded from in {', '.join(sorted(stale))}"
+                )
         return loaded
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
         raise ImportError(f"Cannot load {path} from the kernel library")
     module = importlib.util.module_from_spec(spec)
+    before = set(sys.modules)
     sys.modules[name] = module
-    sys.path.insert(0, os.path.dirname(path))
+    sys.path.insert(0, directory)
     try:
         spec.loader.exec_module(module)
     except BaseException:
-        del sys.modules[name]
+        for added in set(sys.modules) - before:
+            del sys.modules[added]
         raise
     finally:
-        sys.path.remove(os.path.dirname(path))
+        sys.path.remove(directory)
+    # the script and the siblings it imported, as their files were
+    for added in set(sys.modules) - before:
+        origin = os.path.realpath(getattr(sys.modules[added], "__file__", None) or "")
+        if os.path.dirname(origin) == directory:
+            text = _read(origin)
+            if text is not None:
+                _scripts[added] = (os.path.relpath(origin, root), text)
     return module
 
 
-def _same_file(a: str, b: str) -> bool:
-    if not os.path.isfile(a):
-        return False
-    with open(a, "rb") as fa, open(b, "rb") as fb:
-        return fa.read() == fb.read()
+def _read(path: str) -> bytes | None:
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
 
 
 # The reader of each library root, by its path: it lists paths below its own root.
@@ -90,7 +120,11 @@ def _reader() -> ModuleType:
         reader = importlib.util.module_from_spec(spec)
         # registered while it runs: its dataclasses look their module up by name
         sys.modules[spec.name] = reader
-        spec.loader.exec_module(reader)
+        try:
+            spec.loader.exec_module(reader)
+        except BaseException:
+            del sys.modules[spec.name]
+            raise
         _readers[path] = reader
     return reader
 
