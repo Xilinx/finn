@@ -943,6 +943,53 @@ def test_requant_rtl_python_model_is_exact(part, idt, mem_mode):
     assert np.array_equal(y_python, y_rtlsim)
 
 
+def make_dead_channel_requant(part):
+    """Requant_rtl on INT20 inputs with dead channels 1 and 6 (scale 1e-12)."""
+    ishape, num_channels, pe = (1, 64, 8), 8, 2
+    idt, odt = DataType["INT20"], DataType["UINT8"]
+    model = make_requant_modelwrapper(ishape, num_channels, pe, idt, odt, "rtl")
+    rng = np.random.default_rng(0)
+    scale = (rng.uniform(0.5, 1.0, num_channels) * 255 / 2**19).astype(np.float32)
+    scale[[1, 6]] = np.float32(1e-12)
+    bias = rng.uniform(0, 100, num_channels).astype(np.float32)
+    model.set_initializer("scale", scale)
+    model.set_initializer("bias", bias)
+    inp = gen_finn_dt_tensor(idt, ishape)
+    model = model.transform(SpecializeLayers(part))
+    model = model.transform(GiveUniqueNodeNames())
+    assert model.graph.node[0].op_type == "Requant_rtl"
+    return model, inp, scale, bias
+
+
+@pytest.mark.parametrize("part", ["xcvc1902-vsva2197-2MP-e-S", "xczu7ev-ffvc1156-2-e"])
+@pytest.mark.fpgadataflow
+def test_requant_rtl_dead_channels_constant(part):
+    """Dead channels give round(bias), the others stay within one step."""
+    model, inp, scale, bias = make_dead_channel_requant(part)
+    y = oxe.execute_onnx(model, {"inp": inp})["outp"]
+    exact = inp.astype(np.float64) * scale.astype(np.float64) + bias.astype(np.float64)
+    expected = np.clip(np.floor(exact + 0.5), 0, 255)
+    assert np.abs(y - expected).max() <= 1
+    assert np.array_equal(y[..., [1, 6]], np.broadcast_to(np.floor(bias[[1, 6]] + 0.5), (1, 64, 2)))
+
+
+@pytest.mark.parametrize("mem_mode", ["internal_embedded", "internal_decoupled"])
+@pytest.mark.fpgadataflow
+@pytest.mark.slow
+@pytest.mark.vivado
+def test_requant_rtl_dead_channels_rtlsim(mem_mode):
+    """requant.sv elaborates with dead channels and matches its Python model."""
+    part = "xcvc1902-vsva2197-2MP-e-S"
+    model, inp, _, _ = make_dead_channel_requant(part)
+    getCustomOp(model.graph.node[0]).set_nodeattr("mem_mode", mem_mode)
+    y_python = oxe.execute_onnx(model, {"inp": inp})["outp"]
+    model = model.transform(SetExecMode("rtlsim"))
+    model = model.transform(PrepareIP(part, 5))
+    model = model.transform(PrepareRTLSim())
+    y_rtlsim = oxe.execute_onnx(model, {"inp": inp})["outp"]
+    assert np.array_equal(y_python, y_rtlsim)
+
+
 @pytest.mark.fpgadataflow
 def test_requant_rtl_dsp_block_must_match_the_part():
     """Code generation for another DSP generation than the node was specialized

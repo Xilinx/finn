@@ -172,6 +172,13 @@ class Requant(HWCustomOp):
         scale = scale.astype(np.float32).reshape(cf, pe).T
         bias = bias.astype(np.float32).reshape(cf, pe).T
 
+        # channels with a constant output, as is_const in requant.sv
+        exponent = ((scale.view(np.uint32) >> 23) & 0xFF).astype(np.int64) - 127
+        base_shift = (s_width - 2) - exponent
+        is_const = (s_width + x_width + 1 < base_shift + n) & (exponent + k < 0)
+        live = base_shift[~is_const & (base_shift >= 0)]
+        const_shift = int(live.min()) if live.size else 0
+
         scale_fixed = np.zeros((pe, cf), dtype=object)
         bias_fixed = np.zeros((pe, cf), dtype=object)
         shift_arr = np.zeros((pe, cf), dtype=object)
@@ -193,7 +200,7 @@ class Requant(HWCustomOp):
                 be = ((b_bits >> 23) & 0xFF) - 127
                 sign_b = (b_bits >> 31) & 1
 
-                shift = (s_width - 2) - se
+                shift = const_shift if is_const[p][c] else (s_width - 2) - se
                 if shift < 0:
                     raise ValueError(
                         f"{self.onnx_node.name}: Scale {sc_val} is too large "
@@ -209,6 +216,8 @@ class Requant(HWCustomOp):
                 sm >>= 25 - s_width
                 scale_mag = ((sm >> 1) & ((1 << 24) - 1)) + (sm & 1)
                 p_scale = -scale_mag if sign_s else scale_mag
+                if is_const[p][c]:
+                    p_scale = 0
 
                 # Align bias mantissa into product datapath
                 if be > (x_width - n):

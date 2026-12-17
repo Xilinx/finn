@@ -117,6 +117,30 @@ module requant #(
 		param_err_t   err;
 	} params_t;
 	typedef params_t  params_mat_t[PE][CF];
+
+	// Channels whose scale cannot move the output by half a step give a constant output.
+	function automatic int scale_shift(input shortreal  scale);
+		bit [31:0]  s = $shortrealtobits(scale);
+		return  int'(MUL_WIDTHS.s) - 2 - (int'(s[23+:8]) - 127);
+	endfunction : scale_shift
+	function automatic bit is_const(input shortreal  scale);
+		bit [31:0]  s = $shortrealtobits(scale);
+		return
+			(int'(MUL_WIDTHS.s + MUL_WIDTHS.x + 1) < scale_shift(scale) + int'(N)) &&
+			(int'(s[23+:8]) - 127 + int'(K) < 0);
+	endfunction : is_const
+	function automatic int unsigned derive_CONST_SHIFT();
+		int  res = -1;
+		for(int unsigned  pe = 0; pe < PE; pe++) begin
+			for(int unsigned  cf = 0; cf < CF; cf++) begin
+				automatic int  shift = scale_shift(SCALES[pe][cf]);
+				if(!is_const(SCALES[pe][cf]) && shift >= 0 && (res < 0 || shift < res))  res = shift;
+			end
+		end
+		return  res < 0? 0 : res;
+	endfunction : derive_CONST_SHIFT
+	localparam int unsigned  CONST_SHIFT = derive_CONST_SHIFT();
+
 	function automatic params_mat_t derive_PARAMS();
 		params_mat_t  res;
 		foreach(res[pe, cf]) begin
@@ -136,8 +160,10 @@ module requant #(
 
 			// Shift amount from Product Datapath, computed signed so that a scale
 			// too large for it is caught rather than wrapping around
-			int         shift = int'(MUL_WIDTHS.s) - 2 - se;
+			int         shift = scale_shift(SCALES[pe][cf]);
+			bit         cnst  = is_const(SCALES[pe][cf]);
 
+			if(cnst)  shift = CONST_SHIFT;
 			if(shift < 0)  p.err = PARAM_SCALE_TOO_LARGE;
 			else begin
 				p.shift = shift;
@@ -148,6 +174,7 @@ module requant #(
 			sm >>= (25 - MUL_WIDTHS.s);
 			p.scale = sm[1+:24] + sm[0];
 			if(s[31])  p.scale = -p.scale;
+			if(cnst)   p.scale = 0;
 
 			// Align Bias Mantissa into Product Datapath
 			if(p.err != PARAM_OK) begin
