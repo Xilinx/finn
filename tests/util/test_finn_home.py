@@ -173,7 +173,12 @@ def test_rtl_resources_reach_ipi_tcl_as_one_file_each(library, state, tmp_path, 
     monkeypatch.setenv("FINN_RESOURCES_FINNLIB", str(library))
     generated = tmp_path / "generated"
     generated.mkdir()
-    for name in ("dotprod_memstream_wrapper.v", "fifo_core.sv", "fifo.v"):
+    for name in (
+        "dotprod_memstream_wrapper.v",
+        "dotprod_memstream_wrapper_core.sv",
+        "fifo_core.sv",
+        "fifo.v",
+    ):
         (generated / name).write_text("")
     common = dict(backend="fpgadataflow", code_gen_dir_ipgen=str(generated))
     nodes = [
@@ -212,14 +217,20 @@ def test_rtl_resources_reach_ipi_tcl_as_one_file_each(library, state, tmp_path, 
     result = tclsh(tmp_path, VIVADO_ADD_FILES + "\n".join(commands))
     files = [Path(f) for f in result.splitlines()]
     assert len(files) == len(commands) and all(f.is_file() for f in files)
-    assert [f.name for f in files if f.is_relative_to(rtllib)] == [
+    assert [f.name for f in files if f.is_relative_to(rtllib) or f.is_relative_to(library)] == [
+        # the memstream_axi_ap of the library, as its reader lists it
         "axilite.sv",
-        "memstream_axi.sv",
         "memstream.sv",
+        "memstream_axi.sv",
+        "memstream_axi_ap.sv",
+        # the FIFO's fifo_axi, as its reader lists it
+        "fifo.sv",
+        "fifo_gauge.sv",
+        "fifo_axi.sv",
     ]
     assert [str(f) for f in files if f.is_relative_to(library)] == finnlib.rtl_files(
-        "infra/fifo_axi"
-    )
+        "infra/memstream_axi_ap"
+    ) + finnlib.rtl_files("infra/fifo_axi")
 
 
 @pytest.mark.parametrize("abspath", [False, True])

@@ -65,6 +65,7 @@ from finn.util.dotp_lowering import (
     deconv_lowering,
     execute,
 )
+from finn.util.memstream import memstream_files
 from finn.util.mlo import DMA_DATA_BITS
 from finn.util.resource_models import (
     memory_cost,
@@ -747,8 +748,9 @@ class DotProd(HWCustomOp):
             self.get_nodeattr("code_gen_dir_ipgen"), self.get_server_wrapper() + ".v"
         )
         if mem_mode == "internal_decoupled":
-            files = ["axi/hdl/axilite.sv", "memstream/hdl/memstream_axi.sv"]
-            files.append("memstream/hdl/memstream.sv")
+            # the library's memstream_axi_ap, beside the wrapper's core
+            sources = memstream_files(os.path.dirname(wrapper), self.get_server_wrapper())
+            return [wrapper] + [f for f in sources if f != wrapper]
         elif mem_mode == "external_mem":
             # the wrapper converts the DMA width to the weight width with vpc
             files = ["fetch_weights/fetch_weights.sv"]

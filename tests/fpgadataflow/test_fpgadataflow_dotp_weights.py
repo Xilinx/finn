@@ -21,9 +21,10 @@ import re
 from qonnx.core.datatype import DataType
 
 from finn import resources
-from finn.util import finnlib
+from finn.util import finnlib, memstream
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
+from finn.util.rtl_wrapper import file_names
 from finn.util.weight_layout import WeightLayout, to_hex
 from finn_test_helpers import prj_word
 
@@ -45,11 +46,8 @@ DOTP_AXI = [
 ] + finnlib.rtl_files("infra/skid")
 
 SERVER_SOURCES = {
-    MEMSTREAM: [
-        os.path.join(RTLLIB, "axi", "hdl", "axilite.sv"),
-        os.path.join(RTLLIB, "memstream", "hdl", "memstream.sv"),
-        os.path.join(RTLLIB, "memstream", "hdl", "memstream_axi.sv"),
-    ],
+    # the kernel library's memstream_axi_ap: listed by _simulate
+    MEMSTREAM: [],
     DYNLOAD: finnlib.rtl_files("shape/dwc_axi")
     + [
         os.path.join(RTLLIB, "dynload", "hdl", "dynamic_load.sv"),
@@ -228,6 +226,10 @@ def _simulate(c: dict) -> tuple[list, str]:
     generics = _prepare(c, sim_dir)
     glbl = os.path.join(os.environ["XILINX_VIVADO"], "data/verilog/src/glbl.v")
     sources = DOTP_AXI + SERVER_SOURCES[c["server"]]
+    if c["server"] == MEMSTREAM:
+        # the library's sources and the core of the wrapper beside server.v
+        core = file_names("dut" + memstream.SUFFIX)[0]
+        sources += finnlib.rtl_files(memstream.KERNEL) + [os.path.join(sim_dir, core)]
     sources.append(os.path.join(RTLLIB, "dotp", "tb", "dotp_weights_tb.sv"))
     with open(os.path.join(sim_dir, "tb.prj"), "w") as f:
         for src in sources:

@@ -14,7 +14,6 @@ from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.util.basic import roundup_to_integer_multiple
 from typing import Any
 
-from finn import resources
 from finn.custom_op.fpgadataflow import elementwise_binary
 from finn.custom_op.fpgadataflow.elementwise_binary import ElementwiseBinaryOperation
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
@@ -24,6 +23,7 @@ from finn.util.data_packing import (
     pack_innermost_dim_as_hex_string,
     rtlsim_output_to_npy,
 )
+from finn.util.memstream import memstream_files
 from finn.util.rtl_wrapper import Stream, WrapperSpec
 
 
@@ -283,8 +283,6 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
             code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
             runtime_writable = self.get_nodeattr("runtime_writeable_weights") == 1
 
-            axi_dir = resources.join("rtllib", "axi/hdl/")
-            ms_rtllib_dir = resources.join("rtllib", "memstream/hdl/")
             file_suffix = "_memstream_wrapper.v"
 
             strm_tmpl = None
@@ -296,13 +294,7 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
                 raise Exception(f"No memstream wrapper found in {code_gen_dir}")
 
             strm_tmpl_name = strm_tmpl[:-2]
-            sourcefiles = [
-                os.path.join(code_gen_dir, strm_tmpl),
-                axi_dir + "axilite.sv",
-                ms_rtllib_dir + "memstream_axi.sv",
-                ms_rtllib_dir + "memstream.sv",
-            ]
-            for f in sourcefiles:
+            for f in memstream_files(code_gen_dir, strm_tmpl_name):
                 cmd.append("add_files -norecurse %s" % tcl_list(f))
             strm_inst = node_name + "_wstrm"
             cmd.append(

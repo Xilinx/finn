@@ -369,14 +369,15 @@ def test_weight_layout_wrappers(tmp_path):
     """The server wrappers take every template parameter from the layout."""
     layout = WeightLayout((8, 12), 2, 3, DataType["INT4"], th=3)
     paths = [str(tmp_path / n) for n in ("m.v", "d.v", "f.v")]
-    layout.write_memstream_wrapper("x", paths[0], "init.dat", pumped=True)
+    memstream_core, _ = layout.write_memstream_wrapper("x", paths[0], "init.dat", pumped=True)
     layout.write_dynload_wrapper("x", paths[1], 5)
     layout.write_fetch_weights_wrapper("x", paths[2], 5, 4, mlo=True, base_address=True)
     for path in paths:
         with open(path) as f:
             text = f.read()
         assert re.search(r"\$[A-Z_]+\$", text) is None, path
-    assert "parameter  WIDTH = %d," % layout.beat_bits in open(paths[0]).read()
+    # the memstream's generics are in the core of its wrapper
+    assert ".WIDTH(%d)," % layout.beat_bits in open(memstream_core).read()
     assert "parameter	WSIMD = %d," % layout.wsimd in open(paths[1]).read()
     fetch = open(paths[2]).read()
     assert fetch.startswith("`define HAS_BASE_ADDRESS\n") and "`define EN_MLO" in fetch

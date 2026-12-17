@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import math
 import numpy as np
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from qonnx.core.datatype import BaseDataType, DataType
@@ -55,7 +56,10 @@ from qonnx.core.datatype import BaseDataType, DataType
 from finn import resources
 from finn.util.basic import least_divisor_at_most
 from finn.util.data_packing import hls_datatype_str
+from finn.util.memstream import SUFFIX as MEMSTREAM_SUFFIX
+from finn.util.memstream import memstream_wrapper
 from finn.util.mlo import DMA_DATA_BITS
+from finn.util.rtl_wrapper import file_names
 
 
 def byte_aligned(bits: int) -> int:
@@ -471,18 +475,26 @@ class WeightLayout:
         pumped: bool = False,
         high_performance: bool = False,
         sets: int = 1,
-    ) -> None:
-        """Write the memstream wrapper ``<name>_memstream_wrapper`` to path."""
-        values: dict[str, int | str] = {
-            "MODULE_NAME": name,
-            "SETS": sets,
-            "INIT_FILE": init_file,
-            "RAM_STYLE": ram_style,
-            "PUMPED_MEMORY": int(pumped),
-            "HIGH_PERFORMANCE": int(high_performance),
-            **self.memstream_params(),
-        }
-        _fill_template("memstream/hdl/memstream_wrapper_template.v", values, path)
+    ) -> list[str]:
+        """Write the memstream wrapper ``<name>_memstream_wrapper`` to path and its
+        core beside it (finn.util.memstream); return both files, the core first."""
+        params = self.memstream_params()
+        wrapper = memstream_wrapper(
+            name + MEMSTREAM_SUFFIX,
+            sets,
+            params["DEPTH"],
+            params["WIDTH"],
+            init_file,
+            ram_style,
+            pumped=pumped,
+            high_performance=high_performance,
+        )
+        core, top = file_names(wrapper.top)
+        written = [os.path.join(os.path.dirname(path), core), path]
+        for fname, text in zip(written, (wrapper.files[core], wrapper.files[top])):
+            with open(fname, "w") as f:
+                f.write(text)
+        return written
 
     def write_dynload_wrapper(self, name: str, path: str, n_reps: int) -> None:
         """Write the dynamic_load wrapper ``<name>_dynamic_load_wrapper`` to

@@ -11,11 +11,11 @@ from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.util.basic import roundup_to_integer_multiple
 from typing import TYPE_CHECKING, Any, SupportsInt
 
-from finn import resources
 from finn.custom_op.fpgadataflow.requant import Requant
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
 from finn.util.basic import DSP_VERSIONS, make_build_dir, resolve_dsp_block, tcl_list
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
+from finn.util.memstream import memstream_files
 from finn.util.mlo import mlo_set_select_bits
 from finn.util.rtl_wrapper import Stream, WrapperSpec, byte_width
 
@@ -559,12 +559,6 @@ class Requant_rtl(Requant, RTLBackend):
             "[get_bd_intf_pins %s/%s/out0_V]" % (node_name, node_name, node_name)
         )
 
-        # Shared memstream sources
-        axi_dir = resources.join("rtllib", "axi/hdl/")
-        ms_dir = resources.join("rtllib", "memstream/hdl/")
-        for f in [axi_dir + "axilite.sv", ms_dir + "memstream_axi.sv", ms_dir + "memstream.sv"]:
-            cmd.append("add_files -norecurse %s" % tcl_list(f))
-
         # Unified param memstreamer feeding the core's s_params_V port.
         # In MLO mode the external set-select pin (in1_V) drives the
         # memstreamer's s_axis_0; standalone leaves s_axis_0 unwired (SETS=1).
@@ -586,9 +580,10 @@ class Requant_rtl(Requant, RTLBackend):
             file_suffix,
             code_gen_dir,
         )
-        wrapper_file = os.path.join(code_gen_dir, wrapper_fname)
-        cmd.append("add_files -norecurse %s" % wrapper_file)
         strm_mod = wrapper_fname[:-2]
+        # the library's memstream sources and the generated wrapper
+        for f in memstream_files(code_gen_dir, strm_mod):
+            cmd.append("add_files -norecurse %s" % tcl_list(f))
         strm_inst = node_name + suffix + "_wstrm"
         cmd.append(
             "create_bd_cell -type hier -reference %s /%s/%s" % (strm_mod, node_name, strm_inst)
