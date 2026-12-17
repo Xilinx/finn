@@ -18,17 +18,17 @@ from finn import resources
 from finn.custom_op.fpgadataflow import elementwise_binary
 from finn.custom_op.fpgadataflow.elementwise_binary import ElementwiseBinaryOperation
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
-from finn.util import finnlib
-from finn.util.basic import arith_rtl_files, fifo_rtl_files, tcl_list
+from finn.util.basic import tcl_list
 from finn.util.data_packing import (
     npy_to_rtlsim_input,
     pack_innermost_dim_as_hex_string,
     rtlsim_output_to_npy,
 )
+from finn.util.rtl_wrapper import Stream, WrapperSpec
 
 
 class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
-    """Base CustomOp wrapper for the finn-rtllib eltwise component.
+    """Base CustomOp wrapper for the kernel library's elementwise component.
 
     Supports float/float, int/float, float/int, and int/int data paths.
     """
@@ -123,69 +123,67 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
         if has_const:
             self.generate_params(model, code_gen_dir)
 
-        rtlsrc = resources.join("rtllib", "eltwise")
-        template_path = f"{rtlsrc}/eltwise_template.v"
-        pe = self.get_nodeattr("PE")
-
-        a_width = lhs_dtype.bitwidth()
-        b_width = rhs_dtype.bitwidth()
-        rep_dims, rep_coefs, _ = self._const_stream_nest()
-
-        code_gen_dict = {
-            "TOP_MODULE_NAME": self.get_verilog_top_module_name(),
-            "PE": pe,
-            "OP": op_name,
-            "B_SCALE": 1.0,
-            "A_FLOAT": 1 if lhs_float else 0,
-            "B_FLOAT": 1 if rhs_float else 0,
-            "A_WIDTH": a_width,
-            "A_SIGNED": 1 if (not lhs_float and lhs_dtype.signed()) else 0,
-            "B_WIDTH": b_width,
-            "B_SIGNED": 1 if (not rhs_float and rhs_dtype.signed()) else 0,
-            "B_REP_D": len(rep_dims),
-            "B_REP_DIMS": "{%s}" % ", ".join("32'd%d" % d for d in rep_dims or [0]),
-            "B_REP_COEFS": "{%s}" % ", ".join("32'd%d" % c for c in rep_coefs or [0]),
-            "A_STREAM_BITS": pe * a_width,
-            "B_STREAM_BITS": pe * b_width,
-            "O_STREAM_BITS": pe * out_dtype.bitwidth(),
-        }
-
-        with open(template_path, "r") as f:
-            template = f.read()
-        for key_name, value in code_gen_dict.items():
-            template = template.replace(f"${key_name}$", str(value))
-
-        with open(os.path.join(code_gen_dir, f"{self.get_verilog_top_module_name()}.v"), "w") as f:
-            f.write(template)
-
-        self.set_nodeattr("gen_top_module", self.get_verilog_top_module_name())
+        self.generate_wrapper(model, fpgapart, clk)
 
         # Only generate memstream wrapper when there is a const input
         if has_const or mlo:
             self.generate_hdl_memstream(fpgapart, clk)
 
-        self.set_nodeattr("ipgen_path", code_gen_dir)
-        self.set_nodeattr("ip_path", code_gen_dir)
-
-    def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
-        if abspath:
-            code_gen_dir = f"{self.get_nodeattr('code_gen_dir_ipgen')}/"
-            rtllib_dir = resources.join("rtllib", "eltwise/")
-        else:
-            code_gen_dir = ""
-            rtllib_dir = ""
-
-        top_module = self.get_nodeattr("gen_top_module")
-        return (
+    def get_wrapper_spec(
+        self, model: ModelWrapper, fpgapart: str, clk: float | None = None
+    ) -> WrapperSpec:
+        lhs_dtype = self.get_input_datatype(0)
+        rhs_dtype = self.get_input_datatype(1)
+        lhs_float = lhs_dtype == DataType["FLOAT32"]
+        rhs_float = rhs_dtype == DataType["FLOAT32"]
+        rep_dims, rep_coefs, _ = self._const_stream_nest()
+        return WrapperSpec(
+            "arith/eltwise_axi",
+            {
+                "PE": self.get_nodeattr("PE"),
+                "OP": self._get_rtl_op_name().strip('"'),
+                "B_SCALE": np.float32(1.0),
+                "A_FLOAT": lhs_float,
+                "B_FLOAT": rhs_float,
+                "A_WIDTH": lhs_dtype.bitwidth(),
+                "A_SIGNED": not lhs_float and lhs_dtype.signed(),
+                "B_WIDTH": rhs_dtype.bitwidth(),
+                "B_SIGNED": not rhs_float and rhs_dtype.signed(),
+                "B_REP_D": len(rep_dims),
+                "B_REP_DIMS": rep_dims or [0],
+                "B_REP_COEFS": rep_coefs or [0],
+            },
             [
-                f"{rtllib_dir}eltwise.sv",
-                f"{rtllib_dir}binopi.sv",
-                f"{code_gen_dir}{top_module}.v",
-            ]
-            + (finnlib.rtl_files("shape/input_gen") if abspath else ["input_gen.sv"])
-            + arith_rtl_files(["binopf.sv", "int_to_fp32.sv"], abspath)
-            + fifo_rtl_files(abspath)
+                Stream(
+                    "in0_V",
+                    "s_axis_in0",
+                    self.get_instream_width(0),
+                    pin_width=self.get_instream_width(0),
+                ),
+                Stream(
+                    "in1_V",
+                    "s_axis_in1",
+                    self.get_instream_width(1),
+                    pin_width=self.get_instream_width(1),
+                ),
+                Stream(
+                    "out0_V",
+                    "m_axis_output",
+                    self.get_outstream_width(0),
+                    pin_width=self.get_outstream_width(0),
+                ),
+            ],
+            sim_generics={"FORCE_BEHAVIORAL": True},
         )
+
+    def get_wrapper_intf_names(self) -> dict[str, list[Any]]:
+        intf = self.get_verilog_top_module_intf_names()
+        intf["s_axis"] = [
+            ("in0_V", self.get_instream_width(0)),
+            ("in1_V", self.get_instream_width(1)),
+        ]
+        intf["m_axis"] = [("out0_V", self.get_outstream_width(0))]
+        return intf
 
     def get_verilog_top_module_intf_names(self) -> dict[str, list[Any]]:
         """
