@@ -59,7 +59,7 @@ from finn.util.data_packing import hls_datatype_str
 from finn.util.memstream import SUFFIX as MEMSTREAM_SUFFIX
 from finn.util.memstream import memstream_wrapper
 from finn.util.mlo import DMA_DATA_BITS
-from finn.util.rtl_wrapper import file_names
+from finn.util.rtl_wrapper import Stream, Wrapper, WrapperSpec, emit_wrapper, file_names
 
 
 def byte_aligned(bits: int) -> int:
@@ -83,6 +83,25 @@ def _fill_template(template: str, values: dict[str, int | str], path: str) -> No
         text = text.replace("$%s$" % key, str(value))
     with open(path, "w") as f:
         f.write(text)
+
+
+def write_server_wrapper(top: str, spec: WrapperSpec, directory: str) -> Wrapper:
+    """Render a weight server's wrapper (a spec of finn.util.rtl_wrapper) as the
+    Verilog top ``top`` and its core, write both into directory and return what
+    was written."""
+    wrapper = emit_wrapper(
+        top,
+        spec.kernel,
+        spec.generics,
+        spec.ports,
+        spec.sim_generics,
+        ifdef_generics=spec.ifdef_generics,
+        clocked=spec.clocked,
+    )
+    for name, text in wrapper.files.items():
+        with open(os.path.join(directory, name), "w") as f:
+            f.write(text)
+    return wrapper
 
 
 def pack_words(images: np.ndarray, elem_bits: int) -> list[int]:
@@ -406,8 +425,8 @@ class WeightLayout:
         return pack_words(self.bit_images(self.dynload_stream(w)), self.elem_bits)
 
     def dynload_params(self, n_reps: int) -> dict[str, int]:
-        """Parameters of the dynamic_load wrapper replaying the matrix n_reps
-        times (one pass per TH vectors)."""
+        """Parameters of the dynamic loader replaying the matrix n_reps times
+        (one pass per TH vectors)."""
         self._check_dynload()
         return {
             "PE": self.pe,
@@ -496,11 +515,19 @@ class WeightLayout:
                 f.write(text)
         return written
 
-    def write_dynload_wrapper(self, name: str, path: str, n_reps: int) -> None:
-        """Write the dynamic_load wrapper ``<name>_dynamic_load_wrapper`` to
-        path, replaying the matrix n_reps times."""
-        values: dict[str, int | str] = {"MODULE_NAME": name, **self.dynload_params(n_reps)}
-        _fill_template("dynload/hdl/dynamic_load_wrapper_template.v", values, path)
+    def dynload_wrapper_spec(self, n_reps: int) -> WrapperSpec:
+        """The dynamic loader (the kernel library's infra/dynamic_load_axi)
+        replaying the matrix n_reps times: PE weights per beat in on s_axis_0,
+        WSIMD weights per beat out on m_axis_0, both padded to whole bytes at
+        the pins."""
+        return WrapperSpec(
+            "infra/dynamic_load_axi",
+            self.dynload_params(n_reps),
+            [
+                Stream("s_axis_0", "s_axis_input", self.dynload_bits),
+                Stream("m_axis_0", "m_axis_output", self.beat_bits),
+            ],
+        )
 
     def write_fetch_weights_wrapper(
         self,

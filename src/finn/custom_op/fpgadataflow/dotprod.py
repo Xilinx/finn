@@ -72,7 +72,8 @@ from finn.util.resource_models import (
     resolve_delay_style,
     resolve_memory_style,
 )
-from finn.util.weight_layout import WeightLayout, to_hex
+from finn.util.rtl_wrapper import file_names
+from finn.util.weight_layout import WeightLayout, to_hex, write_server_wrapper
 from finn.util.window import Window
 
 #: mem_modes with a weight stream into the dot-product kernel (in1)
@@ -88,6 +89,9 @@ SERVER_WRAPPERS = {
     "dynamic": "_dynamic_load_wrapper",
     "external_mem": "_fetch_weights_wrapper",
 }
+
+#: The kernel library's weight servers, by mem_mode
+SERVER_KERNELS = {"dynamic": "infra/dynamic_load_axi"}
 
 #: Upper bound on the layers of a multi-layer offload a fetch_weights unit serves
 FETCH_MAX_LAYERS = 64
@@ -712,7 +716,8 @@ class DotProd(HWCustomOp):
             )
         elif mem_mode == "dynamic":
             passes = self.get_weight_passes() // self.get_weight_matrices()
-            layout.write_dynload_wrapper(name, path, passes)
+            spec = layout.dynload_wrapper_spec(passes)
+            write_server_wrapper(name + SERVER_WRAPPERS[mem_mode], spec, code_gen_dir)
         elif mem_mode == "external_mem":
             layout.write_fetch_weights_wrapper(
                 name,
@@ -741,12 +746,18 @@ class DotProd(HWCustomOp):
         raise FileNotFoundError(f"{self.onnx_node.name}: no {suffix} in {code_gen_dir}")
 
     def get_server_files(self) -> list[str]:
-        """The HDL sources of the weight server, its wrapper first."""
+        """The HDL sources of the weight server: the kernel library's sources
+        of a server it holds, then the generated wrapper; otherwise the
+        wrapper first."""
         mem_mode = self.get_nodeattr("mem_mode")
+        code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
+        if mem_mode in SERVER_KERNELS:
+            generated = file_names(self.get_server_wrapper())
+            return finnlib.rtl_files(SERVER_KERNELS[mem_mode]) + [
+                os.path.join(code_gen_dir, f) for f in generated
+            ]
         rtllib = resources.path("rtllib")
-        wrapper = os.path.join(
-            self.get_nodeattr("code_gen_dir_ipgen"), self.get_server_wrapper() + ".v"
-        )
+        wrapper = os.path.join(code_gen_dir, self.get_server_wrapper() + ".v")
         if mem_mode == "internal_decoupled":
             # the library's memstream_axi_ap, beside the wrapper's core
             sources = memstream_files(os.path.dirname(wrapper), self.get_server_wrapper())
@@ -770,16 +781,6 @@ class DotProd(HWCustomOp):
                 + finnlib.rtl_files("shape/vpc")
                 + fifo_rtl_files()
             )
-        else:
-            files = ["dynload/hdl/dynamic_load.sv"]
-            layout = self.get_weight_layout()
-            if layout.wsimd < layout.pe * layout.simd:
-                # the loader takes a tile in several beats
-                return (
-                    [wrapper]
-                    + [os.path.join(rtllib, f) for f in files]
-                    + finnlib.rtl_files("shape/dwc_axi")
-                )
         return [wrapper] + [os.path.join(rtllib, f) for f in files]
 
     def instantiate_ip(self, cmd: list[str], hier: str | None) -> str:

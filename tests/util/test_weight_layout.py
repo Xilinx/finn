@@ -28,7 +28,7 @@ import numpy as np
 import re
 from qonnx.core.datatype import DataType
 
-from finn.util.weight_layout import WeightLayout
+from finn.util.weight_layout import WeightLayout, write_server_wrapper
 
 N_VECTORS = 4
 
@@ -368,16 +368,33 @@ def test_weight_layout_hls_words():
 def test_weight_layout_wrappers(tmp_path):
     """The server wrappers take every template parameter from the layout."""
     layout = WeightLayout((8, 12), 2, 3, DataType["INT4"], th=3)
-    paths = [str(tmp_path / n) for n in ("m.v", "d.v", "f.v")]
+    paths = [str(tmp_path / n) for n in ("m.v", "f.v")]
     memstream_core, _ = layout.write_memstream_wrapper("x", paths[0], "init.dat", pumped=True)
-    layout.write_dynload_wrapper("x", paths[1], 5)
-    layout.write_fetch_weights_wrapper("x", paths[2], 5, 4, mlo=True, base_address=True)
+    layout.write_fetch_weights_wrapper("x", paths[1], 5, 4, mlo=True, base_address=True)
     for path in paths:
         with open(path) as f:
             text = f.read()
         assert re.search(r"\$[A-Z_]+\$", text) is None, path
     # the memstream's generics are in the core of its wrapper
     assert ".WIDTH(%d)," % layout.beat_bits in open(memstream_core).read()
-    assert "parameter	WSIMD = %d," % layout.wsimd in open(paths[1]).read()
-    fetch = open(paths[2]).read()
+    fetch = open(paths[1]).read()
     assert fetch.startswith("`define HAS_BASE_ADDRESS\n") and "`define EN_MLO" in fetch
+
+
+@pytest.mark.util
+def test_weight_layout_dynload_wrapper(tmp_path):
+    """The dynamic loader's wrapper takes its generics from the layout: PE
+    weights per input beat, WSIMD per output beat, both padded to bytes."""
+    layout = WeightLayout((8, 12), 2, 3, DataType["INT3"])
+    spec = layout.dynload_wrapper_spec(5)
+    wrapper = write_server_wrapper("x_dynamic_load_wrapper", spec, str(tmp_path))
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "x_dynamic_load_wrapper.v",
+        "x_dynamic_load_wrapper_core.sv",
+    ]
+    assert spec.kernel == "infra/dynamic_load_axi"
+    assert wrapper.generics == {k: str(v) for k, v in layout.dynload_params(5).items()}
+    assert wrapper.generics["WSIMD"] == str(layout.wsimd) and wrapper.generics["N_REPS"] == "5"
+    widths = {(p.pin, p.width, p.pin_width) for p in wrapper.ports}
+    # 2 weights of 3 bits in, a tile of 6 out
+    assert widths == {("s_axis_0", 6, 8), ("m_axis_0", 18, 24)}

@@ -5,9 +5,11 @@
 Runs ``finn-rtllib/dotp/tb/dotp_weights_tb.sv`` in xsim: memstream (also
 pumped), dynamic_load (also TH > 1) and fetch_weights behind an AXI memory
 model (TH = 1 through its local weight buffer, TH > 1 straight into the tile
-buffer of dotp_axi). The wrappers are generated from their templates with the
-parameters the layout declares, as the DotProd op will. The testbench checks
-the outputs of dotp_axi against its own products of the logical matrix.
+buffer of dotp_axi). The wrappers are generated with the parameters the layout
+declares, as the DotProd op does: the dynamic loader's by the wrapper utility
+around the kernel library's top, the others from their templates. The
+testbench checks the outputs of dotp_axi against its own products of the
+logical matrix.
 
 The mutation cases repack the server contents with a wrong tile order or a
 wrong element order and expect the testbench to fail.
@@ -25,7 +27,7 @@ from finn.util import finnlib, memstream
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
 from finn.util.rtl_wrapper import file_names
-from finn.util.weight_layout import WeightLayout, to_hex
+from finn.util.weight_layout import WeightLayout, to_hex, write_server_wrapper
 from finn_test_helpers import prj_word
 
 RTLLIB = resources.path("rtllib")
@@ -48,10 +50,6 @@ DOTP_AXI = [
 SERVER_SOURCES = {
     # the kernel library's memstream_axi_ap: listed by _simulate
     MEMSTREAM: [],
-    DYNLOAD: finnlib.rtl_files("shape/dwc_axi")
-    + [
-        os.path.join(RTLLIB, "dynload", "hdl", "dynamic_load.sv"),
-    ],
     FETCH: finnlib.rtl_files("shape/vpc")
     + finnlib.rtl_files("infra/fifo")
     + [
@@ -164,8 +162,9 @@ def _mutate_dynload(mutation: str):
     return mutated
 
 
-def _prepare(c: dict, sim_dir: str) -> dict:
-    """Write the weight files and the server wrapper; return the generics."""
+def _prepare(c: dict, sim_dir: str) -> tuple[dict, list[str]]:
+    """Write the weight files and the server wrapper; return the generics and
+    the server's sources."""
     wdt = DataType["INT%d" % c["wbits"]]
     layout = WeightLayout(
         tuple(c["shape"]), c["pe"], c["simd"], wdt, c["depthwise"], c["th"], c["lanes"]
@@ -204,7 +203,10 @@ def _prepare(c: dict, sim_dir: str) -> dict:
         with open(os.path.join(sim_dir, "dyn.dat"), "w") as f:
             f.write("\n".join(to_hex(words, layout.dynload_bits)) + "\n")
         generics["DYN_BEATS"] = len(words)
-        layout.write_dynload_wrapper("dut", os.path.join(sim_dir, "server.v"), passes)
+        spec = layout.dynload_wrapper_spec(passes)
+        wrapper = write_server_wrapper("dut_dynamic_load_wrapper", spec, sim_dir)
+        server = [os.path.join(sim_dir, f) for f in wrapper.files]
+        return generics, finnlib.rtl_files(spec.kernel) + server
     else:
         data_bits = c["data_bits"]
         # layer 0 holds other weights: layer 1 is only right at its offset
@@ -217,15 +219,17 @@ def _prepare(c: dict, sim_dir: str) -> dict:
         layout.write_fetch_weights_wrapper(
             "dut", os.path.join(sim_dir, "server.v"), passes, 2, mlo=True, data_bits=data_bits
         )
-    return generics
+    return generics, SERVER_SOURCES[c["server"]] + [os.path.join(sim_dir, "server.v")]
 
 
 def _simulate(c: dict) -> tuple[list, str]:
     """Run the testbench; return its RESULT lines and the log."""
     sim_dir = make_build_dir("dotp_weights_tb_")
-    generics = _prepare(c, sim_dir)
+    generics, server = _prepare(c, sim_dir)
     glbl = os.path.join(os.environ["XILINX_VIVADO"], "data/verilog/src/glbl.v")
-    sources = DOTP_AXI + SERVER_SOURCES[c["server"]]
+    # one definition per module: a source of dotp_axi is not read again for the server
+    shared = {os.path.basename(src) for src in DOTP_AXI}
+    sources = DOTP_AXI + [src for src in server if os.path.basename(src) not in shared]
     if c["server"] == MEMSTREAM:
         # the library's sources and the core of the wrapper beside server.v
         core = file_names("dut" + memstream.SUFFIX)[0]
@@ -233,8 +237,7 @@ def _simulate(c: dict) -> tuple[list, str]:
     sources.append(os.path.join(RTLLIB, "dotp", "tb", "dotp_weights_tb.sv"))
     with open(os.path.join(sim_dir, "tb.prj"), "w") as f:
         for src in sources:
-            f.write("sv work %s\n" % prj_word(src))
-        f.write("verilog work %s\n" % prj_word(os.path.join(sim_dir, "server.v")))
+            f.write("%s work %s\n" % ("verilog" if src.endswith(".v") else "sv", prj_word(src)))
         f.write("verilog work %s\n" % prj_word(glbl))
     cmd = ["xelab", "-relax", "-prj", "tb.prj", "-L", "unisims_ver"]
     cmd += ["work.dotp_weights_tb", "work.glbl", "-s", "tb", "-R"]
