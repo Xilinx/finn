@@ -65,11 +65,12 @@ Supported Memory Modes
 - **dynamic**
 - **external_mem**
 
-The following diagram illustrates the difference between internal_embedded and internal_decoupled modes (it shows the dot-product layer under its former name):
+The following diagram shows for each memory mode where the weights of the dot-product layer live and how they reach its kernel. Every layer takes its activations on ``in0_V`` and emits on ``out0_V``. In all modes but internal_embedded, the kernel takes its weights as a stream on ``in1_V``, fed by a weight server of finn-rtllib (``memstream``, ``dynamic_load``, ``fetch_weights``) in a block-design hierarchy named after the node, or directly from outside the layer (external).
 
-.. image:: ../img/mem_mode.png
-   :scale: 55%
+.. image:: ../img/mem_mode.*
+   :width: 100%
    :align: center
+   :alt: The five memory modes of the DotProd layer
 
 internal_embedded Mode
 ======================
@@ -78,7 +79,7 @@ In *internal_embedded* mode, the weights are "baked in" to the HLS code of the l
 
 **Implementation**: the kernel object ``finn::Dotp`` of `finn-hlslib <https://github.com/Xilinx/finn-hlslib>`_ (dense or depthwise lanes) with the weights as an argument of its ``execute()``.
 
-**Architecture**: The resulting IP block has an input and output stream (shown in the diagram on the left). FIFOs in the form of Verilog components are connected to these streams.
+**Architecture**: The resulting IP block has only the data input and output streams. FIFOs inserted between the layers connect to these streams.
 
 **Advantages:**
 
@@ -107,7 +108,7 @@ In *internal_decoupled* mode, the dot-product kernel has an additional input on 
 
 **Disadvantages:**
 
-- Slightly higher resource footprint due to additional weight streamer and weight FIFO
+- Slightly higher resource footprint due to the additional weight streamer
 
 external Mode
 =============
