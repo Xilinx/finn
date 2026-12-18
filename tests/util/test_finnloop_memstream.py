@@ -21,6 +21,58 @@ from finn.transformation.fpgadataflow.replace_verilog_relpaths import (
 pytestmark = pytest.mark.util
 
 
+@pytest.fixture
+def emitted_memory(tmp_path):
+    generated = tmp_path / "ip"
+    generated.mkdir()
+    node = helper.make_node(
+        "Crop_rtl",
+        ["x"],
+        ["y"],
+        name="crop",
+        domain="finn.custom_op.fpgadataflow.rtl",
+        backend="fpgadataflow",
+        ipgen_path=str(generated),
+    )
+    model = ModelWrapper(qonnx_make_model(helper.make_graph([node], "model", [], [])))
+    return model, generated / "memory.sv"
+
+
+def test_relative_path_rewrite_changes_only_the_matched_occurrence(emitted_memory):
+    model, source = emitted_memory
+    source.write_text(
+        'parameter LABEL = ".weights.dat";\n' 'initial $readmemh(".weights.dat", mem);\n'
+    )
+    model.transform(ReplaceVerilogRelPaths())
+    text = source.read_text()
+    assert 'parameter LABEL = ".weights.dat";' in text
+    assert f'$readmemh("{source.parent}weights.dat", mem);' in text
+
+
+def test_relative_path_rewrite_keeps_the_remainder_after_one_dot_slash(emitted_memory):
+    model, source = emitted_memory
+    source.write_text('parameter INIT_FILE = ".//a.dat";\n')
+    model.transform(ReplaceVerilogRelPaths())
+    assert source.read_text() == f'parameter INIT_FILE = "{source.parent}//a.dat";\n'
+
+
+def test_relative_path_rewrite_preserves_quoted_comments(emitted_memory):
+    model, source = emitted_memory
+    original = (
+        '// a 3" wide bus\nparameter LINE = "./line.dat";\n'
+        '/* a 3" wide bus */\nparameter BLOCK = "./block.dat";\n'
+    )
+    source.write_text(original)
+    model.transform(ReplaceVerilogRelPaths())
+    expected = (
+        '// a 3" wide bus\n'
+        f'parameter LINE = "{source.parent}/line.dat";\n'
+        '/* a 3" wide bus */\n'
+        f'parameter BLOCK = "{source.parent}/block.dat";\n'
+    )
+    assert source.read_text() == expected
+
+
 @pytest.mark.parametrize("directory", ["café", "build space"])
 def test_requant_loop_references_each_iterations_memory(tmp_path, directory):
     root = tmp_path / directory

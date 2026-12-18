@@ -48,6 +48,7 @@ class ReplaceVerilogRelPaths(Transformation):
         super().__init__()
 
     def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
+        """Rewrite relative string literals, retaining line and block comments."""
         for node in model.graph.node:
             if is_hls_node(node) or is_rtl_node(node):
                 try:
@@ -62,23 +63,30 @@ class ReplaceVerilogRelPaths(Transformation):
                                     fpath = os.path.join(dname, fname)
                                     with open(fpath, "r") as f:
                                         s = f.read()
-                                    # Decode complete literals to identify relative paths,
-                                    # then match and replace their rendered HDL strings.
-                                    pattern = r'(\$readmemh\(\s*)?("(?:\\.|[^"\\])*")'
-                                    for match in re.finditer(pattern, s):
+                                    # Skip comments and replace each complete literal in place.
+                                    pattern = (
+                                        r"//[^\n]*|/\*[\s\S]*?\*/|"
+                                        r'(\$readmemh\(\s*)?("(?:\\.|[^"\\])*")'
+                                    )
+
+                                    def replace_path(match: re.Match[str]) -> str:
+                                        if match.group(2) is None:
+                                            return match.group(0)
                                         literal = match.group(2)[1:-1]
                                         if not literal.startswith("."):
-                                            continue
+                                            return match.group(0)
                                         relative = codecs.escape_decode(literal.encode("utf-8"))[
                                             0
                                         ].decode("utf-8")
                                         if relative.startswith("./"):
-                                            absolute = os.path.join(dname, relative[2:])
+                                            absolute = dname + "/" + relative[2:]
                                         elif match.group(1) and relative.startswith("."):
                                             absolute = dname + relative[1:]
                                         else:
-                                            continue
-                                        s = s.replace(render(relative), render(absolute))
+                                            return match.group(0)
+                                        return (match.group(1) or "") + render(absolute)
+
+                                    s = re.sub(pattern, replace_path, s)
                                     with open(fpath, "w") as f:
                                         f.write(s)
                 except KeyError:
