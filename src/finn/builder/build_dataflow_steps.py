@@ -843,6 +843,7 @@ def step_target_fps_parallelization(model: ModelWrapper, cfg: DataflowBuildConfi
                 target_cycles_per_frame,
                 mvau_wwidth_max=cfg.mvau_wwidth_max,
                 two_pass_relaxation=cfg.folding_two_pass_relaxation,
+                max_dsp_chain=cfg.dotp_max_dsp_chain,
             ),
             apply_to_subgraphs=True,
         )

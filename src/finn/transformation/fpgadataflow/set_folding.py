@@ -53,6 +53,7 @@ from finn.util.fpgadataflow import get_hw_custom_op, is_hls_node, is_rtl_node
 if TYPE_CHECKING:
     from finn.custom_op.fpgadataflow.dotprod import DotProd
     from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
+    from finn.custom_op.fpgadataflow.rtl.dotprod_rtl import DotProd_rtl
     from finn.custom_op.fpgadataflow.shuffle import Shuffle
 
 
@@ -112,6 +113,8 @@ class SetFolding(Transformation):
       <= mvau_wwidth_max (configurable in the SetFolding initializer, defaults
       to 36), taking every divisor of KH*KW*C (dense, G = 1) via the window
       and a width split, then PE until the target is met or max PE reached
+    * with max_dsp_chain set, SIMD of DotProd_rtl also stays within a DSP
+      cascade of that many slices (get_dsp_chain_length)
     * depthwise layers increase PE, then SIMD (every divisor of KH*KW, via
       the window and a width split), then the pixel lanes
 
@@ -127,12 +130,14 @@ class SetFolding(Transformation):
         target_cycles_per_frame: int = 1000,
         mvau_wwidth_max: int | None = 36,
         two_pass_relaxation: bool | None = True,
+        max_dsp_chain: int | None = None,
     ) -> None:
         # None (an unset build option) takes the default
         super().__init__()
         self.target_cycles_per_frame = target_cycles_per_frame
         self.mvau_wwidth_max = 36 if mvau_wwidth_max is None else mvau_wwidth_max
         self.two_pass_relaxation = True if two_pass_relaxation is None else two_pass_relaxation
+        self.max_dsp_chain = max_dsp_chain
 
     def optimize_attribute_val(self, node_inst: HWCustomOp, max_val: int, attr_name: str) -> None:
         node_inst.set_nodeattr(attr_name, 1)
@@ -164,6 +169,12 @@ class SetFolding(Transformation):
         def done() -> bool:
             return node_inst.get_exp_cycles() < self.target_cycles_per_frame
 
+        def chain_too_long() -> bool:
+            if self.max_dsp_chain is None or node_inst.onnx_node.op_type != "DotProd_rtl":
+                return False
+            chain = cast("DotProd_rtl", node_inst).get_dsp_chain_length()
+            return chain > self.max_dsp_chain
+
         def raise_simd(candidates: Iterable[int]) -> None:
             # the last legal SIMD within the weight width that is not too fast
             for simd in candidates:
@@ -171,7 +182,7 @@ class SetFolding(Transformation):
                     break
                 last = node_inst.get_nodeattr("SIMD")
                 node_inst.set_nodeattr("SIMD", simd)
-                if node_inst.get_config_errors():
+                if node_inst.get_config_errors() or chain_too_long():
                     node_inst.set_nodeattr("SIMD", last)
                     break
 
@@ -317,6 +328,7 @@ class SetFolding(Transformation):
                         target_cycles_per_frame=perf_dict["max_cycles"],
                         mvau_wwidth_max=self.mvau_wwidth_max,
                         two_pass_relaxation=False,
+                        max_dsp_chain=self.max_dsp_chain,
                     )
                 )
 

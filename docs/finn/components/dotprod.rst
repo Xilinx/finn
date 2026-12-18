@@ -245,7 +245,10 @@ The legal values depend on the kind, see :ref:`dotprod_folding`.
 ``get_config_errors()`` lists the reasons why a folding cannot be built.
 ``SetFolding`` raises SIMD of a dense layer first (as long as SIMD times the
 weight bit width stays within ``mvau_wwidth_max``), then PE; for a depthwise
-layer it raises PE, then SIMD, then the pixel lanes.
+layer it raises PE, then SIMD, then the pixel lanes. The DSP58 INT8 core sums
+the products of a PE in one DSP cascade of SIMD/3 slices, which has to fit a
+DSP column of the part. ``DataflowBuildConfig.dotp_max_dsp_chain`` caps that
+cascade (``get_dsp_chain_length()``) while ``SetFolding`` raises SIMD.
 
 Several kernel positions per beat (window)
 ------------------------------------------

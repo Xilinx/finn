@@ -671,6 +671,15 @@ class DotProd_rtl(DotProd, RTLBackend):
             return pe * chain
         return -(-pe // num) * dsp_simd
 
+    def get_dsp_chain_length(self, fpgapart: str = "") -> int:
+        """DSP slices of the longest cascade (PCOUT to PCIN): the INT8 chain of
+        SIMD/3 slices (DSP58), 1 for the lane-sliced core, which does not
+        cascade, 0 for the fabric dot products."""
+        if self._fabric():
+            return 0
+        _, is_int8, _, dsp_simd = self._dsp_cores(fpgapart)
+        return (dsp_simd + 2) // 3 if is_int8 else 1
+
     def get_buffer_memories(self, fpgapart: str) -> list[tuple[int, int, str]]:
         """The buffer of the read nest (one memory, or the banks of pixel
         lanes) or the window's row buffers, and the output reorder's."""
