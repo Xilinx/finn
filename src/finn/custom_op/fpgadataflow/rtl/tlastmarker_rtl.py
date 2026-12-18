@@ -98,18 +98,3 @@ class TLastMarker_rtl(HWCustomOp, RTLBackend):
 
     def get_outstream_width(self, ind: int = 0) -> int:
         return cast(int, self.get_nodeattr("StreamWidth"))
-
-    def get_verilog_top_module_intf_names(self) -> dict[str, list[Any]]:
-        intf_names = super().get_verilog_top_module_intf_names()
-        stream_width = self.get_nodeattr("StreamWidth")
-        intf_names["s_axis"] = [("in0_V", stream_width)]
-        intf_names["m_axis"] = [("out0_V", stream_width)]
-        return intf_names
-
-    def get_wrapper_intf_names(self) -> dict[str, list[Any]]:
-        """The wrapper has byte-padded AXI pins, as the template did."""
-        intf_names = self.get_verilog_top_module_intf_names()
-        stream_width = self.get_instream_width_padded()
-        intf_names["s_axis"] = [("in0_V", stream_width)]
-        intf_names["m_axis"] = [("out0_V", stream_width)]
-        return intf_names

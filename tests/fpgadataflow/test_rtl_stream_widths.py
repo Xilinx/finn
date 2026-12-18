@@ -1,0 +1,102 @@
+# Copyright (C) 2026, Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""The stream widths FINN declares for an RTL node are the widths of the pins
+of its generated Verilog tops: the block design connects interfaces by the
+widths in get_verilog_top_module_intf_names, the stitched IP records them, and
+an AXI-Stream carries whole bytes."""
+import pytest
+
+import os
+import re
+from qonnx.custom_op.registry import getCustomOp
+from test_rtl_file_lists import (
+    HELPER_CASES,
+    PART,
+    STREAM_CASES,
+    helper_model,
+    stream_model,
+)
+
+from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
+
+CLK_NS = 5.0
+
+def _top_pins(path):
+    """The TDATA widths of the Verilog top at path, by interface."""
+    with open(path) as f:
+        text = f.read()
+    pins = {}
+    for m in re.finditer(r"\b(?:input|output)\s+(?:\[(\d+):0\]\s+)?(\w+)_(?:TDATA|tdata)\b", text):
+        pins[m.group(2)] = int(m.group(1) or 0) + 1
+    return pins
+
+
+def _ipi_streams(inst):
+    """Every stream connection of the node's block design: each end as (its width
+    at a pin of a generated Verilog top, or as the node declares it at its
+    hierarchy) and the node's declared interfaces with the width at the pin they
+    reach."""
+    name = inst.onnx_node.name
+    code_gen_dir = inst.get_nodeattr("code_gen_dir_ipgen")
+    intf = inst.get_verilog_top_module_intf_names()
+    declared = {n: w for kind in ("s_axis", "m_axis") for n, w in intf[kind]}
+    aximm = {i[0] for i in intf["aximm"]}
+    cmd = inst.code_generation_ipi()
+    cells = {}
+    hierarchy = False
+    for line in cmd:
+        m = re.fullmatch(r"create_bd_cell -type (?:module|hier) -reference (\S+) /?(\S+)", line)
+        if m:
+            cells[m.group(2)] = _top_pins(os.path.join(code_gen_dir, m.group(1) + ".v"))
+        elif re.fullmatch(r"create_bd_cell -type hier /?%s" % re.escape(name), line):
+            hierarchy = True
+
+    def width(end):
+        cell, _, pin = end.rpartition("/")
+        if hierarchy and cell == name:
+            return ("declared", pin, declared.get(pin))
+        return (cell, pin, cells[cell].get(pin))
+
+    edges = []
+    for line in cmd:
+        m = re.fullmatch(
+            r"connect_bd_intf_net \[get_bd_intf_pins /?(\S+)\] \[get_bd_intf_pins /?(\S+)\]", line
+        )
+        if m:
+            edges.append((width(m.group(1)), width(m.group(2))))
+    if not hierarchy:
+        # the node is its Verilog top
+        edges += [(("declared", n, w), (name, n, cells[name].get(n))) for n, w in declared.items()]
+    reached = {e[1] for edge in edges for e in edge if e[0] == "declared"} - aximm
+    return edges, declared, reached
+
+
+def _check_node(inst):
+    edges, declared, reached = _ipi_streams(inst)
+    assert edges, "%s: no stream connections" % inst.onnx_node.name
+    assert reached == set(declared), "declared %s, connected %s" % (declared, reached)
+    for a, b in edges:
+        if a[2] is None and b[2] is None:
+            continue  # an AXI-MM interface
+        assert a[2] == b[2], "%s: %s is %s bits, %s is %s bits" % (
+            inst.onnx_node.name,
+            a[:2],
+            a[2],
+            b[:2],
+            b[2],
+        )
+    for n, w in declared.items():
+        assert w % 8 == 0, "%s declares %s at %d bits, no whole bytes" % (inst.onnx_node.name, n, w)
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.parametrize(
+    "case",
+    STREAM_CASES + HELPER_CASES,
+    ids=[f"{k}-{i}" for i, (k, _) in enumerate(STREAM_CASES + HELPER_CASES)],
+)
+def test_declared_stream_widths_are_the_pins(case):
+    model = stream_model(case) if case in STREAM_CASES else helper_model(case)
+    model = model.transform(PrepareIP(PART, CLK_NS))
+    _check_node(getCustomOp(model.graph.node[0]))
