@@ -561,7 +561,7 @@ def get_hls_synth_intervals(op_inst) -> dict[str, int]:
     """The initiation intervals of an HLS node after synthesis by Vitis HLS, by
     function: every pipelined function's PipelineInitiationInterval, and the
     Interval-max of the top, which for a dataflow top is the interval of its
-    slowest process (as finn-hlslib's tb/ii_check.tcl reads it). Interval-min
+    slowest process (as finn-hlslib's former tb/ii_check.tcl read it). Interval-min
     of a dataflow top is no bound: it reported 1 while processes ran at II = 2.
     PrepareIP and HLSSynthIP must have been run."""
     node_name = op_inst.onnx_node.name

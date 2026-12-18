@@ -11,8 +11,8 @@ The layer is a composition of the libraries underneath it:
   and crop, and the reference executor;
 - ``finn.util.weight_layout`` serves the logical weight matrix of the lowering
   (``get_weight_layout()``): tiles, stream beats, files and server parameters;
-- the backends instantiate the finn-hlslib (``DotProd_hls``) or the kernel
-  library's (``DotProd_rtl``) kernels for this composition;
+- the backends instantiate the HLS (``DotProd_hls``) or the RTL (``DotProd_rtl``)
+  kernels of the kernel library (``finnlib``) for this composition;
 - with several kernel positions per beat (a SIMD of a dense convolution
   that does not divide its channels, SIMD > 1 of a depthwise one), the
   window core (``finn.util.window``) serves the dot products instead of the
@@ -220,7 +220,8 @@ class DotProd(HWCustomOp):
     # Window backend: several kernel positions per beat
 
     def uses_window(self) -> bool:
-        """Whether the window core (finn-rtllib/window, finn-hlslib window())
+        """Whether the window core (shape/window, finn::Window of
+        hls/shape/window.hpp in the kernel library)
         serves the dot products instead of the read nest of input_gen: for a
         dense convolution (G = 1) with a SIMD that does not divide the
         channels C, for a depthwise one with SIMD > 1 kernel taps per beat.
@@ -235,7 +236,7 @@ class DotProd(HWCustomOp):
 
     def use_column_buffers(self, win: Window) -> bool:
         """Whether the column buffers of the backend serve the dense window
-        ``win`` (finn-rtllib colbuf_window, RTL only)."""
+        ``win`` (the library's shape/colbuf_window, RTL only)."""
         return False
 
     def get_window(self) -> Window:

@@ -26,7 +26,8 @@ class Requant_hls(Requant, HLSBackend):
 
     Computes: clip(round(x * scale + bias), min, max)
 
-    Runs finn::Requant of finn-hlslib (function-pipelined).
+    Runs finn::Requant of the kernel library (hls/nonlin/requant.hpp,
+    function-pipelined).
     Scale and bias are embedded as RequantParams in a generated header file.
     """
 

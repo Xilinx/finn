@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Weight servers feeding dotp_axi, with contents packed by finn.util.weight_layout.
 
-Runs ``finn-rtllib/dotp/tb/dotp_weights_tb.sv`` in xsim: memstream (also
+Runs ``linalg/dotp_weights_tb`` of the kernel library in xsim: memstream (also
 pumped), dynamic_load (also TH > 1) and fetch_weights behind an AXI memory
 model (TH = 1 through its local weight buffer, TH > 1 straight into the tile
 buffer of dotp_axi). The wrappers are generated with the parameters the layout

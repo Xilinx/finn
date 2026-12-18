@@ -98,7 +98,7 @@ class UpsampleModel(TreeModel):
 
 @register("UpsampleNearestNeighbour_hls")
 class UpsampleHlsModel(UpsampleModel):
-    #: cycles between output words: finn-hlslib's ``finn::UpsampleNN`` is
+    #: cycles between output words: the kernel library's ``finn::UpsampleNN`` is
     #: free-running (``pipeline II=1 style=frp``), one output word per call
     UPSAMPLE_II = 1
     #: output words between the one that releases a buffer slot and the read of

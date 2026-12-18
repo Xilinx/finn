@@ -36,7 +36,7 @@ from finn.util.data_packing import hls_datatype_str
 
 
 class HWTopK_hls(HWTopK, HLSBackend):
-    """Class that corresponds to finn-hlslib topk function."""
+    """Top-K by finn::TopK of the kernel library (hls/nonlin/topk.hpp)."""
 
     def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)

@@ -1,6 +1,6 @@
 # Copyright (C) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
-"""The HLS weight files of finn.util.weight_layout against finn-hlslib finn::Dotp.
+"""The HLS weight files of finn.util.weight_layout against finn::Dotp of the kernel library.
 
 A small C++ program, compiled with g++ against dotp.hpp and the Vitis HLS
 headers as the cppsim executables are, runs finn::Dotp (dense or depthwise

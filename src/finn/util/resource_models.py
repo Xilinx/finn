@@ -3,7 +3,7 @@
 
 """Resource models for hardware custom ops.
 
-So far this holds the cost/style model for finn-rtllib/fifo/hdl/fifo.sv, mirrored in
+So far this holds the cost/style model for infra/fifo of the kernel library, mirrored in
 Python so the style decision and the estimators share one description of it; further
 op resource models can be added here. W is the padded stream width.
 
@@ -297,7 +297,8 @@ def resolve_memory_style(depth: int, W: int, requested: str) -> str:
 
 
 def resolve_delay_style(depth: int, W: int, requested: str = "auto") -> str:
-    """The storage of a finn-rtllib delay line (delay_line.sv RAM_STYLE_EFF): shift
+    """The storage of a delay line of the kernel library (infra/delay_line,
+    RAM_STYLE_EFF): shift
     registers ("srl") up to 33 slots, LUTRAM up to 257 slots or below 5 bits,
     BRAM beyond."""
     if depth <= 2:

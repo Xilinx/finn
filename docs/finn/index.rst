@@ -18,8 +18,8 @@ What is FINN?
    architectures customized for each network.
    The key components are illustrated in the figure above;
    including tools for training
-   quantized neural networks (Brevitas), the FINN compiler, and the finn-hlslib
-   Vitis HLS library of FPGA components for QNNs.
+   quantized neural networks (Brevitas), the FINN compiler, and its kernel library (``finnlib``)
+   of HLS and RTL FPGA components for QNNs.
    Read more on the `FINN project homepage <https://xilinx.github.io/finn/>`_.
 
 *  The FINN **compiler**, which this Read the Docs website is the documentation for.

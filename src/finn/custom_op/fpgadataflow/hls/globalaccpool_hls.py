@@ -36,7 +36,8 @@ from finn.util.data_packing import hls_datatype_str
 
 
 class GlobalAccPool_hls(GlobalAccPool, HLSBackend):
-    """Class that corresponds to finn-hlslib pool_global function."""
+    """Global accumulation pool by finn::PoolGlobal of the kernel library
+    (hls/nonlin/pool.hpp)."""
 
     def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)

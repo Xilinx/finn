@@ -10,7 +10,7 @@ the modelled engine must equal the reference product of the logical matrix.
 - dotp_axi (RTL): weight beat [PE][SIMD] (TH = 1) or NW beats of WSIMD weights
   collected by dotp_weights_tile and replayed TH times (TH > 1); per channel
   with LANES pixels sharing a beat.
-- finn::Dotp (finn-hlslib): a tensor<TW, PE, SIMD> per beat, or the
+- finn::Dotp (kernel library, HLS): a tensor<TW, PE, SIMD> per beat, or the
   embedded array wgt[tile][pe][simd] with the tile advancing every beat.
 - memstream: one line per beat, two half lines per beat when pumped, AXI-lite
   words of 32 bits.

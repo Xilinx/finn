@@ -156,14 +156,14 @@ class StreamingDataWidthConverter(HWCustomOp):
         context[node.output[0]] = output
 
     def get_exp_cycles(self) -> int:
-        # finn-rtllib's vpc moves one word per cycle on the side with more words,
-        # also for non-integer width ratios.
+        # vpc of the kernel library (shape/vpc) moves one word per cycle
+        # on the side with more words, also for non-integer width ratios.
         num_in_words = int(np.prod(self.get_folded_input_shape()[:-1]))
         num_out_words = int(np.prod(self.get_folded_output_shape()[:-1]))
         return max(num_in_words, num_out_words)
 
     def lut_estimation(self, fpgapart: str) -> int:
-        """Calculates resource estimations for LUTs of finn-rtllib's vpc, which
+        """Calculates resource estimations for LUTs of the library's vpc, which
         dwc_axi instantiates with IBITS-bit input and OBITS-bit output beats.
         vpc works on lanes of G = gcd(IBITS, OBITS) bits, PI = IBITS/G input
         and PO = OBITS/G output lanes:

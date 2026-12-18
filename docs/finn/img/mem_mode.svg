@@ -193,7 +193,7 @@
     <rect class="kernel" x="14" y="38" width="26" height="16" rx="2"/>
     <text x="50" y="50">dot-product kernel (HLS or RTL)</text>
     <rect class="server" x="14" y="64" width="26" height="16" rx="2"/>
-    <text x="50" y="76">weight server (finn-rtllib)</text>
+    <text x="50" y="76">weight server (kernel library)</text>
     <rect class="hier" x="14" y="90" width="26" height="16" rx="3"/>
     <text x="50" y="102">layer hierarchy (block design)</text>
     <rect class="outside" x="14" y="116" width="26" height="16" rx="2"/>

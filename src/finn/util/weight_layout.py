@@ -25,7 +25,7 @@ Conventions (the one place they are stated):
   accumulates the SF beats of one dot product until ``last`` before it starts
   the next. There are ``WMEM = P*NF*SF`` tiles per pass over the matrix.
 - **Elements within a tile.** PE-major: element ``(pe, s)`` is at flat index
-  ``pe*SIMD + s``. This is ``tensor<TW, PE, SIMD>`` of finn-hlslib and
+  ``pe*SIMD + s``. This is ``tensor<TW, PE, SIMD>`` of the kernel library's HLS kernels and
   ``logic [PE-1:0][SIMD-1:0][W-1:0]`` of the RTL.
 - **Element stream.** The flattened tiles in tile order. Every server stores a
   reshaping of this one sequence: memstream lines and stream beats are WSIMD
@@ -353,7 +353,7 @@ class WeightLayout:
         return -(-self.simd * self.elem_bits // 64)
 
     def hls_header(self, w: np.ndarray, name: str = "weights") -> str:
-        """C++ definition of the embedded weights of finn-hlslib finn::Dotp:
+        """C++ definition of the embedded weights of finn::Dotp (kernel library):
         ``name``, indexable as ``name[tile][pe][simd]``, one ROM per PE with
         the SIMD weights of a tile in one word, as the legacy HLS layer stored
         them, so that no ap_uint is wider than SIMD weights.

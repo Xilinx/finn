@@ -1,7 +1,7 @@
 # Copyright (C) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Specification, bank mapping and capacity of the finn-rtllib input_gen with
-parallel taps (``finn-rtllib/input_gen/hdl/input_gen.sv``).
+"""Specification, bank mapping and capacity of the RTL input_gen of the kernel
+library with parallel taps (``shape/input_gen``).
 
 A specification describes a stream reordering: the input delivers ``i``
 consecutive atoms per beat, ``fm`` atoms per frame; the output follows the

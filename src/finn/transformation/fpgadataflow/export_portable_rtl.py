@@ -303,7 +303,7 @@ class ExportPortableRTL(Transformation):
             f.write("portable_rtl/\n")
             f.write("├── rtl/\n")
             f.write("│   ├── src/        # Design source files\n")
-            f.write("│   └── rtllib/     # Shared FINN RTL library modules\n")
+            f.write("│   └── rtllib/     # RTL sources of the kernel library (finnlib)\n")
             f.write("├── data/           # Memory initialization files (.dat)\n")
             if xdc_modules:
                 f.write("├── constraints/    # Module implementation constraints (.xdc)\n")

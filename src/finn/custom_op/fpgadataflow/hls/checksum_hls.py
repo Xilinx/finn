@@ -40,7 +40,8 @@ from finn.util.data_packing import hls_datatype_str
 
 
 class CheckSum_hls(HWCustomOp, HLSBackend):
-    """Checksum over the stream it forwards, on the finn-hlslib checksum kernel."""
+    """Checksum over the stream it forwards, on the checksum kernel of the kernel library
+    (finn::Checksum, hls/infra/checksum.hpp)."""
 
     def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
