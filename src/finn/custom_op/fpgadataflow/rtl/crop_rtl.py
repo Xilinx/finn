@@ -44,6 +44,13 @@ class Crop_rtl(Crop, RTLBackend):
             "CROP_W": self.get_nodeattr("CropWest"),
         }
 
+    def lut_estimation(self, fpgapart: str = "") -> int:
+        """Output register select (two bits per LUT), one LUT per counter bit, handshake."""
+        params = self._get_template_param_dict()
+        width = int(params["FOLD_WIDTH"])
+        counters = sum((int(params[d]) - 1).bit_length() for d in ("H", "W", "CF"))
+        return -(-width // 2) + counters + 8
+
     def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
         rtlsrc = _rtlsrc_dir()
         with open(os.path.join(rtlsrc, "crop_template.v"), "r") as f:
