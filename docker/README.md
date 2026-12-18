@@ -211,8 +211,8 @@ Every directory tree FINN uses that is not Python code is a resource declared in
 `src/finn/resources.toml`, and FINN reaches it by name or kind through
 `finn.resources`, never by a path into a checkout:
 
-- FINN's own trees: `rtllib` (`finn-rtllib/`), `finn-xsi` (`finn_xsi/`) and
-  `qnn-data` (`src/finn/qnn-data/`). They are
+- FINN's own trees: `finn-xsi` (`finn_xsi/`) and `qnn-data`
+  (`src/finn/qnn-data/`). They are
   package data under `finn/_sources`: in a checkout symbolic links to the trees,
   in a wheel the files themselves, so an installed FINN needs no checkout.
 - Fetched trees, each at a Git commit with a content digest: the kernel library
@@ -255,7 +255,7 @@ digest = "sha256:..."         # scripts/update-resource.py --digest DIR of that 
 ```
 
 A package may only add resources; `FINN_RESOURCES_<NAME>=/dir` replaces any
-resource for a session (another finn-hlslib, a fork of finn-rtllib).
+resource for a session (a fork of the kernel library, say).
 
 Every `hls-include` resource is an include directory for HLS C++ simulation and
 IP generation, and every `vivado-boards` resource joins the assembled board

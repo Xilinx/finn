@@ -9,11 +9,6 @@
 # FINN's own trees: package data under finn/_sources (in a checkout, symbolic links
 # to the trees beside the package).
 
-# finn-rtllib: FINN's RTL component library
-[resources.rtllib]
-package = "finn"
-subdir = "_sources/rtllib"
-
 # finn_xsi: the XSim bridge's C++ sources and Python adapter
 [resources.finn-xsi]
 package = "finn"

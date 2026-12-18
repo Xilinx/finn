@@ -350,11 +350,8 @@ def _loop_sources(iteration, output):
                     compile(ast.Expression(node.value), "packaging sources", "eval"), values
                 )
     explicit = []
-    for variable, path in re.findall(
-        r'\$(finn_rtllib|finnlib_rtl)/([^"\n]+)', templates.ip_gen_loop_op
-    ):
-        root = resources.path("rtllib") if variable == "finn_rtllib" else finnlib.rtl_root()
-        explicit.append(str(Path(root, path)))
+    for path in re.findall(r'\$finnlib_rtl/([^"\n]+)', templates.ip_gen_loop_op):
+        explicit.append(str(Path(finnlib.rtl_root(), path)))
     files = explicit + values["sourcefiles"] + values.get("shared", [])
     if "get_wrapper_spec" in FINNLoop.__dict__:
         files += finnlib.rtl_files("infra/loop_control_axi")

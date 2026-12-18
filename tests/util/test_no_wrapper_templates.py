@@ -46,7 +46,7 @@ TEMPLATES = (
 )
 
 #: the trees and files searched, relative to the repository root
-SEARCHED = ("finn-rtllib", "src", "tests", "MANIFEST.in", "pyproject.toml")
+SEARCHED = ("src", "tests", "MANIFEST.in", "pyproject.toml")
 
 
 def _files():

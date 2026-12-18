@@ -128,7 +128,7 @@ def boards(tmp_path, project):
 def test_finn_declares_its_trees_the_kernel_library_and_board_files(project):
     declared = resources.declarations()
     own = {r.name for r in declared.values() if r.package}
-    assert own == {"rtllib", "finn-xsi", "qnn-data"}
+    assert own == {"finn-xsi", "qnn-data"}
     # The kernel library serves HLS headers from its hls directory and RTL from its
     # rtl directory, and is kept whole: the licence at its root comes with every copy.
     library = declared["finnlib"]
@@ -560,10 +560,7 @@ def test_package_sources_are_used_in_place(project, tmp_path, monkeypatch):
 
 def test_finn_trees_are_package_data_in_a_checkout_too():
     """src/finn/_sources links to the checkout's trees, which a wheel carries as files."""
-    for name, tree in (
-        ("rtllib", "finn-rtllib"),
-        ("finn-xsi", "finn_xsi"),
-    ):
+    for name, tree in (("finn-xsi", "finn_xsi"),):
         status = resources.status(name)
         assert status.state == "package"
         # From this checkout (not a wheel installed beside it): the links' targets.

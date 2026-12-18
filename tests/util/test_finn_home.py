@@ -164,9 +164,6 @@ def test_rtl_resources_reach_ipi_tcl_as_one_file_each(library, state, tmp_path, 
     from onnx import helper  # noqa: PLC0415
     from qonnx.custom_op.registry import getCustomOp  # noqa: PLC0415
 
-    rtllib = tmp_path / 'rtl lib $HOME [x] "q"'
-    shutil.copytree(resources.path("rtllib"), rtllib)
-    monkeypatch.setenv("FINN_RESOURCES_RTLLIB", str(rtllib))
     original_library = library
     library = tmp_path / 'kernel lib $HOME [x] "q"'
     shutil.copytree(original_library, library)
@@ -217,7 +214,7 @@ def test_rtl_resources_reach_ipi_tcl_as_one_file_each(library, state, tmp_path, 
     result = tclsh(tmp_path, VIVADO_ADD_FILES + "\n".join(commands))
     files = [Path(f) for f in result.splitlines()]
     assert len(files) == len(commands) and all(f.is_file() for f in files)
-    assert [f.name for f in files if f.is_relative_to(rtllib) or f.is_relative_to(library)] == [
+    assert [f.name for f in files if f.is_relative_to(library)] == [
         # the memstream_axi_ap of the library, as its reader lists it
         "axilite.sv",
         "memstream.sv",
@@ -281,9 +278,6 @@ def test_a_stitched_project_reads_rtl_resources_whole(name, library, state, tmp_
         SpecializeLayers,
     )
 
-    rtllib = tmp_path / name
-    shutil.copytree(resources.path("rtllib"), rtllib)
-    monkeypatch.setenv("FINN_RESOURCES_RTLLIB", str(rtllib))
     original_library = library
     library = tmp_path / ("kernel " + name)
     shutil.copytree(original_library, library)
@@ -341,9 +335,9 @@ def test_a_stitched_project_reads_rtl_resources_whole(name, library, state, tmp_
     )
     result = tclsh(tmp_path, VIVADO_ADD_FILES + repositories + "\n".join(commands))
     paths = [Path(p) for p in result.splitlines()]
-    roots = (rtllib, library, build)
+    roots = (library, build)
     assert [p for p in paths if not any(p.is_relative_to(r) for r in roots)] == []
-    resources_read = [p for p in paths if p.is_relative_to(rtllib) or p.is_relative_to(library)]
+    resources_read = [p for p in paths if p.is_relative_to(library)]
     assert all(p.exists() for p in resources_read)
     assert {"infra", "fifo.sv", "memstream.sv", "dotp.sv", "sim_ctrl.v"} <= {
         p.name for p in resources_read

@@ -7,7 +7,7 @@ A resource is declared in a ``resources.toml`` table with one source:
 
 - ``package`` (and ``subdir``): a directory inside an installed module, used in
   place. FINN's own trees are package data under ``finn/_sources``, in a checkout
-  (symbolic links to finn-rtllib and finn_xsi) as in a wheel.
+  (a symbolic link to finn_xsi) as in a wheel.
 - ``git``, ``commit`` and ``digest``: fetched on first use, verified against the
   digest and cached by it (the kernel library finnlib, Vivado board files).
 
