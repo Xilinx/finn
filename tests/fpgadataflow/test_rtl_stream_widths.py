@@ -10,6 +10,8 @@ import pytest
 import os
 import re
 from qonnx.custom_op.registry import getCustomOp
+from qonnx.transformation.general import GiveUniqueNodeNames
+from test_fpgadataflow_dotprod_stitched import fold, prepare
 from test_rtl_file_lists import (
     HELPER_CASES,
     PART,
@@ -19,6 +21,7 @@ from test_rtl_file_lists import (
 )
 
 from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
+from finn.util.mlo import mlo_set_select_bits
 
 CLK_NS = 5.0
 
@@ -54,6 +57,10 @@ SUBBYTE_CASES = [
     # in a FINNLoop body, in1_V is the set selection of the node's memstream
     for mlo in ({}, dict(rhs_style="input", mlo_max_iter=3))
 ]
+
+# DotProd's weight fetcher, in a FINNLoop body with its layer index stream in_idx0_V
+FETCH_CASES = [("fc", 3), ("fc_subbyte", 300)]
+
 
 def _top_pins(path):
     """The TDATA widths of the Verilog top at path, by interface."""
@@ -133,3 +140,18 @@ def test_declared_stream_widths_are_the_pins(case):
     model = stream_model(case) if case in STREAM_CASES else helper_model(case)
     model = model.transform(PrepareIP(PART, CLK_NS))
     _check_node(getCustomOp(model.graph.node[0]))
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.parametrize("layer, iterations", FETCH_CASES)
+def test_weight_fetcher_index_is_the_loop_index_stream(layer, iterations):
+    model = fold(prepare(layer), layer, "rtl", "external_mem", PART)
+    inst = getCustomOp(model.graph.node[0])
+    inst.set_nodeattr("mlo_max_iter", iterations)
+    model = model.transform(GiveUniqueNodeNames())
+    model = model.transform(PrepareIP(PART, CLK_NS))
+    inst = getCustomOp(model.graph.node[0])
+    _check_node(inst)
+    assert dict(inst.get_verilog_top_module_intf_names()["s_axis"])[
+        "in_idx0_V"
+    ] == mlo_set_select_bits(iterations)

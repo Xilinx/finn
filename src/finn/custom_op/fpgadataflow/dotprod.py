@@ -65,14 +65,19 @@ from finn.util.dotp_lowering import (
     execute,
 )
 from finn.util.memstream import memstream_files
-from finn.util.mlo import DMA_DATA_BITS
+from finn.util.mlo import DMA_DATA_BITS, mlo_set_select_bits
 from finn.util.resource_models import (
     memory_cost,
     resolve_delay_style,
     resolve_memory_style,
 )
 from finn.util.rtl_wrapper import file_names
-from finn.util.weight_layout import WeightLayout, to_hex, write_server_wrapper
+from finn.util.weight_layout import (
+    FETCH_IDX_BITS,
+    WeightLayout,
+    to_hex,
+    write_server_wrapper,
+)
 from finn.util.window import Window
 
 #: mem_modes with a weight stream into the dot-product kernel (in1)
@@ -660,6 +665,13 @@ class DotProd(HWCustomOp):
         """Whether the layer takes ap_clk2x (pumped compute or memory)."""
         return bool(self.get_pumped_memory() or self.get_kernel_clk2x())
 
+    def get_mlo_idx_bits(self) -> int:
+        """Width of the layer index stream in_idx0_V of the weight fetcher
+        (external_mem in a FINNLoop body): the loop's set-select stream, which
+        its stream taps drive; the fetcher's default where the node is in no loop."""
+        mlo_max_iter = self.get_nodeattr("mlo_max_iter")
+        return mlo_set_select_bits(mlo_max_iter) if mlo_max_iter else FETCH_IDX_BITS
+
     def get_verilog_top_module_intf_names(self) -> dict[str, list[Any]]:
         """The interfaces of the layer: in0 and out0; in1 for weights from
         outside (external, dynamic); AXI-lite for runtime-writeable weights in
@@ -679,7 +691,8 @@ class DotProd(HWCustomOp):
         elif mem_mode == "external_mem":
             intf["aximm"].append(("axi_mm", 64))
             if self.get_nodeattr("mlo_max_iter") > 0:
-                intf["s_axis"].append(("in_idx0_V", 32))
+                # the loop's index stream, at the width of its stream taps
+                intf["s_axis"].append(("in_idx0_V", self.get_mlo_idx_bits()))
                 if get_by_name(self.onnx_node.attribute, "address_offset") is not None:
                     intf["ap_none"].append("base_address")
         elif mem_mode == "internal_decoupled" and self.get_nodeattr("runtime_writeable_weights"):
@@ -726,6 +739,7 @@ class DotProd(HWCustomOp):
                 self.get_weight_passes(),
                 n_layers=FETCH_MAX_LAYERS,
                 mlo=self.get_nodeattr("mlo_max_iter") > 0,
+                idx_bits=self.get_mlo_idx_bits(),
                 address_offset=self.get_nodeattr("address_offset"),
                 base_address=get_by_name(self.onnx_node.attribute, "address_offset") is not None,
             )

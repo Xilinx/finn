@@ -543,11 +543,13 @@ class WeightLayout:
         address_offset: int = 0,
         base_address: bool = False,
         data_bits: int = DMA_DATA_BITS,
+        idx_bits: int = FETCH_IDX_BITS,
     ) -> WrapperSpec:
         """The weight fetcher (the kernel library's infra/fetch_weights_axi)
         replaying the matrix n_reps times from external memory over the AXI
         master axi_mm, as the stream out0_V; out_done pulses per completed
-        transfer. With mlo, the layer index comes from the in_idx0_V stream,
+        transfer. With mlo, the layer index comes from the in_idx0_V stream of
+        idx_bits (in a FINNLoop body the width of the loop's index stream),
         otherwise layer 0 is fetched and the wrapper has no index pins; with
         base_address, the external memory base comes from the base_address
         input (DDR), otherwise it is 0 (HBM) and the wrapper has no such pin.
@@ -561,18 +563,19 @@ class WeightLayout:
         else:
             ports.append(Tie("base_address", FETCH_ADDR_BITS))
         if mlo:
-            ports.append(Stream("in_idx0_V", "s_axis_idx", FETCH_IDX_BITS, lowercase=True))
+            ports.append(Stream("in_idx0_V", "s_axis_idx", idx_bits, lowercase=True))
         else:
             ports += [
                 Tie("s_axis_idx_tvalid", 1, 1),
                 Open("s_axis_idx_tready", 1),
-                Tie("s_axis_idx_tdata", FETCH_IDX_BITS),
+                Tie("s_axis_idx_tdata", idx_bits),
             ]
         ports.append(Stream("out0_V", "m_axis_output", self.beat_bits, lowercase=True))
         generics: dict[str, int | bool | Bits] = {
             **self.fetch_weights_params(n_reps, data_bits),
             "N_LAYERS": n_layers,
             "ADDRESS_OFFSET": Bits(address_offset, FETCH_ADDR_BITS),
+            "IDX_BITS": idx_bits,
             "EN_MLO": mlo,
             "HAS_BASE_ADDRESS": base_address,
         }
