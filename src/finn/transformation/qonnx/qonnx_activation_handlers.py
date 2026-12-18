@@ -25,7 +25,10 @@
 # CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+import functools
+import logging
 import numpy as np
+import warnings
 from abc import ABC, abstractmethod
 from numpy.typing import NDArray
 from onnx import NodeProto, TensorProto, helper
@@ -35,6 +38,13 @@ from qonnx.custom_op.registry import getCustomOp
 from typing import Any, cast
 
 np_default_dtype = np.float32
+
+log = logging.getLogger(__name__)
+
+
+@functools.cache
+def _log_once(message: str) -> None:
+    log.warning(message)
 
 
 class QuantActBaseHandler(ABC):
@@ -100,6 +110,33 @@ class QuantActBaseHandler(ABC):
         dtype = q_inst.get_integer_datatype(self._model)
         dtype = dtype.name
         return cast(str, dtype)
+
+    def _threshold_offset(self) -> float:
+        """Position of the thresholds within a quantization step for the rounding
+        mode of the Quant node. MultiThreshold counts x >= threshold: FLOOR is
+        exact at 1, CEIL at 0 except for inputs exactly on a step, and the other
+        modes round ties up at 0.5."""
+        if self._q_node.op_type != "Quant":
+            return 0.5
+        q_inst: Any = getCustomOp(self._q_node)  # qonnx Quant op, no type stub
+        mode = q_inst.get_nodeattr("rounding_mode").upper()
+        name = self._q_node.name or self._q_node.op_type
+        if mode == "FLOOR":
+            return 1.0
+        if mode == "CEIL":
+            warnings.warn(f"{name}: CEIL rounding, an input exactly on a step ends one step up.")
+            return 0.0
+        if mode in ("ROUND", "HALF_EVEN"):
+            # nearly every model has ROUND: logged once, not a Python warning
+            _log_once("Quant with ROUND rounding: the MultiThreshold rounds ties up, not to even.")
+        elif mode == "HALF_UP":
+            if q_inst.get_nodeattr("signed"):
+                warnings.warn(
+                    f"{name}: HALF_UP rounding, negative ties round up, not away from zero."
+                )
+        else:
+            warnings.warn(f"{name}: {mode} rounding is converted as round half up.")
+        return 0.5
 
     def _get_channel_axis(self, tensor_name: str) -> int | None:
         """Determine the channel axis of the Quant node from the SHAPE of its
@@ -447,7 +484,7 @@ class QuantReluHandler(QuantActBaseHandler):
             flat_scale = quant_scale.flatten().astype(np.float64)
             num_scale_channels = flat_scale.shape[0]
             step = np.abs(flat_scale)
-            min_threshold = step / 2
+            min_threshold = step * self._threshold_offset()
             thresholds = np.empty((num_scale_channels, num_thresholds), dtype=np.float64)
             for c in range(num_scale_channels):
                 for t in range(num_thresholds):
@@ -465,7 +502,7 @@ class QuantReluHandler(QuantActBaseHandler):
             flat_scale = quant_scale.flatten().astype(np.float64)
             num_scale_channels = flat_scale.shape[0]
             scale = np.abs(flat_scale)
-            half_scale = scale / 2
+            offset_scale = scale * self._threshold_offset()
             # alpha and lambda
             # from https://pytorch.org/docs/stable/generated/torch.nn.SELU.html
             alpha = 1.6732632423543772848170429916717
@@ -473,7 +510,7 @@ class QuantReluHandler(QuantActBaseHandler):
             thresholds = np.empty((num_scale_channels, num_thresholds), dtype=np.float64)
             for c in range(num_scale_channels):
                 for t in range(num_thresholds):
-                    step = -1.0 + half_scale[c] + scale[c] * t
+                    step = -1.0 + offset_scale[c] + scale[c] * t
                     if step <= 0:
                         thresholds[c][t] = np.log(step / (alpha * selu_scale) + 1)
                     else:
@@ -640,6 +677,7 @@ class QuantIdentityHandler(QuantActBaseHandler):
                 min_threshold -= step
             if not signed:
                 min_threshold = half_step
+            min_threshold += (self._threshold_offset() - 0.5) * step
             for c in range(num_scale_channels):
                 for t in range(num_thresholds):
                     thresholds[c][t] = min_threshold[c] + step[c] * t

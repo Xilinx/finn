@@ -37,6 +37,7 @@ from brevitas.export import export_qonnx
 from importlib import resources
 from onnx import TensorProto, helper
 from pkgutil import get_data
+from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
@@ -46,6 +47,8 @@ from tempfile import TemporaryDirectory
 import finn.core.onnx_exec as oxe
 from finn.builder.build_dataflow_config import DataflowBuildConfig
 from finn.builder.build_dataflow_steps import step_qonnx_to_finn
+from finn.transformation.fpgadataflow.convert_to_hw_layers import InferRequantLayer
+from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.transformation.qonnx.convert_qonnx_to_finn import (
     QONNX_QUANT_OP_TYPES,
     ConvertQONNXtoFINN,
@@ -224,6 +227,50 @@ def test_QONNX_to_FINN_unsupported_channel_axis():
     model = _make_single_quant_model(x, scale, zeropt, bitwidth, 1, 0, "ROUND")
     with pytest.raises(ValueError):
         model.transform(ConvertQONNXtoFINN())
+
+
+#: rounding mode -> position of the MultiThreshold thresholds within a step
+THRESHOLD_OFFSET = {"FLOOR": 1.0, "CEIL": 0.0, "ROUND": 0.5, "HALF_UP": 0.5}
+
+
+@pytest.mark.parametrize("signed", [0, 1])
+@pytest.mark.parametrize("rounding", ["FLOOR", "CEIL", "ROUND", "HALF_UP"])
+@pytest.mark.transform
+def test_QONNX_to_FINN_rounding_mode(rounding, signed):
+    """FLOOR converts exactly, CEIL differs only on exact steps, ROUND and
+    HALF_UP only on ties."""
+    scale, offset = 0.25, THRESHOLD_OFFSET[rounding]
+    z = np.arange(-24, 25) / 4  # exact steps, ties and the quarters between
+    x = (z * scale).astype(np.float32).reshape(1, 1, -1)
+    model = _make_single_quant_model(x, [scale], [0.0], [4.0], signed, 0, rounding)
+    ref = oxe.execute_onnx(model, {"global_in": x})["global_out"].flatten()
+    model = model.transform(ConvertQONNXtoFINN())
+    assert [n.op_type for n in model.graph.node][0] == "MultiThreshold"
+    conv = oxe.execute_onnx(model, {"global_in": x})["global_out"].flatten()
+    lo, hi = (-8, 7) if signed else (0, 15)
+    assert np.array_equal(conv, np.clip(np.floor(z - offset + 1), lo, hi) * scale)
+    special = {"FLOOR": z != z, "CEIL": z == np.round(z)}.get(rounding, z - np.floor(z) == 0.5)
+    assert np.array_equal(conv[~special], ref[~special])
+
+
+@pytest.mark.parametrize("rounding", ["FLOOR", "CEIL", "ROUND"])
+@pytest.mark.fpgadataflow
+def test_QONNX_to_FINN_rounding_mode_requant(rounding):
+    """The thresholds of every rounding mode stay uniform, so the layer becomes a
+    Requant that computes as the MultiThreshold, and as the Quant for FLOOR."""
+    x = np.arange(-128, 128, dtype=np.float32).reshape(1, 1, -1)
+    model = _make_single_quant_model(x, [16.0], [0.0], [4.0], 1, 0, rounding)
+    model.set_tensor_datatype("global_in", DataType["INT8"])
+    ref = oxe.execute_onnx(model, {"global_in": x})["global_out"]
+    model = model.transform(ConvertQONNXtoFINN())
+    conv = oxe.execute_onnx(model, {"global_in": x})["global_out"]
+    model = model.transform(InferRequantLayer()).transform(InferDataTypes())
+    model = model.transform(SpecializeLayers("xczu7ev-ffvc1156-2-e"))
+    assert "Requant_rtl" in [n.op_type for n in model.graph.node]
+    hw = oxe.execute_onnx(model, {"global_in": x})["global_out"]
+    assert np.array_equal(hw, conv)
+    if rounding == "FLOOR":
+        assert np.array_equal(hw, ref)
 
 
 @pytest.mark.transform
