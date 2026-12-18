@@ -457,10 +457,12 @@ def test_fifo_gauge_overflow_sentinel_matches_rtl():
     is exactly the class of bug this guard exists to catch. This parses the two HDL
     sources so any drift trips the test instead of passing quietly.
     """
-    hdl_dir = os.path.join(finnlib.rtl_root(), "infra")
-    with open(os.path.join(hdl_dir, "fifo_gauge.sv")) as f:
+    (gauge_sv,) = finnlib.rtl_files("infra/fifo_gauge")
+    with open(gauge_sv) as f:
         gauge = f.read()
-    with open(os.path.join(hdl_dir, "fifo_axi.sv")) as f:
+    # the library's FIFO top, which carries the gauge reading out
+    (wrapper_sv,) = (f for f in finnlib.rtl_files("infra/fifo_axi") if f.endswith("/fifo_axi.sv"))
+    with open(wrapper_sv) as f:
         wrapper = f.read()
 
     # fifo_gauge.sv reports occupancy on a fixed-width counter and flags overflow when
