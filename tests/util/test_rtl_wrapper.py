@@ -1145,6 +1145,31 @@ def test_thresholding_rtl_wrapper(cfg, addr, set_pin):
     assert pins["out0_V_TDATA"].pin_width == dict(intf["m_axis"])["out0_V"]
 
 
+@pytest.mark.parametrize("threshold_bits, address_bits", [(32, 6), (33, 7), (40, 7), (64, 7)])
+@pytest.mark.parametrize("runtime_writeable", [0, 1])
+@pytest.mark.parametrize("address_pin", ["s_axilite_AWADDR", "s_axilite_ARADDR"])
+def test_thresholding_rtl_axilite_addresses_include_threshold_words(
+    threshold_bits, address_bits, runtime_writeable, address_pin
+):
+    model = _thresholding_model(
+        "Thresholding_rtl",
+        c=4,
+        pe=1,
+        steps=3,
+        idt="INT8",
+        tdt=f"INT{threshold_bits}",
+        odt="UINT2",
+        runtime_writeable_weights=runtime_writeable,
+    )
+    spec = getCustomOp(model.graph.node[0]).get_wrapper_spec(model, "xczu7ev-ffvc1156-2-e")
+    wrapper = emit_wrapper("t0", spec.kernel, spec.generics, spec.ports, spec.sim_generics)
+    pins = {p.pin: p for p in wrapper.pins}
+    # Four channel addresses and three threshold addresses take two bits each;
+    # byte addressing takes two more. A second 32-bit word needs one extra bit.
+    assert pins[address_pin].pin_width == address_bits
+    _check(wrapper)
+
+
 def test_thresholding_hls_axilite_bridge(tmp_path):
     model = _thresholding_model(
         "Thresholding_hls", 6, 2, 15, "INT8", "INT8", "UINT4", runtime_writeable_weights=1

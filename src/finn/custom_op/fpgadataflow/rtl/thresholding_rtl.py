@@ -156,9 +156,15 @@ class Thresholding_rtl(Thresholding, RTLBackend):
         i_bits = idt.bitwidth()
         t_bits = wdt.bitwidth()
         sets = self.get_nodeattr("mlo_max_iter") or 1
-        # Keep the template's set, channel fold, PE, threshold and byte fields.
+        # The top's address includes the set, channel fold, PE, threshold,
+        # 32-bit word within a threshold and byte offset fields.
         addr_width = (
-            _clog2(sets) + _clog2(num_channels // pe) + _clog2(pe) + _clog2(n_thres_steps) + 2
+            _clog2(sets)
+            + _clog2(num_channels // pe)
+            + _clog2(pe)
+            + _clog2(n_thres_steps)
+            + _clog2(1 + (t_bits - 1) // 32)
+            + 2
         )
         set_bits = _clog2(sets) if sets > 2 else 1
         generics = {
