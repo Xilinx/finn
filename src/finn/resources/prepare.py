@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -51,8 +52,23 @@ def board_files() -> str:
                         symlinks=True,
                         ignore=shutil.ignore_patterns(_store.MARKER),
                     )
+                    # The next source's files and the entry's marker go into the tree
+                    _owner_writable(tree)
                 _store.publish(tree, entry, digest)
     return str(entry)
+
+
+def _owner_writable(tree: Path) -> None:
+    """Gives the owner write permission throughout a tree copied from a cache.
+
+    shutil.copytree carries the source's permissions over, its top directory's
+    included, so the copy of a read-only source (a shared cache another user
+    filled) is read-only too."""
+    for path in [tree, *tree.rglob("*")]:
+        if not path.is_symlink():
+            mode = path.stat().st_mode
+            if not mode & stat.S_IWUSR:
+                path.chmod(mode | stat.S_IWUSR)
 
 
 def _board_sources(fetch: bool = True) -> list[tuple[str, Optional[str]]]:
@@ -163,6 +179,8 @@ def golden() -> str:
                 _store.copy_into(
                     output.parent, "the golden reference's sources", source, tree, symlinks=True
                 )
+                # The build writes into the copy (its log, make's outputs)
+                _owner_writable(tree)
                 # The Makefile calls bare `vivado`: the one FINN resolves (a site's wrapper
                 # in FINN_TOOL_DIR_OVERRIDE, say) comes first on its PATH.
                 vivado_dir = os.path.dirname(xilinx_tool("vivado"))
