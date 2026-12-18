@@ -9,8 +9,11 @@ import pytest
 
 import os
 import re
+from onnx import TensorProto, helper
+from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.general import GiveUniqueNodeNames
+from qonnx.util.basic import qonnx_make_model
 from test_fpgadataflow_dotprod_stitched import fold, prepare
 from test_rtl_file_lists import (
     HELPER_CASES,
@@ -24,6 +27,7 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.util.mlo import mlo_set_select_bits
 
 CLK_NS = 5.0
+LOOP = "finn.custom_op.fpgadataflow.rtl"
 
 # Logical widths that are no whole bytes: the pins are padded.
 SUBBYTE_CASES = [
@@ -155,3 +159,88 @@ def test_weight_fetcher_index_is_the_loop_index_stream(layer, iterations):
     assert dict(inst.get_verilog_top_module_intf_names()["s_axis"])[
         "in_idx0_V"
     ] == mlo_set_select_bits(iterations)
+
+
+def _loop(name, iteration, inp, outp, idt="INT4"):
+    """A FINNLoop around a DotProd whose weights the loop's index selects."""
+    dotp = helper.make_node(
+        "DotProd_rtl",
+        ["data", "weights"],
+        ["result"],
+        name=name + "_dotp",
+        domain=LOOP,
+        backend="fpgadataflow",
+        Kind="fc",
+        IFMChannels=16,
+        OFMChannels=16,
+        PE=1,
+        SIMD=1,
+        inputDataType=idt,
+        weightDataType="INT4",
+        outputDataType=idt,
+        mem_mode="external_mem",
+        mlo_max_iter=iteration,
+    )
+    body = helper.make_graph(
+        [dotp],
+        "body",
+        [
+            helper.make_tensor_value_info("data", TensorProto.FLOAT, [1, 16]),
+            helper.make_tensor_value_info("weights", TensorProto.FLOAT, [16, 16]),
+        ],
+        [helper.make_tensor_value_info("result", TensorProto.FLOAT, [1, 16])],
+    )
+    return helper.make_node(
+        "FINNLoop",
+        [inp],
+        [outp],
+        name=name,
+        body=body,
+        iteration=iteration,
+        inputDataType=idt,
+        outputDataType=idt,
+        address_offset=0,
+        domain=LOOP,
+        backend="fpgadataflow",
+    )
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.parametrize("iteration", [3, 300])
+def test_loop_streams_are_declared_at_their_pins(iteration):
+    loops = [_loop("loop_a", iteration, "x", "y"), _loop("loop_b", iteration, "y", "z")]
+    graph = helper.make_graph(
+        loops,
+        "loops",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 16])],
+        [helper.make_tensor_value_info("z", TensorProto.FLOAT, [1, 16])],
+    )
+    model = ModelWrapper(qonnx_make_model(graph))
+    model = model.transform(PrepareIP(PART, CLK_NS))
+    tap_modules = []
+    for node in model.graph.node:
+        inst = getCustomOp(node)
+        inst.generate_hdl_stream_tap()
+        code_gen_dir = inst.get_nodeattr("code_gen_dir_ipgen")
+        shell = _top_pins(os.path.join(code_gen_dir, inst.get_verilog_top_module_name() + ".v"))
+        # the loop's own interfaces (as get_verilog_top_module_intf_names declares
+        # them, which needs the stitched body) are the controller's
+        assert shell["in0_V"] == inst.get_instream_width_padded(0) == 8
+        assert shell["out0_V"] == inst.get_outstream_width_padded(0) == 8
+        # the controller drives the body as the body's first and last node declare it
+        body = inst.get_nodeattr("body")
+        first = getCustomOp(body.graph.node[0]).get_verilog_top_module_intf_names()
+        last = getCustomOp(body.graph.node[-1]).get_verilog_top_module_intf_names()
+        assert shell["m_axis_core_in"] == dict(first["s_axis"])["in0_V"]
+        assert shell["s_axis_core_out"] == dict(last["m_axis"])["out0_V"]
+        # one index width from the controller through the taps to the fetcher
+        taps = sorted(f for f in os.listdir(code_gen_dir) if f.endswith("_stream_tap_wrapper.v"))
+        assert taps == [node.name + "_IN_1_stream_tap_wrapper.v"]
+        tap = _top_pins(os.path.join(code_gen_dir, taps[0]))
+        index = dict(first["s_axis"])["in_idx0_V"]
+        assert index == mlo_set_select_bits(iteration)
+        assert shell["m_axis_core_in_fw_idx"] == shell["s_axis_core_out_fw_idx"] == index
+        assert tap == {"s_axis_0": index, "m_axis_0": index, "m_axis_1": index}
+        tap_modules += [t[: -len(".v")] for t in taps]
+    # each loop is an IP of its own: its taps are modules of their own
+    assert len(set(tap_modules)) == len(tap_modules) == 2
