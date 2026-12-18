@@ -37,12 +37,14 @@ from qonnx.transformation.general import GiveUniqueNodeNames
 from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
 from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
+from test_fpgadataflow_dotprod import fc
 
 import finn.transformation.fpgadataflow.convert_to_hw_layers as to_hw
 from finn.analysis.fpgadataflow.exp_cycles_per_layer import exp_cycles_per_layer
 from finn.transformation.fpgadataflow.create_dataflow_partition import (
     CreateDataflowPartition,
 )
+from finn.transformation.fpgadataflow.infer_dotprod import InferDotProd
 from finn.transformation.fpgadataflow.set_folding import SetFolding
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn_test_helpers import load_test_checkpoint_or_skip
@@ -222,6 +224,26 @@ def test_set_folding_requant_elementwise_softmax(part):
         attr = "SIMD" if node.op_type.startswith("HWSoftmax") else "PE"
         fold = inst.get_nodeattr(attr)
         assert fold > 1 and ishape[-1] % fold == 0, f"{node.name}: {attr}={fold}"
+
+
+# Versal: the DSP58 INT8 core cascades SIMD/3 slices, Zynq UltraScale+: no cascade
+@pytest.mark.parametrize("part", ["xcvc1902-vsva2197-2MP-e-S", "xczu7ev-ffvc1156-2-e"])
+@pytest.mark.fpgadataflow
+def test_set_folding_max_dsp_chain(part):
+    """max_dsp_chain caps SIMD of DotProd_rtl at its DSP cascade, PE makes up for it."""
+    model = fc([4, 300], 32, "INT8", "INT8").transform(InferDotProd())
+    model = model.transform(SpecializeLayers(part))
+    foldings = []
+    for max_dsp_chain in [None, 30]:
+        folded = model.transform(SetFolding(17, mvau_wwidth_max=10000, max_dsp_chain=max_dsp_chain))
+        inst = getCustomOp(folded.get_nodes_by_op_type("DotProd_rtl")[0])
+        assert inst.get_exp_cycles() < 17
+        simd, pe = inst.get_nodeattr("SIMD"), inst.get_nodeattr("PE")
+        foldings.append((simd, pe, inst.get_dsp_chain_length()))
+    if part.startswith("xcvc"):
+        assert foldings == [(300, 8, 100), (75, 32, 25)]
+    else:
+        assert foldings[0] == foldings[1] and foldings[0][2] == 1
 
 
 @pytest.mark.fpgadataflow

@@ -283,6 +283,12 @@ class DataflowBuildConfig(DataClassJsonMixin):
     #: very high performance.
     mvau_wwidth_max: Optional[int] = 36
 
+    #: (Optional) Longest DSP cascade, in DSP slices, that the parallelization
+    #: for target_fps gives a DotProd_rtl layer. Only the DSP58 INT8 dot-product
+    #: core cascades, SIMD/3 slices per PE. A cascade longer than a DSP column
+    #: of the part cannot be placed. Unset: no limit.
+    dotp_max_dsp_chain: Optional[int] = None
+
     #: Widest operand product (weight bits x activation bits) of DotProd layers
     #: that SpecializeLayers puts on fabric dot products (DotProd_rtl with
     #: dotpImpl fabric, compressor trees, no DSPs) when choosing automatically;
