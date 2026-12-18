@@ -29,6 +29,7 @@ from finn.custom_op.fpgadataflow.rtl.elementwise_binary_rtl import (
     ElementwiseMul_rtl,
     ElementwiseSub_rtl,
 )
+from finn.custom_op.fpgadataflow.rtl.finn_loop import FINNLoop
 from finn.custom_op.fpgadataflow.rtl.hwwhere_rtl import HWWhere_rtl
 from finn.custom_op.fpgadataflow.rtl.inner_shuffle_rtl import InnerShuffle_rtl
 from finn.util import finnlib, memstream
@@ -546,8 +547,27 @@ def test_dynamic_loader_spec_matches_the_library_header(
     assert data["m_axis_output_tdata"].top_width == output_bits
 
 
-def test_external_memory_weight_fetcher_preserves_a_64_bit_address_offset(tmp_path: Path) -> None:
-    """The node's external-memory server emits a sized offset above 32 bits."""
+# External-memory address offsets. As an unsized literal, 2^31 is a negative 32-bit
+# integer, sign-extended to 64 bits, and an offset above 32 bits keeps its low 32 bits.
+ADDRESS_OFFSETS = pytest.mark.parametrize(
+    "address_offset",
+    [1 << 31, (1 << 40) + 0x20, 1 << 40],
+    ids=["bit_31", "above_32_bits", "bit_40"],
+)
+
+
+def _rendered_address_offset(core: str) -> tuple[int, int]:
+    """The width and value of the ADDRESS_OFFSET a wrapper's core passes its kernel."""
+    offset = re.search(r"\.ADDRESS_OFFSET\((\d+)'h([0-9a-f]+)\)", core)
+    assert offset is not None, "ADDRESS_OFFSET must be a sized literal"
+    return int(offset[1]), int(offset[2], 16)
+
+
+@ADDRESS_OFFSETS
+def test_external_memory_weight_fetcher_preserves_a_64_bit_address_offset(
+    tmp_path: Path, address_offset: int
+) -> None:
+    """The node's external-memory server emits its offset as given, a sized literal."""
     node = helper.make_node(
         "DotProd_rtl",
         ["inp", "weights"],
@@ -564,15 +584,59 @@ def test_external_memory_weight_fetcher_preserves_a_64_bit_address_offset(tmp_pa
         weightDataType="INT3",
         outputDataType="INT16",
         mem_mode="external_mem",
-        address_offset=1 << 40,
+        address_offset=address_offset,
         code_gen_dir_ipgen=str(tmp_path),
     )
     DotProd_rtl(node).generate_infra_hdl("xczu7ev-ffvc1156-2-e", 5.0)
     core = (tmp_path / "dotprod_0_fetch_weights_wrapper_core.sv").read_text()
-    offset = re.search(r"\.ADDRESS_OFFSET\((\d+)'h([0-9a-f]+)\)", core)
-    assert offset is not None, "ADDRESS_OFFSET must be a sized literal"
-    assert int(offset[1]) == 64
-    assert int(offset[2], 16) == 1 << 40
+    assert _rendered_address_offset(core) == (64, address_offset)
+
+
+@ADDRESS_OFFSETS
+def test_the_loop_controller_preserves_a_64_bit_address_offset(
+    tmp_path: Path, address_offset: int
+) -> None:
+    """The loop's controller emits the offset of its intermediate frames as given."""
+    body = helper.make_graph(
+        [
+            helper.make_node(
+                "DotProd_rtl",
+                ["data", "weights"],
+                ["result"],
+                domain="finn.custom_op.fpgadataflow.rtl",
+                name="dotp",
+                backend="fpgadataflow",
+                Kind="fc",
+                IFMChannels=16,
+                OFMChannels=16,
+                PE=2,
+                SIMD=2,
+                inputDataType="INT8",
+                weightDataType="INT8",
+                outputDataType="INT8",
+            )
+        ],
+        "body",
+        [helper.make_tensor_value_info("data", TensorProto.FLOAT, [1, 16])],
+        [helper.make_tensor_value_info("result", TensorProto.FLOAT, [1, 16])],
+    )
+    node = helper.make_node(
+        "FINNLoop",
+        ["data"],
+        ["result"],
+        domain="finn.custom_op.fpgadataflow.rtl",
+        name="loop",
+        body=body,
+        iteration=3,
+        inputDataType="INT8",
+        outputDataType="INT8",
+        address_offset=address_offset,
+        code_gen_dir_ipgen=str(tmp_path),
+    )
+    model = ModelWrapper(qonnx_make_model(helper.make_graph([node], "model", [], [])))
+    wrapper = FINNLoop(node).generate_wrapper(model, "xc7z020clg400-1", 5.0)
+    core = (tmp_path / (wrapper.top + "_core.sv")).read_text()
+    assert _rendered_address_offset(core) == (64, address_offset)
 
 
 def test_an_axi_master_side_band_signals_and_lower_case_pins():

@@ -64,8 +64,9 @@ from finn.transformation.qonnx.quant_act_to_multithreshold import (
     default_filter_function_generator,
 )
 from finn.transformation.streamline.absorb import AbsorbScalarBiasIntoMultiThreshold
-from finn.util import finnlib
+from finn.util import finnlib, memstream
 from finn.util.basic import get_dsp_block, make_build_dir, pynq_part_map
+from finn.util.rtl_wrapper import file_names
 from finn_test_helpers import assert_midstream_reset, tree_model_test
 
 test_pynq_board = "ZCU104"
@@ -979,9 +980,9 @@ VIVADO_ADD_FILES = """proc add_files {args} {
 )
 @pytest.mark.fpgadataflow
 def test_requant_decoupled_ipi_reads_its_sources_from_the_library(idt, part, tmp_path, monkeypatch):
-    """The block design of a decoupled Requant reads each library source of its
-    core and of its parameter memory streamer from the kernel library, as the
-    library's reader lists them, and nothing else but the node's generated files."""
+    """The block design of a decoupled Requant reads its core's sources and its
+    parameter memory streamer's, each the kernel library's reader list followed by
+    the wrapper the node generates for it, in that order and nothing else."""
     monkeypatch.setenv("FINN_BUILD_DIR", str(tmp_path / "build"))
     model = make_requant_modelwrapper((1, 4, 8), 8, 2, DataType[idt], DataType["INT8"], "rtl")
     model = model.transform(SpecializeLayers(part))
@@ -998,14 +999,24 @@ def test_requant_decoupled_ipi_reads_its_sources_from_the_library(idt, part, tmp
     assert all(os.path.isfile(f) for f in files)
 
     generated = inst.get_nodeattr("code_gen_dir_ipgen")
-    library = [f for f in files if os.path.dirname(f) != generated]
-    root = os.path.realpath(finnlib.rtl_root())
-    assert [f for f in library if not os.path.realpath(f).startswith(root + os.sep)] == []
-    # the core's sources, then the streamer's, each dependencies first
     core = finnlib.rtl_files(inst.get_nodeattr("gen_kernel"))
-    streamer = finnlib.rtl_files("infra/memstream_axi")
-    assert library[: len(core)] == core
-    assert [f for f in library[len(core) :] if f in streamer] == streamer
+    streamer = finnlib.rtl_files(memstream.KERNEL)
+    top = inst.get_nodeattr("gen_top_module")
+    streamer_top = inst.onnx_node.name + "_params" + memstream.SUFFIX
+    # the library's files: the core's reader list, then the streamer's, nothing else
+    assert [f for f in files if os.path.dirname(f) != generated] == core + streamer
+    # the generated files: the core's wrapper and top, then the streamer's, nothing else
+    names = [os.path.basename(f) for f in files if os.path.dirname(f) == generated]
+    assert names == file_names(top) + file_names(streamer_top)
+    # in the order Vivado reads them: each kernel's sources before its wrapper
+    assert files == (
+        core
+        + [os.path.join(generated, f) for f in file_names(top)]
+        + streamer
+        + [os.path.join(generated, f) for f in file_names(streamer_top)]
+    )
+    root = os.path.realpath(finnlib.rtl_root())
+    assert all(os.path.realpath(f).startswith(root + os.sep) for f in core + streamer)
 
 
 @pytest.mark.fpgadataflow
