@@ -423,14 +423,14 @@ class DotProd_hls(DotProd, HLSBackend):
 
     def global_includes(self) -> None:
         lw = self.get_lowering()
-        includes = ['#include "dotp.hpp"', '#include "input_gen.hpp"']
+        includes = ['#include "linalg/dotp.hpp"', '#include "shape/input_gen.hpp"']
         if self.uses_window():
-            includes += ['#include "window.hpp"']
+            includes += ['#include "shape/window.hpp"']
             includes.append(_COLBUF_WINDOW if self.get_window().colbuf else _FRAME_WINDOW)
         if lw.pad.any():
-            includes += ['#include "pad.hpp"', '#include "crop.hpp"']
+            includes += ['#include "shape/pad.hpp"', '#include "shape/crop.hpp"']
         if lw.crop.any():
-            includes.append('#include "crop.hpp"')
+            includes.append('#include "shape/crop.hpp"')
         if self.get_nodeattr("mem_mode") == "internal_embedded":
             includes.append('#include "params.h"')
         if self._wide_weights():

@@ -9,8 +9,6 @@
 !notebooks/
 !tutorials/
 !tests/
-!finn-rtllib/
-!custom_hls/
 !finn_xsi/
 !ci/
 !scripts/

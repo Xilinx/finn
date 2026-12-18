@@ -5,9 +5,11 @@
 Runs ``finn-rtllib/dotp/tb/dotp_weights_tb.sv`` in xsim: memstream (also
 pumped), dynamic_load (also TH > 1) and fetch_weights behind an AXI memory
 model (TH = 1 through its local weight buffer, TH > 1 straight into the tile
-buffer of dotp_axi). The wrappers are generated from their templates with the
-parameters the layout declares, as the DotProd op will. The testbench checks
-the outputs of dotp_axi against its own products of the logical matrix.
+buffer of dotp_axi). The wrappers are generated with the parameters the layout
+declares, as the DotProd op does: the memstream's, the dynamic loader's and
+the weight fetcher's by the wrapper utility around the kernel library's tops.
+The testbench checks the outputs of dotp_axi against its own products of the
+logical matrix.
 
 The mutation cases repack the server contents with a wrong tile order or a
 wrong element order and expect the testbench to fail.
@@ -20,48 +22,23 @@ import os
 import re
 from qonnx.core.datatype import DataType
 
-from finn import resources
+from finn.util import finnlib, memstream
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
-from finn.util.weight_layout import WeightLayout, to_hex
+from finn.util.rtl_wrapper import file_names
+from finn.util.weight_layout import WeightLayout, to_hex, write_server_wrapper
 from finn_test_helpers import prj_word
-
-RTLLIB = resources.path("rtllib")
 
 MEMSTREAM, DYNLOAD, FETCH = 0, 1, 2
 SERVER_NAMES = {MEMSTREAM: "memstream", DYNLOAD: "dynload", FETCH: "fetch"}
 
-DOTP_AXI = [
-    os.path.join(RTLLIB, "dotp", "hdl", name)
-    for name in [
-        "dotp_pkg.sv",
-        "dotp_add_multi.sv",
-        "dotp.sv",
-        "dotp_8sx9_dsp58.sv",
-        "dotp_weights_tile.sv",
-        "dotp_axi.sv",
-    ]
-] + [os.path.join(RTLLIB, "skid", "skid.sv")]
+#: the library's dotp_axi, which dotp_weights_tb drives through the weight servers
+DOTP_AXI = finnlib.rtl_files("linalg/dotp_axi")
+#: the kernel beside whose configuration the testbench is
+KERNEL = "linalg/dotp_weights"
 
-SERVER_SOURCES = {
-    MEMSTREAM: [
-        os.path.join(RTLLIB, "axi", "hdl", "axilite.sv"),
-        os.path.join(RTLLIB, "memstream", "hdl", "memstream.sv"),
-        os.path.join(RTLLIB, "memstream", "hdl", "memstream_axi.sv"),
-    ],
-    DYNLOAD: [
-        os.path.join(RTLLIB, "dwc", "hdl", "vpc.sv"),
-        os.path.join(RTLLIB, "dwc", "hdl", "dwc_axi.sv"),
-        os.path.join(RTLLIB, "dynload", "hdl", "dynamic_load.sv"),
-    ],
-    FETCH: [
-        os.path.join(RTLLIB, "dwc", "hdl", "vpc.sv"),
-        os.path.join(RTLLIB, "fifo", "hdl", "fifo.sv"),
-        os.path.join(RTLLIB, "cdma", "cdma_u", "axi_dma_rd_u.sv"),
-        os.path.join(RTLLIB, "fetch_weights", "local_weight_buffer.sv"),
-        os.path.join(RTLLIB, "fetch_weights", "fetch_weights.sv"),
-    ],
-}
+# the kernel library's memstream_axi_ap and the core of the wrapper: listed by _simulate
+MEMSTREAM_SOURCES: list[str] = []
 
 
 def cfg(server, shape, pe, simd, wbits, th=1, lanes=1, depthwise=False, **kw):
@@ -166,8 +143,9 @@ def _mutate_dynload(mutation: str):
     return mutated
 
 
-def _prepare(c: dict, sim_dir: str) -> dict:
-    """Write the weight files and the server wrapper; return the generics."""
+def _prepare(c: dict, sim_dir: str) -> tuple[dict, list[str]]:
+    """Write the weight files and the server wrapper; return the generics and
+    the server's sources."""
     wdt = DataType["INT%d" % c["wbits"]]
     layout = WeightLayout(
         tuple(c["shape"]), c["pe"], c["simd"], wdt, c["depthwise"], c["th"], c["lanes"]
@@ -198,15 +176,16 @@ def _prepare(c: dict, sim_dir: str) -> dict:
     if c["server"] == MEMSTREAM:
         with open(os.path.join(sim_dir, "init.dat"), "w") as f:
             f.write("\n".join(layout.memstream_init(w, pumped=c["pumped"])) + "\n")
-        layout.write_memstream_wrapper(
-            "dut", os.path.join(sim_dir, "server.v"), "init.dat", pumped=c["pumped"]
-        )
-    elif c["server"] == DYNLOAD:
+        server = os.path.join(sim_dir, "server.v")
+        layout.write_memstream_wrapper("dut", server, "init.dat", pumped=c["pumped"])
+        return generics, MEMSTREAM_SOURCES + [server]
+    if c["server"] == DYNLOAD:
         words = layout.dynload_words(w)
         with open(os.path.join(sim_dir, "dyn.dat"), "w") as f:
             f.write("\n".join(to_hex(words, layout.dynload_bits)) + "\n")
         generics["DYN_BEATS"] = len(words)
-        layout.write_dynload_wrapper("dut", os.path.join(sim_dir, "server.v"), passes)
+        spec = layout.dynload_wrapper_spec(passes)
+        wrapper = write_server_wrapper("dut_dynamic_load_wrapper", spec, sim_dir)
     else:
         data_bits = c["data_bits"]
         # layer 0 holds other weights: layer 1 is only right at its offset
@@ -216,23 +195,29 @@ def _prepare(c: dict, sim_dir: str) -> dict:
             f.write("\n".join(to_hex(words, data_bits)) + "\n")
         generics["DATA_BITS"] = data_bits
         generics["DDR_WORDS"] = len(words)
-        layout.write_fetch_weights_wrapper(
-            "dut", os.path.join(sim_dir, "server.v"), passes, 2, mlo=True, data_bits=data_bits
-        )
-    return generics
+        spec = layout.fetch_weights_wrapper_spec(passes, 2, mlo=True, data_bits=data_bits)
+        wrapper = write_server_wrapper("dut_fetch_weights_wrapper", spec, sim_dir)
+    server = [os.path.join(sim_dir, f) for f in wrapper.files]
+    return generics, finnlib.rtl_files(spec.kernel) + server
 
 
 def _simulate(c: dict) -> tuple[list, str]:
     """Run the testbench; return its RESULT lines and the log."""
     sim_dir = make_build_dir("dotp_weights_tb_")
-    generics = _prepare(c, sim_dir)
+    generics, server = _prepare(c, sim_dir)
     glbl = os.path.join(os.environ["XILINX_VIVADO"], "data/verilog/src/glbl.v")
-    sources = DOTP_AXI + SERVER_SOURCES[c["server"]]
-    sources.append(os.path.join(RTLLIB, "dotp", "tb", "dotp_weights_tb.sv"))
+    # one definition per module: a source of dotp_axi is not read again for the server
+    shared = {os.path.basename(src) for src in DOTP_AXI}
+    sources = DOTP_AXI + [src for src in server if os.path.basename(src) not in shared]
+    if c["server"] == MEMSTREAM:
+        # the library's sources and the core of the wrapper beside server.v
+        core = file_names("dut" + memstream.SUFFIX)[0]
+        sources += finnlib.rtl_files(memstream.KERNEL) + [os.path.join(sim_dir, core)]
+    sources.append(os.path.join(finnlib.kernel_dir(KERNEL), "dotp_weights_tb.sv"))
     with open(os.path.join(sim_dir, "tb.prj"), "w") as f:
         for src in sources:
-            f.write("sv work %s\n" % prj_word(src))
-        f.write("verilog work %s\n" % prj_word(os.path.join(sim_dir, "server.v")))
+            lang = {".v": "verilog", ".vhdl": "vhdl2019"}.get(os.path.splitext(src)[1], "sv")
+            f.write("%s work %s\n" % (lang, prj_word(src)))
         f.write("verilog work %s\n" % prj_word(glbl))
     cmd = ["xelab", "-relax", "-prj", "tb.prj", "-L", "unisims_ver"]
     cmd += ["work.dotp_weights_tb", "work.glbl", "-s", "tb", "-R"]

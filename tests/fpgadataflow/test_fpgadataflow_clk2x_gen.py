@@ -38,7 +38,6 @@ import finn.builder.build_dataflow_steps as build_steps
 import finn.core.onnx_exec as oxe
 import finn.transformation.fpgadataflow.set_fifo_depths as set_fifo_depths
 import finn.util.rtlsim as rtlsim
-from finn import resources
 from finn.transformation.fpgadataflow import templates
 from finn.transformation.fpgadataflow.alveo_build import PrepareForLinking, VitisLink
 from finn.transformation.fpgadataflow.create_dataflow_partition import (
@@ -53,6 +52,7 @@ from finn.transformation.fpgadataflow.make_pynq_proj import PYNQBuild
 from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.set_fifo_depths import InsertAndSetFIFODepths
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
+from finn.util import finnlib
 from finn.util.basic import (
     make_build_dir,
     robust_rmtree,
@@ -70,7 +70,8 @@ from finn_test_helpers import (
 )
 
 parts = {"versal": "xcvc1902-vsva2197-2MP-e-S", "zu3": "xczu3eg-sfvc784-2-e"}
-CLK2X_GEN_TCL = resources.join("rtllib", "clk2x_gen/clk2x_gen.tcl")
+# the library keeps the clock generator beside the clock domain's configuration
+CLK2X_GEN_TCL = os.path.join(finnlib.kernel_dir("infra/clk2x_domain"), "clk2x_gen.tcl")
 
 
 def run_vivado_tcl(tcl, prefix, files={}):
@@ -622,7 +623,7 @@ def test_clk2x_gen_only_for_outer_ips():
 def test_clk2x_gen_gates_axi_lite_and_mm():
     """The external AXI-Lite and AXI-MM interfaces accept and issue no handshakes
     until the design leaves reset (MMCM lock), also when ap_rst_n is asserted
-    again, and work afterwards (finn-rtllib/clk2x_gen/tb/clk2x_gate_tb.sv)."""
+    again, and work afterwards (data/clk2x_gate_tb.sv)."""
     fpgapart = parts["zu3"]
     clk_ns = 10
     model = make_pumped_chain_model()
@@ -646,7 +647,7 @@ def test_clk2x_gen_gates_axi_lite_and_mm():
     assert [n for n, _ in ifnames["aximm"]] == ["m_axi_gmem0", "m_axi_gmem1"]
 
     srcs = verilog_sources(model.get_metadata_prop("vivado_stitch_proj"))
-    tb = resources.join("rtllib", "clk2x_gen/tb/clk2x_gate_tb.sv")
+    tb = os.path.join(os.path.dirname(__file__), "data", "clk2x_gate_tb.sv")
     sim_dir = make_build_dir("clk2x_gate_tb_")
     with open(sim_dir + "/tb.prj", "w") as f:
         for src in srcs + [tb]:

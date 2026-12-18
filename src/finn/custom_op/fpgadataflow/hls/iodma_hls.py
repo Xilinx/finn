@@ -194,7 +194,7 @@ class IODMA_hls(HWCustomOp, HLSBackend):
         return ovalues
 
     def global_includes(self) -> None:
-        self.code_gen_dict["$GLOBALS$"] = ['#include "dma.hpp"', '#include "tensor.hpp"']
+        self.code_gen_dict["$GLOBALS$"] = ['#include "infra/dma.hpp"', '#include "tensor.hpp"']
 
     def defines(self, var: str) -> None:
         itype_bits = self.get_input_datatype().bitwidth()

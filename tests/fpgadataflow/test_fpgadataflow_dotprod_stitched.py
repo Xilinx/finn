@@ -44,6 +44,7 @@ from finn.transformation.fpgadataflow.insert_iodma import InsertIODMA
 from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.util.basic import make_build_dir
+from finn.util.data_packing import weight_stream_to_memory_image
 
 
 def isolate(model: ModelWrapper) -> ModelWrapper:
@@ -404,3 +405,8 @@ def test_dotprod_weight_iodma() -> None:
     image = model.get_initializer(wdma.input[0])
     assert image.shape == (layout.beats, layout.wsimd)
     assert np.array_equal(image, inst.get_iodma_weight_image(w))
+    # the IODMA reads the memory image of the pass, each beat padded to bytes
+    dma = getCustomOp(wdma)
+    dma_bits = int(np.prod(dma.get_normal_input_shape())) * dma.get_input_datatype().bitwidth()
+    mem = weight_stream_to_memory_image(image, inst.get_input_datatype(1))
+    assert dma_bits == 8 * len(mem)

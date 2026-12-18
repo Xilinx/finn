@@ -27,22 +27,19 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 import numpy as np
-import os
 from onnx import GraphProto
 from qonnx.core.modelwrapper import ModelWrapper
 from typing import Any
 
-from finn import resources
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
 from finn.custom_op.fpgadataflow.streamingdatawidthconverter import (
     StreamingDataWidthConverter,
 )
-from finn.util.basic import tcl_list
+from finn.util.rtl_wrapper import Stream, WrapperSpec
 
 
 class StreamingDataWidthConverter_rtl(StreamingDataWidthConverter, RTLBackend):
-    """Class that corresponds to finn-rtllib datawidth converter
-    module."""
+    """RTL data width converter using the kernel library's AXI top."""
 
     def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {}
@@ -57,67 +54,16 @@ class StreamingDataWidthConverter_rtl(StreamingDataWidthConverter, RTLBackend):
         elif mode == "rtlsim":
             RTLBackend.execute_node(self, context, graph)
 
-    def get_template_values(self) -> dict[str, int | str]:
-        topname = self.get_verilog_top_module_name()
+    def get_wrapper_spec(
+        self, model: ModelWrapper, fpgapart: str, clk: float | None = None
+    ) -> WrapperSpec:
         ibits = self.get_instream_width()
         obits = self.get_outstream_width()
-        code_gen_dict: dict[str, int | str] = {
-            "IBITS": int(ibits),
-            "OBITS": int(obits),
-            "TOP_MODULE_NAME": topname,
-        }
-        return code_gen_dict
-
-    def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
-        rtlsrc = resources.join("rtllib", "dwc/hdl")
-        template_path = rtlsrc + "/dwc_template.v"
-        code_gen_dict = self.get_template_values()
-        # save top module name so we can refer to it after this node has been renamed
-        # (e.g. by GiveUniqueNodeNames(prefix) during MakeZynqProject)
-        self.set_nodeattr("gen_top_module", self.get_verilog_top_module_name())
-
-        # apply code generation to templates
-        code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-        with open(template_path, "r") as f:
-            template = f.read()
-        for key_name in code_gen_dict:
-            key = "$%s$" % key_name
-            template = template.replace(key, str(code_gen_dict[key_name]))
-
-        with open(
-            os.path.join(code_gen_dir, self.get_verilog_top_module_name() + ".v"),
-            "w",
-        ) as f:
-            f.write(template)
-
-        # set ipgen_path and ip_path so that HLS-Synth transformation
-        # and stich_ip transformation do not complain
-        self.set_nodeattr("ipgen_path", code_gen_dir)
-        self.set_nodeattr("ip_path", code_gen_dir)
-
-    def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
-        if abspath:
-            code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen") + "/"
-            rtllib_dir = resources.join("rtllib", "dwc/hdl/")
-        else:
-            code_gen_dir = ""
-            rtllib_dir = ""
-
-        verilog_files = [
-            rtllib_dir + "dwc_axi.sv",
-            rtllib_dir + "vpc.sv",
-            code_gen_dir + self.get_nodeattr("gen_top_module") + ".v",
-        ]
-
-        return verilog_files
-
-    def code_generation_ipi(self) -> list[str]:
-        """Constructs and returns the TCL for node instantiation in Vivado IPI."""
-        cmd = []
-        for f in self.get_rtl_file_list(abspath=True):
-            cmd.append("add_files -norecurse %s" % tcl_list(f))
-        cmd.append(
-            "create_bd_cell -type module -reference %s %s"
-            % (self.get_nodeattr("gen_top_module"), self.onnx_node.name)
+        return WrapperSpec(
+            "shape/dwc_axi",
+            {"IBITS": ibits, "OBITS": obits},
+            [
+                Stream("in0_V", "s_axis", ibits, top_width=self.get_instream_width_padded()),
+                Stream("out0_V", "m_axis", obits, top_width=self.get_outstream_width_padded()),
+            ],
         )
-        return cmd

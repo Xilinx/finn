@@ -21,8 +21,9 @@ pytestmark = pytest.mark.util
     os.environ.get("FINN_TEST_DOCKER_ENVIRONMENT") != "1", reason="opt-in Docker environment"
 )
 def test_routed_hls_tcl_uses_host_visible_library(tmp_path, monkeypatch):
-    """A farm-routed HLS job runs outside Docker: the Tcl must name an hlslib
-    copy in host-visible state, fetched without network access."""
+    """A farm-routed HLS job runs outside Docker: the Tcl must name a copy of the
+    kernel library's HLS headers in host-visible state, fetched without network
+    access."""
     for name in list(os.environ):
         if name.startswith("FINN_RESOURCES_"):
             monkeypatch.delenv(name)
@@ -64,4 +65,4 @@ subprocess.run(['make', '--version'], check=True)
     library = Path(line.split('"')[1])
     assert library.is_relative_to(home / "resources")
     # This process is outside Docker, as a routed farm invocation would be.
-    assert (library / "dotp.hpp").is_file()
+    assert (library / "linalg/dotp.hpp").is_file()

@@ -49,7 +49,7 @@ class StreamingSplit_hls(StreamingSplit, HLSBackend):
         HLSBackend.execute_node(self, context, graph)
 
     def global_includes(self) -> None:
-        self.code_gen_dict["$GLOBALS$"] = ['#include "split.hpp"']
+        self.code_gen_dict["$GLOBALS$"] = ['#include "shape/split.hpp"']
 
     def defines(self, var: str) -> None:
         self.code_gen_dict["$DEFINES$"] = []

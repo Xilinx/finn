@@ -154,17 +154,35 @@ def _external_weight_driver_image(pe, simd, wdt, impl, w=None, idt="INT8"):
     width = inst.get_kernel_instream_width(1)
     stimulus = npy_to_rtlsim_input(inst.get_weight_stream(w), w_dtype, width)
 
-    driver_dir = _make_driver(model)
+    model = _make_driver(model)
+    driver_dir = model.get_metadata_prop("pynq_driver_dir")
     rt_dir = os.path.join(driver_dir, "weights", "runtime_weights")
     (npy_file,) = [f for f in os.listdir(rt_dir) if f.endswith(".npy")]
     image = np.load(os.path.join(rt_dir, npy_file))
     robust_rmtree(driver_dir)
-    return image, stimulus, width
+    return image, stimulus, width, _weight_iodma_pass_bytes(model)
 
 
-def _make_driver(model: ModelWrapper) -> str:
+def _weight_iodma_pass_bytes(model: ModelWrapper) -> int:
+    """The bytes the weight IODMA (burst mode wrap) of the partitioned model
+    reads per pass, NumBytes of its kernel: the whole words of its AXI-MM
+    interface in its transfer."""
+    (dma,) = [
+        getCustomOp(body.graph.node[0])
+        for body in (ModelWrapper(getCustomOp(n).get_nodeattr("model")) for n in model.graph.node)
+        if body.graph.node[0].op_type == "IODMA_hls"
+        and getCustomOp(body.graph.node[0]).get_nodeattr("burstMode") == "wrap"
+    ]
+    num_bits = int(np.prod(dma.get_normal_input_shape())) * dma.get_input_datatype().bitwidth()
+    word_bits = dma.get_nodeattr("intfWidth")
+    assert num_bits % word_bits == 0, "the IODMA moves whole words"
+    return num_bits // 8
+
+
+def _make_driver(model: ModelWrapper) -> ModelWrapper:
     """Run the passes of PYNQBuild that need no tools, then MakePYNQDriver;
-    returns the driver directory."""
+    returns the partitioned model, the driver directory in its metadata
+    property pynq_driver_dir."""
     # shallow FIFOs too, so that a FIFO sits between the weight IODMA and the DotProd
     part = "xczu7ev-ffvc1156-2-e"
     model = model.transform(InferDataLayouts())
@@ -186,16 +204,17 @@ def _make_driver(model: ModelWrapper) -> str:
         body = body.transform(GiveUniqueNodeNames(node.name + "_"))
         body.save(sdp.get_nodeattr("model"))
         sdp.set_nodeattr("instance_name", node.name)
-    model = model.transform(MakePYNQDriver("pynq-iodma"))
-    return model.get_metadata_prop("pynq_driver_dir")
+    return model.transform(MakePYNQDriver("pynq-iodma"))
 
 
-def _assert_image_is_stream(image, stimulus, width):
+def _assert_image_is_stream(image, stimulus, width, dma_bytes):
     """Read the image as the weight IODMA delivers it (each beat padded to
     whole bytes, the lowest address first, the first byte in the least
     significant bits) and compare it with the stimulus: one pass of the
-    stream, which the IODMA replays."""
+    stream, which the IODMA replays, reading dma_bytes per pass."""
     assert image.dtype == np.uint8 and image.ndim == 1
+    # the IODMA replays exactly the image the driver allocates and fills
+    assert dma_bytes == len(image)
     stride = roundup_to_integer_multiple(width, 8) // 8
     assert len(image) % stride == 0
     words = [
@@ -209,35 +228,27 @@ def _assert_image_is_stream(image, stimulus, width):
 
 @pytest.mark.fpgadataflow
 @pytest.mark.parametrize("impl", ["hls", "rtl"])
-@pytest.mark.parametrize("wdt", ["INT2", "INT4"])
-@pytest.mark.parametrize("pe,simd", [(1, 4), (2, 2), (4, 1), (4, 2), (4, 4)])
+@pytest.mark.parametrize("wdt", ["INT2", "INT3", "INT4", "INT5"])
+@pytest.mark.parametrize("pe,simd", [(1, 1), (2, 1), (1, 4), (2, 2), (4, 1), (4, 2), (4, 4)])
 def test_make_pynq_driver_external_weight_image_is_weight_stream(pe, simd, wdt, impl):
     """The image the driver writes for the weight IODMA of a DotProd with
     external weights, read from memory as the IODMA delivers it (each beat
     padded to whole bytes, the lowest address first, the first byte in the
     least significant bits), holds the words the DotProd receives in
-    simulation: npy_to_rtlsim_input of get_weight_stream."""
-    image, stimulus, width = _external_weight_driver_image(pe, simd, wdt, impl)
-    _assert_image_is_stream(image, stimulus, width)
+    simulation: npy_to_rtlsim_input of get_weight_stream. The IODMA reads the
+    whole image per pass, also for beats that are not whole bytes (e.g. 2, 12
+    or 20 bits)."""
+    image, stimulus, width, dma_bytes = _external_weight_driver_image(pe, simd, wdt, impl)
+    _assert_image_is_stream(image, stimulus, width, dma_bytes)
 
 
 @pytest.mark.fpgadataflow
 def test_make_pynq_driver_external_weight_image_keeps_uint64():
     """UINT64 weights above the int64 range keep all their bits in the image."""
     w = np.tile(np.array([0, 1, 2**63, 3 * 2**62], dtype=np.float32), (4, 1))
-    image, stimulus, width = _external_weight_driver_image(1, 1, "UINT64", "hls", w)
-    _assert_image_is_stream(image, stimulus, width)
+    image, stimulus, width, dma_bytes = _external_weight_driver_image(1, 1, "UINT64", "hls", w)
+    _assert_image_is_stream(image, stimulus, width, dma_bytes)
     assert {3 * 2**62, 2**63} <= set(stimulus)
-
-
-@pytest.mark.fpgadataflow
-@pytest.mark.parametrize("pe,simd,wdt", [(1, 1, "INT2"), (2, 1, "INT2"), (1, 1, "INT4")])
-def test_make_pynq_driver_external_weight_beats_not_whole_bytes(pe, simd, wdt):
-    """Weight beats narrower than a byte would be padded to a byte in the image
-    while the weight IODMA moves the weights' logical bits, so it would replay
-    a short pass: the driver refuses to write such an image."""
-    with pytest.raises(ValueError, match="not a whole number of bytes"):
-        _external_weight_driver_image(pe, simd, wdt, "hls")
 
 
 def _load_driver_base(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
@@ -316,7 +327,7 @@ def test_make_pynq_driver_external_weight_passes(th):
     assert inst.get_config_errors() == []
     assert inst.get_weight_passes() == 4 // th
 
-    driver_dir = _make_driver(model)
+    driver_dir = _make_driver(model).get_metadata_prop("pynq_driver_dir")
     with open(os.path.join(driver_dir, "driver.py")) as f:
         driver = f.read()
     robust_rmtree(driver_dir)
@@ -332,5 +343,7 @@ def test_make_pynq_driver_external_weight_image_xnor(pe, simd, impl):
     """An XNOR popcount streams its weights as BIPOLAR (+-1, one bit each)
     while its weight tensor holds them in the BINARY encoding: the driver packs
     the image in the datatype of the stream, as the layer reads it."""
-    image, stimulus, width = _external_weight_driver_image(pe, simd, "BIPOLAR", impl, idt="BIPOLAR")
-    _assert_image_is_stream(image, stimulus, width)
+    image, stimulus, width, dma_bytes = _external_weight_driver_image(
+        pe, simd, "BIPOLAR", impl, idt="BIPOLAR"
+    )
+    _assert_image_is_stream(image, stimulus, width, dma_bytes)

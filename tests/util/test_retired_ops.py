@@ -20,7 +20,7 @@ pytestmark = pytest.mark.util
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 #: Directories (and files) scanned, relative to the repository root
-SCANNED = ["src", "finn-rtllib", "finn_xsi", "tests", "docs", "notebooks", "tutorials", "README.md"]
+SCANNED = ["src", "finn_xsi", "tests", "docs", "notebooks", "tutorials", "README.md"]
 
 #: The retired names: op types and their backends, inference transformations,
 #: the RTL modules and testbenches, and the sliding window generator's short name

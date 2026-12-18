@@ -195,12 +195,16 @@ class InsertAndSetFIFODepths(Transformation):
     :parameter cfg_n_inferences: How many inferences to use to determine FIFO sizes.
     :parameter debug_log_dir: Path for FIFO logs for the FIFO sizing sim. None means off.
     :parameter debug_log_prefix: The prefix to use for FIFO log filenames on the
-        filesystem.
+        filesystem. A FIFO whose name starts with it already (see node_name_prefix)
+        keeps its name as log filename.
     :parameter fifo_log_verbose: Whether to enrich FIFO log output.
         False (default): <data_in>. True: <data> <direction> <cycle>
     :parameter fifo_log_flush_cycles: How many simulated cycles to wait before
         flushing the logs to disk. 0 disables periodic flushing.
         Higher = better performance.
+    :parameter node_name_prefix: The prefix of all node names, e.g. the enclosing
+        FINNLoop's name in a loop body. The nodes inserted here have their code
+        generated under these names, which are their module names in the design.
 
     Assumed input graph properties:
 
@@ -238,6 +242,7 @@ class InsertAndSetFIFODepths(Transformation):
         debug_log_prefix: str = "",
         fifo_log_verbose: bool = False,
         fifo_log_flush_cycles: int = 10000,
+        node_name_prefix: str = "",
     ) -> None:
         super().__init__()
         self.fpgapart = fpgapart
@@ -251,9 +256,10 @@ class InsertAndSetFIFODepths(Transformation):
         self.debug_log_prefix = debug_log_prefix
         self.fifo_log_verbose = fifo_log_verbose
         self.fifo_log_flush_cycles = fifo_log_flush_cycles
+        self.node_name_prefix = node_name_prefix
 
     def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
-        model = model.transform(GiveUniqueNodeNames())
+        model = model.transform(GiveUniqueNodeNames(self.node_name_prefix))
         model = model.transform(GiveReadableTensorNames())
         for x in model.graph.node:
             if x.op_type == "FINNLoop":
@@ -388,7 +394,10 @@ class InsertAndSetFIFODepths(Transformation):
         model = model.transform(InsertDWC())
         model = model.transform(InsertFIFO(create_shallow_fifos=True))
         model = model.transform(SpecializeLayers(self.fpgapart))
-        model = model.transform(GiveUniqueNodeNames())
+        # the code generated below keeps these names as module names, also for the
+        # DWCs no later step regenerates: within a loop body, they must carry the
+        # loop's prefix to be unique in the whole design
+        model = model.transform(GiveUniqueNodeNames(self.node_name_prefix))
         model = model.transform(GiveReadableTensorNames())
 
         # gather FIFO names, check they are of expected depth
@@ -405,9 +414,10 @@ class InsertAndSetFIFODepths(Transformation):
         if self.debug_log_dir is not None:
             os.makedirs(os.path.abspath(self.debug_log_dir), exist_ok=True)
             for node in model.get_nodes_by_op_type("StreamingFIFO_rtl"):
-                log_path = os.path.abspath(
-                    os.path.join(self.debug_log_dir, self.debug_log_prefix + node.name + ".log")
-                )
+                log_name = node.name
+                if not log_name.startswith(self.debug_log_prefix):
+                    log_name = self.debug_log_prefix + log_name
+                log_path = os.path.abspath(os.path.join(self.debug_log_dir, log_name + ".log"))
                 set_fifo_debug_log(
                     get_hw_custom_op(node),
                     log_path,
