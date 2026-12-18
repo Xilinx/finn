@@ -252,6 +252,11 @@ def test_fpgadataflow_ipstitch_do_stitch(mem_mode):
     assert ret.get("BRAM_18K", 0) == 0
     assert ret.get("BRAM_36K", 0) == 0
     assert ret["fmax_mhz"] > 100
+    # the per-block reports after synthesis and after routing list every layer
+    for rpt in ("finn_design_partition_util.rpt", "ooc_utilization_hier.rpt"):
+        with open(os.path.join(vivado_stitch_proj_dir, rpt)) as f:
+            text = f.read()
+        assert all(node.name in text for node in model.graph.node), rpt
 
     model.save(ip_stitch_model_dir + "/test_fpgadataflow_ip_stitch_%s.onnx" % mem_mode)
 
