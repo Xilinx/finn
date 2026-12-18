@@ -39,6 +39,8 @@ from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
 from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
 
+from finn.builder.build_dataflow_config import DataflowBuildConfig
+from finn.builder.build_dataflow_steps import step_convert_to_hw
 from finn.core.onnx_exec import execute_onnx
 from finn.transformation.fpgadataflow.compile_cppsim import CompileCppSim
 from finn.transformation.fpgadataflow.convert_to_hw_layers import (
@@ -689,3 +691,28 @@ def test_fpgadataflow_analytical_characterization_elementwise_binary_rtl(
         volume_const,
         length_const,
     ), "characterized TAV does not match RTLsim'd one!"
+
+
+@pytest.mark.fpgadataflow
+def test_convert_to_hw_keeps_output_dequant_off_chip(tmp_path):
+    shape = [1, 4, 4, 8]
+    inp = oh.make_tensor_value_info("inp", TensorProto.FLOAT, shape)
+    outp = oh.make_tensor_value_info("outp", TensorProto.FLOAT, shape)
+    nodes = [
+        oh.make_node("Add", ["inp", "bias"], ["add_out"]),
+        oh.make_node("Mul", ["add_out", "scale"], ["outp"]),
+    ]
+    graph = oh.make_graph(nodes, "dequant", [inp], [outp])
+    model = ModelWrapper(qonnx_make_model(graph))
+    model.set_tensor_datatype("inp", DataType["INT8"])
+    model.set_initializer("bias", gen_finn_dt_tensor(DataType["INT4"], [shape[-1]]))
+    model.set_tensor_datatype("bias", DataType["INT4"])
+    model.set_initializer("scale", np.full([1], 0.0123, dtype=np.float32))
+    model = model.transform(InferShapes())
+    model = model.transform(InferDataTypes())
+
+    cfg = DataflowBuildConfig(output_dir=str(tmp_path), synth_clk_period_ns=5, generate_outputs=[])
+    model = step_convert_to_hw(model, cfg)
+    op_types = [n.op_type for n in model.graph.node]
+    assert "ElementwiseAdd" in op_types
+    assert op_types[-1] == "Mul"

@@ -628,7 +628,10 @@ def step_convert_to_hw(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWr
             "Greater",
             "GreaterOrEqual",
         ],
-        to_hw.InferElementwiseBinaryOperation(),
+        # the float Mul that dequantizes the network output stays off-chip
+        to_hw.InferElementwiseBinaryOperation(
+            to_hw.InferElementwiseBinaryOperation.reject_output_dequant
+        ),
         "elementwise binary operations",
     )
 
