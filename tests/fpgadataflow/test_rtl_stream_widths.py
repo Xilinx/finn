@@ -22,6 +22,18 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 
 CLK_NS = 5.0
 
+# Logical widths that are no whole bytes: the pins are padded.
+SUBBYTE_CASES = [
+    (
+        "InnerShuffle_rtl",
+        dict(in_shape=[1, 4, 4], transpose_in_shape=[1, 4, 4], SIMD=1, data_type="INT4"),
+    ),
+    (
+        "InnerShuffle_rtl",
+        dict(in_shape=[1, 4, 4], transpose_in_shape=[1, 4, 4], SIMD=2, data_type="UINT3"),
+    ),
+]
+
 def _top_pins(path):
     """The TDATA widths of the Verilog top at path, by interface."""
     with open(path) as f:
@@ -93,8 +105,8 @@ def _check_node(inst):
 @pytest.mark.fpgadataflow
 @pytest.mark.parametrize(
     "case",
-    STREAM_CASES + HELPER_CASES,
-    ids=[f"{k}-{i}" for i, (k, _) in enumerate(STREAM_CASES + HELPER_CASES)],
+    STREAM_CASES + HELPER_CASES + SUBBYTE_CASES,
+    ids=[f"{k}-{i}" for i, (k, _) in enumerate(STREAM_CASES + HELPER_CASES + SUBBYTE_CASES)],
 )
 def test_declared_stream_widths_are_the_pins(case):
     model = stream_model(case) if case in STREAM_CASES else helper_model(case)

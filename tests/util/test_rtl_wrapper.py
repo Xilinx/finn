@@ -842,7 +842,7 @@ def test_elementwise_backend_spec_matches_the_library_header(
 
 @pytest.mark.parametrize(
     "shape,simd,dtype,width",
-    [([1, 4, 4], 1, "BINARY", 1), ([2, 8, 4], 4, "INT8", 32), ([1, 6, 9], 3, "INT4", 12)],
+    [([1, 4, 4], 1, "BINARY", 8), ([2, 8, 4], 4, "INT8", 32), ([1, 6, 9], 3, "INT4", 16)],
     ids=["single-memory", "banked", "banked-nonbyte"],
 )
 def test_inner_shuffle_backend_spec_matches_the_library_header(shape, simd, dtype, width):
