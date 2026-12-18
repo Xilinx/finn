@@ -11,6 +11,7 @@ import textwrap
 from collections.abc import Iterator
 from pathlib import Path
 
+from finn import resources
 from finn.util import finnlib
 
 pytestmark = pytest.mark.util
@@ -67,6 +68,18 @@ def test_a_kernels_sources_come_from_the_reader_of_the_current_root(tmp_path, mo
             os.path.join(rtl, "shape", "crop_axi.sv"),
         ]
         assert ("%s/shape/top.xdc" % rtl, "xdc") in finnlib.sources("shape/crop_axi")
+
+
+def test_the_hls_directory_is_the_one_of_the_current_root(tmp_path, monkeypatch):
+    root = _library(tmp_path / "a")
+    monkeypatch.setenv("FINN_RESOURCES_FINNLIB", str(root))
+    with pytest.raises(resources.ResourceError, match="does not exist") as missing:
+        finnlib.hls_dir()
+    assert missing.value.code == "resource-file-missing"
+    (root / "hls" / "shape").mkdir(parents=True)
+    (root / "hls" / "shape" / "pad.hpp").write_text("")
+    assert finnlib.hls_dir() == os.path.join(os.path.realpath(root), "hls")
+    assert os.path.isfile(os.path.join(finnlib.hls_dir(), "shape", "pad.hpp"))
 
 
 def test_scripts_import_their_siblings_once(tmp_path, monkeypatch, scripts):

@@ -31,6 +31,12 @@ def rtl_root() -> str:
     return resources.join("finnlib", "rtl")
 
 
+def hls_dir() -> str:
+    """The library's HLS sources, ``hls/`` of the ``finnlib`` resource: the
+    directory FINN's HLS code includes them from."""
+    return resources.join("finnlib", "hls")
+
+
 # The library's scripts loaded so far, by bare name: each file's path below ``rtl/`` and
 # its contents when imported, so that a copy of the library at another root can be compared.
 _scripts: dict[str, tuple[str, bytes]] = {}
