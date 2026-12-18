@@ -44,8 +44,8 @@ subdir = "_sources/custom-hls"
 kind = { rtl = "rtl" }
 redistributable = true
 git = "https://github.com/Xilinx/finn-hlslib.git"
-commit = "d635330ce7233648c8ccb88adf4d9d1e35c1d60b"
-digest = "sha256:24db187e0e5bc5d9f080f3c53949f7b7ef2c555a28869729595aac790dd9082d"
+commit = "52707982a4dc5a80ab9660a1bc99b06be33d5f62"
+digest = "sha256:168e21b9be5f1d0bd36c03297f5a2499cf5215db18ed4edcd9d208714fb6bd1d"
 
 # Vivado board files. Third-party files FINN does not redistribute; each root is
 # a separate Vivado board repository path.
