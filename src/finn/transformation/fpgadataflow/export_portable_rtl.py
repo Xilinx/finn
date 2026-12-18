@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import codecs
 import filecmp
 import json
 import os
@@ -17,6 +18,7 @@ from qonnx.transformation.base import Transformation
 from finn import resources
 from finn.util.basic import verilog_sources
 from finn.util.fpgadataflow import is_hls_node, is_rtl_node
+from finn.util.rtl_wrapper import render
 
 
 class ExportPortableRTL(Transformation):
@@ -154,9 +156,10 @@ class ExportPortableRTL(Transformation):
                     with open(fpath, "r") as file:
                         content = file.read()
 
-                    pattern = r'\$readmemh\s*\(\s*"([^"]+)"'
+                    pattern = r'\$readmemh\s*\(\s*"((?:\\.|[^"\\])*)"'
                     matches = re.findall(pattern, content)
                     for match in matches:
+                        match = codecs.escape_decode(match.encode("utf-8"))[0].decode("utf-8")
                         if os.path.isabs(match) and os.path.isfile(match):
                             export_dat(match, os.path.splitext(fname)[0])
 
@@ -211,16 +214,17 @@ class ExportPortableRTL(Transformation):
 
                     # Replace absolute paths with relative paths
                     for old_path, new_path in path_mapping.items():
-                        if old_path in content:
-                            content = content.replace(old_path, new_path)
+                        if render(old_path) in content:
+                            content = content.replace(render(old_path), render(new_path))
                             modified = True
 
                     # Map any remaining absolute path (e.g. to a file that has
                     # since moved) by its basename, but only if that is unambiguous:
                     # many nodes share names like memblock.dat
-                    pattern = r'\$readmemh\s*\(\s*"([^"]+)"'
+                    pattern = r'\$readmemh\s*\(\s*"((?:\\.|[^"\\])*)"'
                     matches = re.findall(pattern, content)
                     for match in matches:
+                        match = codecs.escape_decode(match.encode("utf-8"))[0].decode("utf-8")
                         if os.path.isabs(match) and match not in path_mapping:
                             basename = os.path.basename(match)
                             candidates = [
@@ -234,7 +238,7 @@ class ExportPortableRTL(Transformation):
                                     "matches several exported .dat files"
                                 )
                             if candidates:
-                                content = content.replace(match, candidates[0])
+                                content = content.replace(render(match), render(candidates[0]))
                                 modified = True
 
                     if modified:
