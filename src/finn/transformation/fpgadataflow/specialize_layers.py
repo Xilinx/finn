@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, cast
 from finn.custom_op.fpgadataflow.hls import custom_op as hls_variants
 from finn.custom_op.fpgadataflow.rtl import custom_op as rtl_variants
 from finn.custom_op.fpgadataflow.rtl.dotprod_rtl import dotprod_rtl_unsupported
-from finn.util.basic import get_dsp_block, is_versal
+from finn.util.basic import DSP_VERSIONS, get_dsp_block, is_versal
 from finn.util.fpgadataflow import get_hw_custom_op
 
 #: Default of SpecializeLayers' fabric_max_bits (DataflowBuildConfig
@@ -45,6 +45,7 @@ FABRIC_MAX_BITS = 16
 
 if TYPE_CHECKING:
     from finn.custom_op.fpgadataflow.dotprod import DotProd
+    from finn.custom_op.fpgadataflow.requant import Requant
 
 
 def _determine_impl_style(
@@ -100,7 +101,7 @@ def _determine_impl_style(
                 else:
                     return "hls"
             elif optype == "Requant":
-                if _requant_rtl_possible(node, fpgapart):
+                if _requant_rtl_possible(node, fpgapart, model):
                     return "rtl"
                 else:
                     return "hls"
@@ -188,13 +189,14 @@ def _determine_impl_style(
                 warnings.warn(warn_str)
                 return "hls"
         elif optype == "Requant":
-            if _requant_rtl_possible(node, fpgapart):
+            if _requant_rtl_possible(node, fpgapart, model):
                 return "rtl"
             else:
                 warn_str = """There is no RTL variant for %s. The node will automatically be
                         set to HLS variant. The RTL Requant layers require non-narrow
                         quantization and either integer inputs or FLOAT32 inputs on a Versal
-                        device (the float requantf core uses DSPFP32).""" % (
+                        device (the float requantf core uses DSPFP32), and, for integer
+                        inputs, scales and biases its fixed-point datapath can hold.""" % (
                     node.name,
                 )
                 warnings.warn(warn_str)
@@ -341,18 +343,31 @@ def _softmax_rtl_possible(n: NodeProto, fpgapart: str) -> bool:
     return is_versal(fpgapart)
 
 
-def _requant_rtl_possible(n: NodeProto, fpgapart: str) -> bool:
+def _requant_rtl_possible(n: NodeProto, fpgapart: str, model: ModelWrapper) -> bool:
     # Checks whether RTL-based Requant is supported
     # RTL Requant requires full range (narrow=0) and either:
-    # - Integer input   -> integer requant.sv path, or
+    # - Integer input   -> integer requant.sv path, if its fixed-point datapath
+    #                      holds every scale and bias (as decompose_params checks), or
     # - FLOAT32 input    -> requantf.sv path (DSPFP32, Versal only)
-    node_inst = get_hw_custom_op(n)
+    node_inst = cast("Requant", get_hw_custom_op(n))
     idt = node_inst.get_input_datatype(0)
     narrow = node_inst.get_nodeattr("narrow")
     if narrow != 0:
         return False
     if idt.is_integer():
-        return True  # existing integer requant.sv path
+        # parameters streamed per loop iteration (MLO) are not known here
+        if any(i and model.get_initializer(i) is None for i in n.input[1:]):
+            return True
+        try:
+            node_inst.decompose_params(
+                node_inst.get_scale(model),
+                node_inst.get_bias(model),
+                DSP_VERSIONS[get_dsp_block(fpgapart)],
+            )
+        except ValueError as error:
+            warnings.warn(f"{error} Requant_rtl cannot hold it, using Requant_hls.")
+            return False
+        return True
     if idt == "FLOAT32":
         return is_versal(fpgapart)  # requantf.sv path (DSPFP32 -> Versal only)
     return False
