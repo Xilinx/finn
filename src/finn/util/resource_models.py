@@ -3,7 +3,7 @@
 
 """Resource models for hardware custom ops.
 
-So far this holds the cost/style model for finn-rtllib/fifo/hdl/fifo.sv, mirrored in
+So far this holds the cost/style model for infra/fifo of the kernel library, mirrored in
 Python so the style decision and the estimators share one description of it; further
 op resource models can be added here. W is the padded stream width.
 
@@ -59,13 +59,24 @@ def _clog2(x: int) -> int:
     return max(x - 1, 0).bit_length()
 
 
+# Items fifo.sv's URAM path holds outside its memory: its read pipeline and output queue
+URAM_QDEPTH = 18
+
+
+def _depth_req(depth: int, is_uram: bool) -> int:
+    """Memory words fifo.sv requests, mirroring its DEPTH_REQ: its CAPACITY (depth + 1,
+    the headroom slot of the registered irdy) less the items surely held outside a full
+    memory, one in the stalled output register (block) or URAM_QDEPTH (ultra)."""
+    capacity = depth + 1
+    return max(capacity - (URAM_QDEPTH if is_uram else 1), 1)
+
+
 def _geometry(depth: int, is_uram: bool) -> tuple[int, int]:
     """Address bits of the lo/hi memory spaces, mirroring INIT_ABITS().
 
     Returns (lo, hi); hi is 0 if the depth needs only one memory space."""
-    min_abits, qdepth = (URAM_MIN_ABITS, 16) if is_uram else (BRAM_MIN_ABITS, 0)
-    # one slot lives in the output register, QDEPTH more in the URAM queue
-    depth_req = max(depth - qdepth - 1, 1)
+    min_abits = URAM_MIN_ABITS if is_uram else BRAM_MIN_ABITS
+    depth_req = _depth_req(depth, is_uram)
     lo = _clog2(depth_req)
     hi = 0
     if lo > min_abits:
@@ -286,7 +297,8 @@ def resolve_memory_style(depth: int, W: int, requested: str) -> str:
 
 
 def resolve_delay_style(depth: int, W: int, requested: str = "auto") -> str:
-    """The storage of a finn-rtllib delay line (delay_line.sv RAM_STYLE_EFF): shift
+    """The storage of a delay line of the kernel library (infra/delay_line,
+    RAM_STYLE_EFF): shift
     registers ("srl") up to 33 slots, LUTRAM up to 257 slots or below 5 bits,
     BRAM beyond."""
     if depth <= 2:

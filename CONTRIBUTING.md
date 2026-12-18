@@ -18,7 +18,7 @@ Please follow the steps below and be sure that your contribution complies with o
 	2. Clone the fork to your local computer using *git clone*. Checkout the branch you want to work on.
 
 	3. Install FINN's locked environment in the clone with `uv sync` (see <a href="https://finn.readthedocs.io/en/latest/getting_started.html" target="_blank">Getting Started</a>). It includes <a href="https://pre-commit.com/" target="_blank">pre-commit</a>: run `pre-commit install` once to ensure your code is formatted to our style guidelines. The <a href="https://github.com/Xilinx/finn/blob/dev/ci/README.md" target="_blank">CI guide</a> describes the tests your pull request runs. The hooks we use for pre-commit can be found in <a href="https://github.com/Xilinx/finn/blob/main/.pre-commit-config.yaml" target="_blank">this file</a>. For detailed coding standards, please refer to our style guides:
-		- <a href="https://github.com/Xilinx/finn/blob/dev/rules" target="_blank">Coding rules</a> in <code>rules/</code>: common rules, Python and FINN compiler patterns, C++/HLS and SystemVerilog
+		- <a href="https://github.com/Xilinx/finn/blob/dev/rules" target="_blank">Coding rules</a> in <code>rules/</code>: common rules, Python and FINN compiler patterns; the C++/HLS and SystemVerilog rules are the <a href="https://github.com/Xilinx/finn-hlslib/blob/finnlib/rules/README.md" target="_blank">kernel library's</a>
 
 	4. Modify the Python source code, Jupyter notebooks and Sphinx documentation etc. as needed.
 

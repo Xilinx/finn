@@ -52,10 +52,10 @@ class Pool_hls(Pool, HLSBackend):
         return my_attrs
 
     def global_includes(self) -> None:
-        includes = ['#include "pool.hpp"', '#include "input_gen.hpp"']
+        includes = ['#include "nonlin/pool.hpp"', '#include "shape/input_gen.hpp"']
         pad = self.get_nodeattr("Padding")
         if any(p != 0 for p in pad):
-            includes.append('#include "pad.hpp"')
+            includes.append('#include "shape/pad.hpp"')
         self.code_gen_dict["$GLOBALS$"] = includes
 
     def defines(self, var: str) -> None:

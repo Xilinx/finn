@@ -46,13 +46,13 @@ from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
 
 import finn.builder.build_dataflow as build
 import finn.builder.build_dataflow_config as build_cfg
-from finn import resources
 from finn.analysis.fpgadataflow.fifo_transaction_counts import fifo_transaction_counts
 from finn.transformation.fpgadataflow.set_fifo_depths import (
     InsertAndSetFIFODepths,
     check_fifo_gauge_overflow,
 )
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
+from finn.util import finnlib
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.rtlsim import (
     check_fifo_log_consistency,
@@ -457,10 +457,12 @@ def test_fifo_gauge_overflow_sentinel_matches_rtl():
     is exactly the class of bug this guard exists to catch. This parses the two HDL
     sources so any drift trips the test instead of passing quietly.
     """
-    hdl_dir = resources.join("rtllib", "fifo/hdl")
-    with open(os.path.join(hdl_dir, "fifo_gauge.sv")) as f:
+    (gauge_sv,) = finnlib.rtl_files("infra/fifo_gauge")
+    with open(gauge_sv) as f:
         gauge = f.read()
-    with open(os.path.join(hdl_dir, "fifo_template.v")) as f:
+    # the library's FIFO top, which carries the gauge reading out
+    (wrapper_sv,) = (f for f in finnlib.rtl_files("infra/fifo_axi") if f.endswith("/fifo_axi.sv"))
+    with open(wrapper_sv) as f:
         wrapper = f.read()
 
     # fifo_gauge.sv reports occupancy on a fixed-width counter and flags overflow when
@@ -484,12 +486,44 @@ def test_fifo_gauge_overflow_sentinel_matches_rtl():
 
     # The wrapper only carries the gauge reading out to sizing, so its port width must
     # not be narrower than the gauge counter, else maxcount truncates on readout
-    match = re.search(r"parameter\s+COUNT_WIDTH\s*=\s*(\d+)", wrapper)
-    assert match, "fifo_template.v no longer defines a COUNT_WIDTH parameter"
+    match = re.search(r"(?:parameter|int\s+unsigned)\s+COUNT_WIDTH\s*=\s*(\d+)", wrapper)
+    assert match, "fifo_axi.sv no longer defines a COUNT_WIDTH parameter"
     assert int(match.group(1)) >= gauge_bits, (
-        "fifo_template.v COUNT_WIDTH (%s) is narrower than the gauge's %d-bit counter; "
+        "fifo_axi.sv COUNT_WIDTH (%s) is narrower than the gauge's %d-bit counter; "
         "maxcount would truncate on readout" % (match.group(1), gauge_bits)
     )
+
+    count_width = int(match.group(1))
+    for depth in (16, 512):
+        node = helper.make_node(
+            "StreamingFIFO_rtl",
+            ["inp"],
+            ["outp"],
+            name="fifo",
+            domain="finn.custom_op.fpgadataflow.rtl",
+            backend="fpgadataflow",
+            depth=depth,
+            folded_shape=[1, 4, 2],
+            normal_shape=[1, 8],
+            dataType="INT8",
+            depth_monitor=1,
+        )
+        graph = helper.make_graph(
+            [node],
+            "fifo_readout",
+            [helper.make_tensor_value_info("inp", TensorProto.FLOAT, [1, 8])],
+            [helper.make_tensor_value_info("outp", TensorProto.FLOAT, [1, 8])],
+        )
+        model = ModelWrapper(qonnx_make_model(graph))
+        spec = getCustomOp(model.graph.node[0]).get_wrapper_spec(model, FPGAPART)
+        readout = {p.pin: p.width for p in spec.ports if p.pin in ("count", "maxcount")}
+        assert readout == {
+            "count": count_width,
+            "maxcount": count_width,
+        }, "the node's FIFO readout must carry COUNT_WIDTH bits from the top"
+        assert all(
+            width >= gauge_bits for width in readout.values()
+        ), "the node's FIFO readout would truncate the gauge's counter"
 
 
 @pytest.mark.slow

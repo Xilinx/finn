@@ -41,7 +41,7 @@ class HWSoftmax_hls(HWSoftmax, HLSBackend):
 
     def global_includes(self) -> None:
         self.code_gen_dict["$GLOBALS$"] = [
-            '#include "softmax.hpp"',
+            '#include "nonlin/softmax.hpp"',
         ]
 
     def defines(self, var: str) -> None:

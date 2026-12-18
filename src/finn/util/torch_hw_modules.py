@@ -8,48 +8,23 @@ These modules are intended as drop-in PyTorch layers for modelling the
 functional behavior of FINN hardware layers before conversion to HWCustomOps.
 """
 
-import numpy as np
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
-from collections.abc import Callable
 from typing import Any
 
 # Import constants from the ONNX custom op package (importing from the package
 # triggers registration of PWPolyFunction with QONNX's custom op registry)
-from finn.custom_op.general import (
-    CLAMP_CFG,
-    NUM_OCTAVES,
-    SUPPORTED_FUNCS,
-    _segment_boundaries,
-)
-
-# PyTorch reference functions for coefficient fitting
-REFERENCE_FUNCS: dict[str, Callable[[torch.Tensor], torch.Tensor]] = {
-    "gelu": lambda x: F.gelu(x),
-    "silu": lambda x: F.silu(x),
-    "sigmoid": lambda x: torch.sigmoid(x),
-    "tanh": lambda x: torch.tanh(x),
-}
+from finn.custom_op.general import CLAMP_CFG, NUM_OCTAVES, SUPPORTED_FUNCS
+from finn.custom_op.general.pwpolyfunction import _fit_coefficients as _fit_table
 
 
 def _fit_coefficients(
     func_name: str, K: int, degree: int = 2, num_samples: int = 1000
 ) -> torch.Tensor:
-    """Fit degree-N polynomials per segment. Returns a (segments, degree+1) tensor."""
-    ref_fn = REFERENCE_FUNCS[func_name]
-    bounds = _segment_boundaries(K)
-    num_segs = len(bounds)
-    coeffs = np.zeros((num_segs, degree + 1), dtype=np.float64)
-
-    for seg, (lo, hi) in enumerate(bounds):
-        xs = np.linspace(lo, hi, num_samples, dtype=np.float64)
-        with torch.no_grad():
-            ys = ref_fn(torch.from_numpy(xs).float()).numpy().astype(np.float64)
-        c = np.polynomial.polynomial.polyfit(xs, ys, deg=degree)
-        coeffs[seg] = c[: degree + 1]
-
-    return torch.from_numpy(coeffs.astype(np.float32))
+    """The hardware's coefficients per segment (see pwpolyfunction._fit_coefficients),
+    as a (segments, degree+1) tensor, so that training sees the function the
+    hardware computes."""
+    return torch.from_numpy(_fit_table(func_name, K, degree=degree, num_samples=num_samples))
 
 
 def _segment_index(

@@ -10,7 +10,7 @@ Network Preparation
 
 The main principle of FINN are analysis and transformation passes. For more information about these, see :ref:`analysis_pass` and :ref:`transformation_pass` in the :ref:`concepts` documentation, or the tutorial notebooks in :ref:`tutorials`.
 
-This page describes the network preparation flow step that comes after :ref:`brevitas_export`. The main idea is to optimize the network and convert nodes to hardware layers that correspond to `finn-hlslib <https://github.com/Xilinx/finn-hlslib>`_ or `finn-rtllib <https://github.com/Xilinx/finn-rtllib>`_ implementations. This prepares the network for hardware generation with Vitis HLS and RTL code generation. Network preparation applies several transformations to the ONNX model, which is wrapped in a :ref:`modelwrapper`.
+This page describes the network preparation flow step that comes after :ref:`brevitas_export`. The main idea is to optimize the network and convert nodes to hardware layers that correspond to HLS or RTL implementations of FINN's `kernel library <https://github.com/Xilinx/finn-hlslib/tree/finnlib>`_ (``finnlib``). This prepares the network for hardware generation with Vitis HLS and RTL code generation. Network preparation applies several transformations to the ONNX model, which is wrapped in a :ref:`modelwrapper`.
 
 Various transformations are involved in the network preparation. The following is a short overview of these.
 
@@ -32,7 +32,7 @@ The idea behind streamlining is to eliminate floating point operations in a mode
 
 The builder's streamlining step also converts the matrix multiplications and convolutions into dot-product layers (``DotProd``, see :ref:`dotprod`) with :py:mod:`finn.transformation.fpgadataflow.infer_dotprod.InferDotProd`. Convolutions are not lowered to matrix multiplications: the padding and the sliding window are part of the ``DotProd`` layer.
 
-After this transformation the ONNX model is streamlined and contains now custom nodes in addition to the standard nodes. At this point we can use the :ref:`verification` to simulate the model using Python and in the next step some of the nodes can be converted into HLS layers that correspond to finn_hlslib functions.
+After this transformation the ONNX model is streamlined and contains now custom nodes in addition to the standard nodes. At this point we can use the :ref:`verification` to simulate the model using Python and in the next step some of the nodes can be converted into HLS or RTL layers that correspond to kernels of the library.
 
 Convert to HW Layers
 =====================
@@ -92,7 +92,7 @@ Then pass this configuration file to the build flow using ``DataflowBuildConfig.
 
 If the preferred backend is not available or constraints are not met, FINN will fall back to the available backend and issue a warning.
 
-Some layers have a single backend. ``StreamingDataWidthConverter``, for instance, is always implemented in RTL (``StreamingDataWidthConverter_rtl``, built on finn-rtllib's ``vpc``), which converts between any two stream widths at full rate; ``"preferred_impl_style": "hls"`` on a DWC falls back to RTL with a warning.
+Some layers have a single backend. ``StreamingDataWidthConverter``, for instance, is always implemented in RTL (``StreamingDataWidthConverter_rtl``, built on the library's ``vpc``), which converts between any two stream widths at full rate; ``"preferred_impl_style": "hls"`` on a DWC falls back to RTL with a warning.
 
 For implementation details on adding new HLS or RTL variants, see :doc:`/implementation/specialization-rules`.
 

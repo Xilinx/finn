@@ -36,7 +36,7 @@ from finn.util.data_packing import hls_datatype_str
 
 
 class DuplicateStreams_hls(DuplicateStreams, HLSBackend):
-    """Class that corresponds to finn-hlslib function of the same name."""
+    """Duplicates a stream by finn::Dup of the kernel library (hls/infra/dup.hpp)."""
 
     def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)
@@ -74,7 +74,7 @@ class DuplicateStreams_hls(DuplicateStreams, HLSBackend):
         HLSBackend.execute_node(self, context, graph)
 
     def global_includes(self) -> None:
-        self.code_gen_dict["$GLOBALS$"] = ['#include "tensor.hpp"', '#include "dup.hpp"']
+        self.code_gen_dict["$GLOBALS$"] = ['#include "tensor.hpp"', '#include "infra/dup.hpp"']
 
     def defines(self, var: str) -> None:
         self.code_gen_dict["$DEFINES$"] = []

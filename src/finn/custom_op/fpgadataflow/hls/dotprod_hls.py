@@ -1,7 +1,7 @@
 # Copyright (C) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 """HLS implementation of the DotProd layer: a dataflow composition of the
-finn-hlslib kernels
+HLS kernels of the kernel library (``finnlib``)
 
     [finn::Crop] -> [finn::Pad] -> finn::InputGen -> finn::Dotp -> [finn::InputGen -> finn::Crop]
 
@@ -65,7 +65,7 @@ public:
 
 _COLBUF_WINDOW = """
 // Dense window server by column buffers, the HLS counterpart of
-// finn-rtllib/window/hdl/colbuf_window.sv: columns of KH taps written once
+// shape/colbuf_window of the kernel library: columns of KH taps written once
 // into G LUTRAM buffers (column mod G), each window read NF times in S = KW/G
 // sub-beats of G columns, (g*KH + kh)*SIMD + s as by window(). A column is
 // written into a free entry only; the end of a window frees the entries
@@ -316,14 +316,14 @@ def ap_int_max_w_streamed() -> int:
 
 
 class DotProd_hls(DotProd, HLSBackend):
-    """DotProd composed of finn-hlslib dataflow kernels."""
+    """DotProd composed of dataflow kernels of the kernel library."""
 
     def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {
             # MAC resource of finn::Dotp: let HLS decide, LUTs or DSPs
             "resType": ("s", False, "auto", {"auto", "lut", "dsp"}),
             # server of a dense window (use_column_buffers): "auto" by the
-            # sub-beats per window, window() of finn-hlslib, or the column
+            # sub-beats per window, finn::Window of the library, or the column
             # buffers of the generated top
             "windowImpl": ("s", False, "auto", {"auto", "window", "colbuf"}),
         }
@@ -423,14 +423,14 @@ class DotProd_hls(DotProd, HLSBackend):
 
     def global_includes(self) -> None:
         lw = self.get_lowering()
-        includes = ['#include "dotp.hpp"', '#include "input_gen.hpp"']
+        includes = ['#include "linalg/dotp.hpp"', '#include "shape/input_gen.hpp"']
         if self.uses_window():
-            includes += ['#include "window.hpp"']
+            includes += ['#include "shape/window.hpp"']
             includes.append(_COLBUF_WINDOW if self.get_window().colbuf else _FRAME_WINDOW)
         if lw.pad.any():
-            includes += ['#include "pad.hpp"', '#include "crop.hpp"']
+            includes += ['#include "shape/pad.hpp"', '#include "shape/crop.hpp"']
         if lw.crop.any():
-            includes.append('#include "crop.hpp"')
+            includes.append('#include "shape/crop.hpp"')
         if self.get_nodeattr("mem_mode") == "internal_embedded":
             includes.append('#include "params.h"')
         if self._wide_weights():

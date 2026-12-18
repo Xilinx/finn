@@ -3,7 +3,7 @@
 """Compressor schedules of the multi-input adder ``add_multi_comp`` and their cache.
 
 ``schedule_add()`` computes the schedule of a multi-input adder word for word
-as ``compute_schedule_add()`` in ``finn-rtllib/arith/schedule_core.vhdl`` does
+as ``compute_schedule_add()`` in the kernel library's ``arith/schedule_core`` does
 at elaboration time. ``add_multi_comp.vhdl`` passes that schedule to the SV
 netlist builder ``compressor`` (``compress_core.sv``) as the generics
 SCHEDULE0..5 (the words packed 32 bits each, word 0 in the LSBs),

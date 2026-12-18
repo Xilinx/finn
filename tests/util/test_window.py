@@ -1,6 +1,6 @@
 # Copyright (C) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Tests of finn.util.window, the model of the finn-rtllib window core."""
+"""Tests of finn.util.window, the model of the window core of the kernel library."""
 
 import pytest
 

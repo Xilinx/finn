@@ -7,17 +7,21 @@ A resource is declared in a ``resources.toml`` table with one source:
 
 - ``package`` (and ``subdir``): a directory inside an installed module, used in
   place. FINN's own trees are package data under ``finn/_sources``, in a checkout
-  (symbolic links to finn-rtllib, finn_xsi, custom_hls) as in a wheel.
+  (a symbolic link to finn_xsi) as in a wheel.
 - ``git``, ``commit`` and ``digest``: fetched on first use, verified against the
-  digest and cached by it (finn-hlslib, Vivado board files).
+  digest and cached by it (the kernel library finnlib, Vivado board files).
+
+A resource serves its kinds from its own directory, or each from a directory inside
+it: ``kind = { hls-include = "hls", rtl = "rtl" }`` keeps one fetched tree, with
+the files beside those directories (a licence, say), and serves two kinds.
 
 Consumers ask by name or kind, never by location::
 
     from finn import resources
 
-    resources.path("hlslib")               # one resource, fetched if needed
-    resources.join("rtllib", "mvu")        # a path inside a resource
-    resources.paths("vivado-boards")       # every resource of a kind
+    resources.path("finnlib")                      # one resource, fetched if needed
+    resources.join("finnlib", "rtl", "linalg")     # a path inside a resource
+    resources.paths("vivado-boards")               # what serves a kind, of each resource
 
 FINN declares its own in ``finn/resources.toml``; an installed package adds more
 through the ``finn.resources`` entry-point group, naming a module that contains a
@@ -125,11 +129,29 @@ def status(name: str) -> Status:
     return Status(name, "cached", str(entry)) if entry else Status(name, "missing")
 
 
-def path(name: str) -> str:
-    """Return a resource's directory, fetching it into the cache if needed."""
-    current = status(name)
-    if current.path:
-        return current.path
+def path(name: str, kind: Optional[str] = None) -> str:
+    """Return a resource's directory, fetching it into the cache if needed; with a
+    kind, the directory that serves it: the resource's own, or the one its kind
+    table names, which must be a directory."""
+    resource = _get(name)
+    if kind is not None and kind not in resource.kind:
+        raise ResourceError("kind-not-served", f"Resource {name} does not serve {kind}")
+    root = status(name).path or _fetched(name)
+    served = resource.root(kind) if kind else ""
+    if not served:
+        return root
+    location = os.path.join(root, served)
+    if not os.path.isdir(location):
+        raise ResourceError(
+            "kind-not-directory",
+            f"{location} is not a directory: resource {name} ({resource.source}) serves "
+            f"{kind} from {served}",
+        )
+    return location
+
+
+def _fetched(name: str) -> str:
+    """Fetch a resource that is not at hand into the cache; return its entry."""
     if _store.offline():
         searched = ", ".join(str(root) for root, _ in _store.roots())
         raise ResourceError(
@@ -159,8 +181,9 @@ def join(name: str, *parts: str) -> str:
 
 
 def paths(kind: str) -> list[str]:
-    """Return the directories of every resource of a kind, in declaration order."""
-    return [path(r.name) for r in declarations().values() if kind in r.kind]
+    """Return the directory that serves a kind, of each resource of that kind in
+    declaration order (see path())."""
+    return [path(r.name, kind) for r in declarations().values() if kind in r.kind]
 
 
 def fetch(names: Iterable[str], dest: Union[str, "os.PathLike[str]", None] = None) -> list[str]:
