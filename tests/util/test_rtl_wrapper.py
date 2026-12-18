@@ -23,6 +23,7 @@ from qonnx.util.basic import qonnx_make_model
 from typing import Any
 
 from finn.custom_op.fpgadataflow.rtl.crop_rtl import Crop_rtl
+from finn.custom_op.fpgadataflow.rtl.dotprod_rtl import DotProd_rtl
 from finn.custom_op.fpgadataflow.rtl.elementwise_binary_rtl import (
     ElementwiseAdd_rtl,
     ElementwiseMul_rtl,
@@ -50,6 +51,7 @@ from finn.util.rtl_wrapper import (
     emit_wrapper,
     render,
 )
+from finn.util.weight_layout import WeightLayout, write_server_wrapper
 
 pytestmark = pytest.mark.util
 
@@ -492,6 +494,50 @@ def test_axilite_and_the_doubled_clock():
     assert "input [7:0] s_axis_0_tdata," in top and "output [39:0] m_axis_0_tdata" in top
     assert ".s_axis_set_tdata(s_axis_0_tdata)" in core
     assert [p.kind for p in w.ports] == ["clk2x", "axilite", "s_axis", "m_axis"]
+
+
+@pytest.mark.parametrize("th, output_bits", [(1, 18), (3, 6)], ids=["whole_tile", "split_tile"])
+def test_dynamic_loader_spec_matches_the_library_header(
+    tmp_path: Path, th: int, output_bits: int
+) -> None:
+    """Check the real loader's formals, directions and widths for sub-byte weights."""
+    layout = WeightLayout((8, 12), 2, 3, DataType["INT3"], th=th)
+    wrapper = write_server_wrapper(
+        "dynamic_load_wrapper", layout.dynload_wrapper_spec(5), str(tmp_path)
+    )
+    _check(wrapper)
+    data = {p.port: p for p in wrapper.pins if p.port is not None and p.port.endswith("_tdata")}
+    assert data["s_axis_input_tdata"].top_width == 6
+    assert data["m_axis_output_tdata"].top_width == output_bits
+
+
+def test_external_memory_weight_fetcher_preserves_a_64_bit_address_offset(tmp_path: Path) -> None:
+    """The node's external-memory server emits a sized offset above 32 bits."""
+    node = helper.make_node(
+        "DotProd_rtl",
+        ["inp", "weights"],
+        ["out"],
+        domain="finn.custom_op.fpgadataflow.rtl",
+        name="dotprod_0",
+        Kind="fc",
+        IFMChannels=12,
+        OFMChannels=8,
+        PE=2,
+        SIMD=3,
+        TH=3,
+        inputDataType="INT3",
+        weightDataType="INT3",
+        outputDataType="INT16",
+        mem_mode="external_mem",
+        address_offset=1 << 40,
+        code_gen_dir_ipgen=str(tmp_path),
+    )
+    DotProd_rtl(node).generate_infra_hdl("xczu7ev-ffvc1156-2-e", 5.0)
+    core = (tmp_path / "dotprod_0_fetch_weights_wrapper_core.sv").read_text()
+    offset = re.search(r"\.ADDRESS_OFFSET\((\d+)'h([0-9a-f]+)\)", core)
+    assert offset is not None, "ADDRESS_OFFSET must be a sized literal"
+    assert int(offset[1]) == 64
+    assert int(offset[2], 16) == 1 << 40
 
 
 def test_an_axi_master_side_band_signals_and_lower_case_pins():
