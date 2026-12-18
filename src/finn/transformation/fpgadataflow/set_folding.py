@@ -114,6 +114,8 @@ class SetFolding(Transformation):
       and a width split, then PE until the target is met or max PE reached
     * depthwise layers increase PE, then SIMD (every divisor of KH*KW, via
       the window and a width split), then the pixel lanes
+    * the target becomes the layer's cycle budget (cycleBudget): a dense
+      window takes the cheapest plan within it rather than the fewest cycles
 
     The consolidated Pool node (Pool_hls) fuses input_gen + pooling internally,
     so it only needs PE folding (like other PE-only ops).
@@ -151,9 +153,12 @@ class SetFolding(Transformation):
         legacy layers did, a depthwise one every divisor of KH*KW: a SIMD that does
         not divide C takes several kernel positions per beat (the window
         backend, with a width split of its beats); a grouped convolution
-        keeps SIMD within C/G. Every step keeps the folding legal."""
+        keeps SIMD within C/G. Every step keeps the folding legal. The
+        target is the layer's cycle budget (cycleBudget), within which a
+        dense window takes its cheapest plan (DotProd.get_window_plan)."""
         lw = node_inst.get_lowering()
         groups = getattr(lw, "groups", 1)
+        node_inst.set_nodeattr("cycleBudget", self.target_cycles_per_frame)
         node_inst.set_nodeattr("PE", 1)
         node_inst.set_nodeattr("SIMD", 1)
         has_lanes = "Lanes" in node_inst.get_nodeattr_types()

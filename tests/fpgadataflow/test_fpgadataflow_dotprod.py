@@ -36,7 +36,10 @@ from finn.transformation.fpgadataflow.prepare_cppsim import PrepareCppSim
 from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
+from finn.transformation.fpgadataflow.set_folding import SetFolding
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
+from finn.transformation.general import ApplyConfig
+from finn.util.config import extract_model_config
 from finn.util.dotp_lowering import ConvLowering
 from finn.util.launcher import expected_release
 from finn.util.weight_layout import WeightLayout
@@ -476,16 +479,16 @@ def test_fpgadataflow_dotprod_pad_value(case: tuple[str, int, str, str]) -> None
 
 # name -> (C, IFM, MH, idt, wdt, SIMD, PE, backend): layers of the cnv and
 # gtsrb benchmarks at the SIMD of their legacy folding, 3 x 3 kernels.
-# Channel folds as columns: S <= 2 sub-beats per window are served by the
-# window core, more by the column buffers (both backends).
+# Channel folds as columns of E channels, the window plan's fewest cycles:
+# column buffers throughout, the window core would hold back L1 (S = 2).
 LEGACY_SIMD = {
-    "cnv-w2a2-L1-rtl": (64, 30, 64, "UINT2", "INT2", 288, 4, "rtl"),  # window, S = 2
-    "cnv-w2a2-L4-rtl": (128, 5, 256, "UINT2", "INT2", 96, 1, "rtl"),  # colbuf, S = 12
-    "cnv-w2a2-L5-rtl": (256, 3, 256, "UINT2", "INT2", 18, 1, "rtl"),  # colbuf, S = 128, G = 3
-    "conv-int8-rtl": (64, 30, 64, "INT8", "INT8", 72, 4, "rtl"),  # colbuf, S = 8, G = 3
+    "cnv-w2a2-L1-rtl": (64, 30, 64, "UINT2", "INT2", 288, 4, "rtl"),  # E = 32, S = 2, D = 22
+    "cnv-w2a2-L4-rtl": (128, 5, 256, "UINT2", "INT2", 96, 1, "rtl"),  # E = 32, S = 12, D = 32
+    "cnv-w2a2-L5-rtl": (256, 3, 256, "UINT2", "INT2", 18, 1, "rtl"),  # E = 4, S = 64, R = 2
+    "conv-int8-rtl": (64, 30, 64, "INT8", "INT8", 72, 4, "rtl"),  # E = 8, S = 8, G = 3
     "cnv-w2a2-L4-hls": (128, 5, 256, "UINT2", "INT2", 96, 1, "hls"),
     "cnv-w2a2-L5-hls": (256, 3, 256, "UINT2", "INT2", 18, 1, "hls"),
-    "gtsrb-L5-hls": (256, 3, 256, "BIPOLAR", "BIPOLAR", 48, 1, "hls"),
+    "gtsrb-L5-hls": (256, 3, 256, "BIPOLAR", "BIPOLAR", 48, 1, "hls"),  # E = 16, S = 48
 }
 
 
@@ -494,12 +497,9 @@ LEGACY_SIMD = {
 @pytest.mark.slow
 @pytest.mark.parametrize("name", LEGACY_SIMD)
 def test_fpgadataflow_dotprod_legacy_simd(name: str) -> None:
-    """The window serves the legacy SIMD of the benchmark layers without a
-    width split (KH divides SIMD): the column buffers at the legacy rate,
-    steady-state cycles within 1 % of NF*SF*OH*OW; the window core holds its
-    tap chain for the CF beats of a pixel column after the last sub-beat,
-    which costs up to (CF-1)/(NF*S) of the windows' cycles (within 5 % here).
-    rtlsim outputs and latency as modelled."""
+    """The window serves the legacy SIMD of the benchmark layers at the
+    legacy rate: the plan's steady-state cycles are NF*SF*OH*OW. rtlsim
+    outputs and latency as modelled."""
     c, ifm, mh, idt, wdt, simd, pe, impl = LEGACY_SIMD[name]
     LAYERS[name] = (lambda: conv([1, c, ifm, ifm], mh, 3, idt, wdt), (simd, pe, 1, 1))
     try:
@@ -508,13 +508,9 @@ def test_fpgadataflow_dotprod_legacy_simd(name: str) -> None:
     finally:
         del LAYERS[name]
     inst = getCustomOp([n for n in model.graph.node if n.op_type.startswith("DotProd")][0])
-    win = inst.get_window()
-    assert win.split == 1
-    assert win.colbuf == (win.subbeats >= 4)
     oh = ifm - 2
     legacy = oh * oh * (mh // pe) * (9 * c // simd)
-    bound = 1.01 if win.colbuf else 1.05
-    assert legacy <= inst.get_exp_cycles() <= bound * legacy, (inst.get_exp_cycles(), legacy)
+    assert inst.get_exp_cycles() == legacy, (inst.get_exp_cycles(), legacy)
     _check(model, inp, y, "rtlsim")
 
 
@@ -561,6 +557,124 @@ def test_fpgadataflow_dotprod_colbuf_band_ahead(case: tuple[str, str]) -> None:
         last_word = (f * win.h + win.kh - 1 + b * win.sh) * win.w + win.w - 1
         assert load[(band + 1) * per_band - 1] > accept[last_word], band
     _check(model, inp, y, exec_mode)
+
+
+# name -> (C, IFM, MH, PE, SIMD): the convolutions of CNV W2A2 (3 x 3, no
+# padding) at the folding of the advanced-builder notebook (target_fps 10000
+# at 100 MHz, mvau_wwidth_max 80)
+CNV_W2A2 = {
+    "L0": (3, 32, 64, 8, 27),
+    "L1": (64, 30, 64, 64, 36),
+    "L2": (64, 14, 128, 32, 36),
+    "L3": (128, 12, 128, 32, 36),
+    "L4": (128, 5, 256, 8, 36),
+    "L5": (256, 3, 256, 2, 36),
+}
+
+# name -> (E, G, R, column buffer depth or None for the window core, cycles)
+# of the window plan without a budget (the fewest cycles: the dot products',
+# the least depth or a band start would hold back L1 to L5, the window core
+# L0) and with the budget of 10000 cycles: the bottlenecks L1 and L3 keep
+# their fewest cycles, the others take the cheapest plan within the budget
+CNV_PLANS = {
+    "L0": ((3, 3, 1, 11, 7200), (3, 3, 1, None, 7324)),
+    "L1": ((16, 3, 4, 32, 12544), (16, 3, 4, 32, 12544)),
+    "L2": ((8, 3, 2, 32, 9216), (4, 3, 1, 32, 9458)),
+    "L3": ((8, 3, 2, 32, 12800), (8, 3, 2, 32, 12800)),
+    "L4": ((4, 3, 1, 64, 9216), (4, 3, 1, 64, 9216)),
+    "L5": ((8, 3, 2, 64, 8192), (4, 3, 1, 96, 8226)),
+}
+CNV_BUDGET = 10000
+
+
+def _cnv_layer(name: str, impl: str) -> ModelWrapper:
+    """The CNV W2A2 convolution as DotProd_<impl>, not folded."""
+    c, ifm, mh, _, _ = CNV_W2A2[name]
+    model = conv([1, c, ifm, ifm], mh, 3, "UINT2", "INT2").transform(InferDotProd())
+    getCustomOp(model.get_nodes_by_op_type("DotProd")[0]).set_nodeattr("preferred_impl_style", impl)
+    return model.transform(SpecializeLayers(PART)).transform(GiveUniqueNodeNames())
+
+
+def _dotprod(model: ModelWrapper) -> Any:
+    """The DotProd node of a single layer, as custom op."""
+    return getCustomOp([n for n in model.graph.node if n.op_type.startswith("DotProd")][0])
+
+
+def _fold(model: ModelWrapper, name: str) -> Any:
+    """The layer at the notebook folding."""
+    _, _, _, pe, simd = CNV_W2A2[name]
+    inst = _dotprod(model)
+    inst.set_nodeattr("PE", pe)
+    inst.set_nodeattr("SIMD", simd)
+    return inst
+
+
+def _plan(inst: Any) -> tuple[int, int, int, int | None, int]:
+    win, e = inst.get_window_plan()
+    depth = win.colbuf_depth if win.colbuf else None
+    return e, win.cols, win.split, depth, inst.get_exp_cycles()
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.parametrize("impl", ["rtl", "hls"])
+@pytest.mark.parametrize("name", CNV_W2A2)
+def test_dotprod_window_plan_cnv(name: str, impl: str) -> None:
+    """The window plan of the CNV W2A2 convolutions: without a budget the
+    fewest cycles, with SetFolding's target as budget the cheapest plan
+    within it. The input beats of a column of E channels bound the cycles
+    from below, hence wider columns where the dot products are faster than
+    the input. The budget survives a folding config round trip."""
+    nobudget, budget = CNV_PLANS[name]
+    model = _cnv_layer(name, impl)
+    inst = _fold(model, name)
+    compute = inst.get_compute_beats()
+    assert _plan(inst) == nobudget
+    c = CNV_W2A2[name][0]
+    assert sorted(inst.get_window_order()) == list(range(9 * c))
+    if name != "L0":
+        assert inst.get_exp_cycles() == compute
+    # SetFolding gives each layer its target as the budget
+    model = model.transform(SetFolding(CNV_BUDGET, mvau_wwidth_max=80, two_pass_relaxation=False))
+    inst = _dotprod(model)
+    assert inst.get_nodeattr("cycleBudget") == CNV_BUDGET
+    inst = _fold(model, name)
+    assert _plan(inst) == budget
+    assert inst.get_exp_cycles() <= max(compute, CNV_BUDGET)
+    # the window beat is never wider than the one of the fewest cycles
+    assert budget[0] * budget[1] <= nobudget[0] * nobudget[1]
+    cfg = extract_model_config(model, None, ["PE", "SIMD", "cycleBudget"])
+    fresh = _cnv_layer(name, impl)
+    fresh = fresh.transform(ApplyConfig(cfg))
+    assert _plan(_dotprod(fresh)) == budget
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.vivado
+@pytest.mark.slow
+def test_fpgadataflow_dotprod_cnv_l1_plan() -> None:
+    """DotProd_rtl_1 of CNV W2A2 (64 channels, 30 x 30, PE 64, SIMD 36) on
+    its fewest-cycle plan: columns of 16 channels split into 4 beats from
+    column buffers of 32 entries, compute-bound at 12544 cycles a frame
+    (the smallest beat, columns of 4 channels, took 14400, input-bound).
+    rtlsim of two frames: the outputs, and cycles within the latency model
+    and above the steady-state cycles by less than the lead-in of a frame."""
+    name = "cnv_w2a2_l1"
+    c, ifm, mh, pe, simd = CNV_W2A2["L1"]
+    LAYERS[name] = (lambda: conv([2, c, ifm, ifm], mh, 3, "UINT2", "INT2"), (simd, pe, 1, 1))
+    try:
+        model, inp, y = _prepare(name)
+        model = _build(model, name, "rtl", "rtlsim", "internal_decoupled", PART)
+    finally:
+        del LAYERS[name]
+    inst = getCustomOp(model.get_nodes_by_op_type("DotProd_rtl")[0])
+    win, e = inst.get_window_plan()
+    assert (e, win.cols, win.split, win.colbuf_depth) == (16, 3, 4, 32) and win.colbuf
+    exp = inst.get_exp_cycles()
+    assert exp == inst.get_compute_beats() == 2 * 12544
+    _check(model, inp, y, "rtlsim")
+    cycles = inst.get_nodeattr("cycles_rtlsim")
+    # the first window waits for KH-1 rows and KW columns of the input
+    assert exp <= cycles <= exp + win.lead_gap() + 100, (cycles, exp)
 
 
 def _member_reset_ignored() -> bool:

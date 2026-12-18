@@ -34,6 +34,7 @@ encoding {0, 1} (the form ConvertBipolarToXnorPopcount produces); every value
 greater than zero counts as +1.
 """
 
+import dataclasses
 import math
 import numpy as np
 import os
@@ -150,6 +151,10 @@ class DotProd(HWCustomOp):
             # the memstream (internal_decoupled) runs on ap_clk2x and stores
             # a beat as two lines of half the width
             "pumpedMemory": ("i", False, 0, {0, 1}),
+            # cycles per inference the layer may take, its target from
+            # folding (SetFolding): a dense window takes the cheapest plan
+            # within it (get_window_plan); 0, no budget: the fewest cycles
+            "cycleBudget": ("i", False, 0),
         }
         my_attrs.update(super().get_nodeattr_types())
         # the weights are the second stream input, outside or dynamic
@@ -234,10 +239,39 @@ class DotProd(HWCustomOp):
             return False
         return simd > lw.c // lw.groups or (lw.groups == 1 and lw.c % simd != 0)
 
-    def use_column_buffers(self, win: Window) -> bool:
-        """Whether the column buffers of the backend serve the dense window
-        ``win`` (the library's shape/colbuf_window, RTL only)."""
-        return False
+    def get_window_servers(self, win: Window) -> list[Window]:
+        """The servers the backend offers for the dense window ``win``
+        (channel folds as columns, without dilation; the window core's
+        geometry), its preferred one first: here the window core only."""
+        return [win]
+
+    def get_colbuf_depth(self, win: Window) -> int:
+        """Entries per column buffer of the dense window ``win``: the least
+        depth rounded up to the 32 entries a LUTRAM column has anyway, at
+        most a band ahead (S + W/G), as more lets the input run no further
+        ahead of a band start."""
+        least = win.colbuf_min_depth
+        return min(32 * -(-least // 32), max(least, win.subbeats + win.w // win.cols))
+
+    def _window_servers(self, win: Window) -> list[Window]:
+        """The window core and the column buffers (colbuf_window, at
+        get_colbuf_depth) of both backends for the dense window ``win``,
+        as restricted by windowImpl. Preferred by the sub-beats per window:
+        the column buffers from S = 4 on, and for S = 3 if no output rotation
+        is needed (G = 1 or G dividing SW), as their LUTRAM and rotation
+        outweigh the registers of short windows (out-of-context place and
+        route on xczu7ev)."""
+        impl = self.get_nodeattr("windowImpl")
+        core = dataclasses.replace(win, colbuf=False, depth=None)
+        if (win.lanes, win.cf, win.dh, win.dw) != (1, 1, 1, 1):
+            return [core] if impl != "colbuf" else []
+        cols = dataclasses.replace(core, colbuf=True)
+        cols = dataclasses.replace(cols, depth=self.get_colbuf_depth(cols))
+        s, g = win.subbeats, win.cols
+        prefer_cols = s >= 4 or (s == 3 and (g == 1 or win.sw % g == 0))
+        servers = {"window": core, "colbuf": cols}
+        order = ["colbuf", "window"] if prefer_cols else ["window", "colbuf"]
+        return [servers[k] for k in order if impl in ("auto", k)]
 
     def get_window(self) -> Window:
         """The window core of the layer (see uses_window and
@@ -252,10 +286,18 @@ class DotProd(HWCustomOp):
         - Dense without dilation (DW = 1): the C/E channel folds of a pixel
           are taken as adjacent columns of E channels, so that the window
           sees a feature map C/E times as wide with KW and SW in columns and
-          keeps the im2col order of the elements. Of the E dividing C and the
-          G dividing KW*C/E whose beat KH*G*E is a multiple of SIMD, the
-          smallest beat is taken, the most channels E on a tie: KH*G*E = SIMD
-          without a width split whenever KH divides SIMD.
+          keeps the im2col order of the elements. The candidates are the E
+          dividing C and the G dividing KW*C/E whose beat KH*G*E is a
+          multiple of SIMD, each with the servers of the backend
+          (get_window_servers). The dot products take the same cycles for
+          all of them, the input does not: wider columns take fewer input
+          beats, deeper column buffers wait less at band starts. Of the
+          candidates whose cycles stay within max(dot-product beats,
+          cycleBudget), the cheapest is taken: the smallest beat, then the
+          backend's preferred server, then the most channels E; if none
+          does, the fewest cycles. Without a budget a layer thus gets its
+          fewest cycles at the least cost, with one (SetFolding's target)
+          the least cost within it.
         - Dense with dilation: E = C, G a divisor of KW.
         - Depthwise: E = 1 channel of PE per tap, G a divisor of KW.
 
@@ -295,24 +337,41 @@ class DotProd(HWCustomOp):
         if kwargs["dw"] != 1:
             g = min(g for g in range(1, kw + 1) if kw % g == 0 and (kh * g * c) % simd == 0)
             return Window(**kwargs, g=g, split=kh * g * c // simd), c
-        # channel folds as columns: the smallest beat, the widest columns
-        best = None
+        # channel folds as columns: every (E, G, server), cheapest first
+        cands = []
         for e in (e for e in range(c, 0, -1) if c % e == 0):
-            cols = kw * c // e
-            # the smallest G dividing the columns of a kernel row with a
-            # multiple of SIMD products: a multiple of g0
+            cf = c // e
+            cols = kw * cf
+            geom = dict(kwargs, w=kwargs["w"] * cf, kw=cols, sw=kwargs["sw"] * cf)
+            # G dividing the columns of a kernel row with a multiple of SIMD
+            # products per beat: the multiples of g0
             g0 = simd // math.gcd(simd, kh * e)
-            ge = next((g for g in range(g0, cols + 1, g0) if cols % g == 0), None)
-            if ge is not None and (best is None or kh * ge * e < best[0]):
-                best = (kh * ge * e, e, ge)
-        assert best is not None  # E = C, G = KW always qualifies
-        beat, e, g = best
-        cf = c // e
-        kwargs.update(w=kwargs["w"] * cf, kw=kw * cf, sw=kwargs["sw"] * cf)
-        win = Window(**kwargs, g=g, split=beat // simd)
-        if self.use_column_buffers(win):
-            win = Window(**{**win.__dict__, "colbuf": True})
-        return win, e
+            for g in (g for g in range(g0, cols + 1, g0) if cols % g == 0):
+                beat = kh * g * e
+                win = Window(**geom, g=g, split=beat // simd)
+                for rank, server in enumerate(self.get_window_servers(win)):
+                    cands.append(((beat, rank, -e), server, e))
+        if not cands:
+            raise ValueError(f"no window server for SIMD ({simd}) by windowImpl")
+        cands.sort(key=lambda cand: cand[0])
+        # the dot-product beats per frame, the same for every candidate
+        first = cands[0][1]
+        compute = first.windows * first.nf * first.subbeats * first.split
+        frames = self.get_frames()
+        limit = max(compute * frames, int(self.get_nodeattr("cycleBudget")))
+        best: tuple[int, Window, int] | None = None
+        for _, win, e in cands:
+            # a frame takes its input beats at least: skip what cannot win
+            floor = win.in_beats * frames
+            if floor > limit and best is not None and floor >= best[0]:
+                continue
+            cycles = win.cycles() * frames
+            if cycles <= limit:
+                return win, e
+            if best is None or cycles < best[0]:
+                best = (cycles, win, e)
+        assert best is not None
+        return best[1], best[2]
 
     def get_window_order(self) -> list[int]:
         """The window's order of the K elements of a dot product, as indices
@@ -325,7 +384,7 @@ class DotProd(HWCustomOp):
         # one channel fold covers the dot product: the channels of a column
         # (dense) or a single channel's taps (depthwise)
         c = 1 if lw.lanes else e
-        return Window(**{**win.__dict__, "cf": 1, "colbuf": False}).weight_order(c)
+        return dataclasses.replace(win, cf=1, colbuf=False, depth=None).weight_order(c)
 
     def get_frames(self) -> int:
         """Frames per inference: the product of numInputVectors."""

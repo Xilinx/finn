@@ -333,27 +333,19 @@ class DotProd_hls(DotProd, HLSBackend):
         my_attrs = {
             # MAC resource of finn::Dotp: let HLS decide, LUTs or DSPs
             "resType": ("s", False, "auto", {"auto", "lut", "dsp"}),
-            # server of a dense window (use_column_buffers): "auto" by the
-            # sub-beats per window, finn::Window of the library, or the column
-            # buffers of the generated top
+            # servers of a dense window (get_window_servers): "auto", the
+            # window plan's choice, finn::Window, or the column buffers of
+            # the generated top
             "windowImpl": ("s", False, "auto", {"auto", "window", "colbuf"}),
         }
         my_attrs.update(DotProd.get_nodeattr_types(self))
         my_attrs.update(HLSBackend.get_nodeattr_types(self))
         return my_attrs
 
-    def use_column_buffers(self, win: Window) -> bool:
-        """The column buffers of the generated top (ColbufWindow) serve a
-        dense window without dilation from memory, window() from tap
-        registers, both followed by the width split of FrameWindow; "auto"
-        decides by the sub-beats per window as DotProd_rtl does."""
-        impl = self.get_nodeattr("windowImpl")
-        if impl == "window" or (win.lanes, win.cf, win.dh, win.dw) != (1, 1, 1, 1):
-            return False
-        if impl == "colbuf":
-            return True
-        s, g = win.subbeats, win.cols
-        return s >= 4 or (s == 3 and (g == 1 or win.sw % g == 0))
+    def get_window_servers(self, win: Window) -> list[Window]:
+        """finn::Window and the column buffers of the generated top
+        (ColbufWindow), both followed by the width split of FrameWindow."""
+        return self._window_servers(win)
 
     def get_config_errors(self) -> list[str]:
         errs = super().get_config_errors()

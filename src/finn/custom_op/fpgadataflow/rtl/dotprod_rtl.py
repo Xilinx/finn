@@ -85,12 +85,6 @@ FABRIC_COMB_DEPTH = {"7series": 1, "versal": 1, "ultrascale": 1}
 _BANK_KEYS = ("NB", "K", "SKEW", "Q", "G", "PHASE", "ROW_OR", "ADDR_REG", "CAP")
 
 
-def _colbuf_eligible(win: Window) -> bool:
-    """Whether colbuf_window can serve ``win``: a dense window with the
-    channel folds as columns, without lanes and dilation."""
-    return (win.lanes, win.cf, win.dh, win.dw) == (1, 1, 1, 1)
-
-
 def dotprod_rtl_unsupported(inst: DotProd, fpgapart: str, fabric: bool = False) -> str | None:
     """Why dotp_axi cannot compute the layer on the DSPs of fpgapart, None if
     it can: it multiplies signed weights of at least two bits with integer
@@ -216,8 +210,8 @@ class DotProd_rtl(DotProd, RTLBackend):
             "dsp_block": ("s", False, "", {"", "DSP48E1", "DSP48E2", "DSP58"}),
             # the dot products run on ap_clk2x, half the SIMD elements per cycle
             "pumpedCompute": ("i", False, 0, {0, 1}),
-            # server of a dense window (use_column_buffers): "auto" by the
-            # sub-beats per window, the window core's tap registers, or the
+            # servers of a dense window (get_window_servers): "auto", the
+            # window plan's choice, the window core's tap registers, or the
             # column buffers
             "windowImpl": ("s", False, "auto", {"auto", "window", "colbuf"}),
             # fabric additions of the lane-sliced core: compressor trees (the
@@ -246,20 +240,9 @@ class DotProd_rtl(DotProd, RTLBackend):
     def get_pixel_lanes(self) -> int:
         return int(self.get_nodeattr("Lanes"))
 
-    def use_column_buffers(self, win: Window) -> bool:
-        """Column buffers (colbuf_window) serve a dense window without
-        dilation from memory, the window core from tap registers: "auto"
-        takes the column buffers from S = 4 sub-beats per window on, and for
-        S = 3 if no output rotation is needed (G = 1 or G dividing SW), as
-        the buffers' LUTRAM and rotation outweigh the registers of short
-        windows (out-of-context place and route on xczu7ev)."""
-        impl = self.get_nodeattr("windowImpl")
-        if impl == "window" or not _colbuf_eligible(win):
-            return False
-        if impl == "colbuf":
-            return True
-        s, g = win.subbeats, win.cols
-        return s >= 4 or (s == 3 and (g == 1 or win.sw % g == 0))
+    def get_window_servers(self, win: Window) -> list[Window]:
+        """The window core and the column buffers of colbuf_window."""
+        return self._window_servers(win)
 
     def get_config_errors(self) -> list[str]:
         errs = super().get_config_errors()
@@ -436,6 +419,7 @@ class DotProd_rtl(DotProd, RTLBackend):
                 WIN_R=win.split,
                 WIN_FOLD=int(not lw.lanes and win.dw == 1),
                 WIN_COLBUF=int(win.colbuf),
+                WIN_D=win.colbuf_depth if win.colbuf else 0,
             )
         if par:
             g["LANE_COEF"] = par[0][1]

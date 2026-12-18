@@ -245,7 +245,8 @@ The legal values depend on the kind, see :ref:`dotprod_folding`.
 ``get_config_errors()`` lists the reasons why a folding cannot be built.
 ``SetFolding`` raises SIMD of a dense layer first (as long as SIMD times the
 weight bit width stays within ``mvau_wwidth_max``), then PE; for a depthwise
-layer it raises PE, then SIMD, then the pixel lanes.
+layer it raises PE, then SIMD, then the pixel lanes. Its target becomes the
+layer's ``cycleBudget`` (see below).
 
 Several kernel positions per beat (window)
 ------------------------------------------
@@ -261,19 +262,28 @@ the order of the window (``Window.weight_order``).
 - Dense convolutions (G = 1) without dilation take the channel folds of a pixel
   as adjacent columns of E channels: the window sees a feature map C/E times as
   wide, with KW and SW counted in columns, which keeps the im2col order of the
-  elements. Of the E dividing C and the g dividing KW * C/E for which KH * g * E
-  is a multiple of SIMD, the smallest beat is taken: KH * g * E = SIMD whenever
-  KH divides SIMD, otherwise a width split cuts each beat into KH * g * E / SIMD
-  dot-product beats. The input stream carries E channels per beat.
-- Windows of S >= 4 beats (S = 3 if no rotation of the buffers is needed) are
-  served by *column buffers* (``rtl/shape/colbuf_window.sv``; the
-  same algorithm in the generated HLS top), which write each column of KH taps
-  once into g LUTRAM buffers and read it NF times. Shorter windows take the
-  window core (``rtl/shape/window.sv``, ``finn::Window`` of
-  ``hls/shape/window.hpp``), which holds
-  the window in tap registers. ``windowImpl`` (``"auto"``, ``"window"``,
-  ``"colbuf"``) overrides the choice; HLS takes the column buffers without a
-  width split only.
+  elements. The candidates are the E dividing C and the g dividing KW * C/E for
+  which KH * g * E is a multiple of SIMD; a width split cuts a beat into
+  KH * g * E / SIMD dot-product beats. The input stream carries E channels per
+  beat.
+- Each candidate is served by the window core (``window`` of the kernel
+  library, ``finn::Window`` in HLS), which holds the window in tap
+  registers, or by *column buffers* (``colbuf_window``; the same algorithm in
+  the generated HLS top), which write each column of KH taps once into g LUTRAM
+  buffers and read it NF times. The buffers are as deep as a LUTRAM column
+  anyway (32 entries), at most a band ahead, so that the input runs ahead of a
+  band start. Column buffers are preferred from S >= 4 beats (S = 3 if no
+  rotation of the buffers is needed), the window core below.
+- The dot products take the same cycles for every candidate, the input does
+  not: wider columns take fewer input beats, deeper buffers wait less. The plan
+  takes the cheapest candidate (smallest beat, then the preferred server, then
+  the most channels E) whose cycles stay within the dot products' or the
+  layer's ``cycleBudget``, whichever is larger; if none does, the fewest
+  cycles. ``SetFolding`` sets the budget to its target, so that a layer with
+  headroom stays small and a bottleneck runs at the rate of its dot products;
+  without a budget (0, e.g. a folding config without it) the layer gets its
+  fewest cycles. ``windowImpl`` (``"auto"``, ``"window"``, ``"colbuf"``)
+  restricts the servers.
 - Dilated dense convolutions take whole pixels of C channels (SIMD = KH * g * C
   with a width split), depthwise ones serve SIMD = KH * g taps of PE channels; a
   depthwise window layer of ``DotProd_rtl`` also serves pixel lanes.
