@@ -4,7 +4,7 @@
 #
 # To move a pin: scripts/update-resource.py NAME --ref REF
 # To try a local checkout: FINN_RESOURCES_<NAME>=/path/to/checkout
-# Only kinds that FINN asks for are declared: hls-include, vivado-boards.
+# Only kinds that FINN asks for are declared: hls-include, rtl, vivado-boards.
 
 # FINN's own trees: package data under finn/_sources (in a checkout, symbolic links
 # to the trees beside the package).
@@ -37,6 +37,15 @@ digest = "sha256:2d5ecee90d1e28b9e1ef6e4a5e9e36e281debbc26fad5dfa666cb1205613266
 kind = ["hls-include"]
 package = "finn"
 subdir = "_sources/custom-hls"
+
+# finnlib: FINN's kernel library, its RTL sources in rtl. The whole tree is kept,
+# so the library's licence comes with it.
+[resources.finnlib]
+kind = { rtl = "rtl" }
+redistributable = true
+git = "https://github.com/Xilinx/finn-hlslib.git"
+commit = "d635330ce7233648c8ccb88adf4d9d1e35c1d60b"
+digest = "sha256:24db187e0e5bc5d9f080f3c53949f7b7ef2c555a28869729595aac790dd9082d"
 
 # Vivado board files. Third-party files FINN does not redistribute; each root is
 # a separate Vivado board repository path.
