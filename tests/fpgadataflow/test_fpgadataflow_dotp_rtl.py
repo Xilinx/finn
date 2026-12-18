@@ -12,8 +12,8 @@ The regression net of the dot-product library underneath the DotProd layer:
   tiled and pumped, on DSP48E1, DSP48E2 and DSP58,
 - ``colbuf_window_tb`` (rtl/shape): the column buffers serving the
   dense windows of DotProd, against im2col under random gaps and
-  backpressure, and their cycles at full rate against
-  ``finn.util.window.Window.colbuf_run``,
+  backpressure, and their cycles at full rate, with their depth and the
+  split of their consumer, against ``finn.util.window.Window.colbuf_run``,
 - ``pad_tb`` (rtl/shape): the padding stage in front of DotProd, 2D and
   1D, eager and lazy, pads beyond the image, under random gaps and
   backpressure.
@@ -80,14 +80,14 @@ def test_fpgadataflow_dotp_rtl(tb: str):
         # every configuration's full-rate cycles per frame as the model's
         cycles = re.findall(
             r"^CYCLES H=(\d+) W=(\d+) KH=(\d+) KW=(\d+) SH=(\d+) SW=(\d+) G=(\d+) NF=(\d+) "
-            r"per_frame=(\d+) beats=\d+$",
+            r"D=(\d+) R=(\d+) per_frame=(\d+) beats=\d+$",
             log,
             re.MULTILINE,
         )
-        assert len(cycles) == 12, log[-3000:]
+        assert len(cycles) == 23, log[-3000:]
         for *geo, per_frame in cycles:
-            h, w, kh, kw, sh, sw, g, nf = map(int, geo)
-            win = Window(h, w, 1, kh, kw, sh, sw, 1, 1, 1, g, nf, colbuf=True)
+            h, w, kh, kw, sh, sw, g, nf, d, r = map(int, geo)
+            win = Window(h, w, 1, kh, kw, sh, sw, 1, 1, 1, g, nf, split=r, colbuf=True, depth=d)
             assert win.cycles() == int(per_frame), (geo, win.cycles(), per_frame)
     robust_rmtree(sim_dir)
     robust_rmtree(log_dir)

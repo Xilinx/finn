@@ -15,12 +15,13 @@ A channel fold CF of a dense convolution may also be taken as CF adjacent
 columns of C/CF channels (DW = 1): a feature map CF times as wide with KW and
 SW counted in these columns, and CF = 1. The window elements keep their
 im2col order (kh, kw, c), so that ``weight_order`` serves both views.
-``colbuf`` selects ``shape/colbuf_window`` for such a
+``colbuf`` selects the kernel library's ``shape/colbuf_window`` for such a
 geometry (L = 1, DH = DW = 1, CF = 1): column buffers in memory instead of
-tap registers, modelled by ``colbuf_run`` and checked against the rate runs of
-``colbuf_window_tb``.
+tap registers, ``depth`` entries each, modelled by ``colbuf_run`` and checked
+against the rate runs of ``colbuf_window_tb``.
 """
 
+import functools
 import numpy as np
 from dataclasses import dataclass
 
@@ -31,7 +32,9 @@ class Window:
 
     ``g`` defaults to ``kw`` (whole windows per beat). ``split`` is not a
     generic of the core: the beats its consumer cuts each sub-beat into, one
-    a cycle (a width split behind the core).
+    a cycle (a width split behind the core). ``depth`` is the entries per
+    column buffer (``colbuf`` only), None for the least depth
+    (``colbuf_min_depth``).
     """
 
     h: int
@@ -48,10 +51,13 @@ class Window:
     nf: int = 1
     split: int = 1
     colbuf: bool = False
+    depth: int | None = None
 
     def __post_init__(self) -> None:
         if self.colbuf and (self.lanes, self.cf, self.dh, self.dw) != (1, 1, 1, 1):
             raise ValueError(f"column buffers take L = CF = DH = DW = 1: {self}")
+        if self.depth is not None and not self.colbuf:
+            raise ValueError(f"a depth applies to column buffers only: {self}")
         positive = (self.h, self.w, self.cf, self.kh, self.kw, self.sh, self.sw, self.dh, self.dw)
         if min(positive + (self.lanes, self.nf, self.cols, self.split)) < 1:
             raise ValueError(f"window parameters must be positive: {self}")
@@ -61,6 +67,8 @@ class Window:
             raise ValueError(f"input of {self.h}x{self.w} smaller than the dilated kernel")
         if self.ow % self.lanes != 0:
             raise ValueError(f"output width {self.ow} not divisible by {self.lanes} lanes")
+        if self.depth is not None and self.depth < self.colbuf_min_depth:
+            raise ValueError(f"column buffer depth below {self.colbuf_min_depth}: {self}")
 
     # --- Geometry ---------------------------------------------------------
 
@@ -163,9 +171,17 @@ class Window:
     # --- Column buffers ---------------------------------------------------
 
     @property
-    def colbuf_depth(self) -> int:
-        """Entries per column buffer: the window and the columns of the next."""
+    def colbuf_min_depth(self) -> int:
+        """The least entries per column buffer: the window and the columns
+        of the next, so that the windows of a band follow without a bubble."""
         return self.subbeats + -(-self.sw // self.cols)
+
+    @property
+    def colbuf_depth(self) -> int:
+        """Entries per column buffer: ``depth``, by default the least. More
+        let the input run ahead into the next bands, so that a band start
+        and the rows off the stride grid need not wait for the windows."""
+        return self.colbuf_min_depth if self.depth is None else self.depth
 
     def colbuf_run(
         self, avail: np.ndarray, write: int = 2
@@ -236,13 +252,10 @@ class Window:
         return load, acc, need
 
     def cycles(self, select: str = "auto") -> int:
-        """Cycles per frame in steady state, frames back to back."""
-        if self.colbuf:
-            load, _, _ = self.colbuf_run(np.zeros(3 * self.h * self.w, dtype=np.int64))
-            per = load.size // 3
-            return int(load[2 * per] - load[per])
-        inner = sum(n * self.period(gap, select) for n, gap in self.gaps())
-        return inner + self.period(self.wrap_gap(), select)
+        """Cycles per frame in steady state, frames back to back. Cached:
+        the column buffers run three frames word by word, and a layer's
+        window plan compares the cycles of many windows, repeatedly."""
+        return _cycles(self, self.select(select))
 
     def stream_cycles(self, frames: int = 1, select: str = "auto") -> int:
         """Cycles from accepting the first input beat to accepting the last
@@ -300,3 +313,14 @@ class Window:
                             kw = j * self.cols + g
                             order.append((kh * self.kw + kw) * channels + cf * simd + s)
         return order
+
+
+@functools.lru_cache(maxsize=1024)
+def _cycles(win: Window, select: str) -> int:
+    """Window.cycles of the frozen (hashable) window ``win``."""
+    if win.colbuf:
+        load, _, _ = win.colbuf_run(np.zeros(3 * win.h * win.w, dtype=np.int64))
+        per = load.size // 3
+        return int(load[2 * per] - load[per])
+    inner = sum(n * win.period(gap, select) for n, gap in win.gaps())
+    return inner + win.period(win.wrap_gap(), select)
