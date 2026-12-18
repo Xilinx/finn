@@ -1182,7 +1182,7 @@ _REQUANT = {"NumChannels": 4, "PE": 2, "outputDataType": "UINT4"}
             {"ifm_dim": [1, 4], "SIMD": 2, "input_data_type": "INT9", "NumChannels": 4},
             None,
             _VERSAL,
-            Port("in0_V", "s_axis", "s_axis_input", 18, 18),
+            Port("in0_V", "s_axis", "s_axis_input", 18, 24),
         ),
         (
             "PWPolyF_rtl",

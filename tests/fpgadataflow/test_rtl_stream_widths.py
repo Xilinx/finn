@@ -32,6 +32,8 @@ SUBBYTE_CASES = [
         "InnerShuffle_rtl",
         dict(in_shape=[1, 4, 4], transpose_in_shape=[1, 4, 4], SIMD=2, data_type="UINT3"),
     ),
+    ("HWSoftmax_rtl", dict(ifm_dim=[1, 4], SIMD=1, input_data_type="INT4", NumChannels=4)),
+    ("HWSoftmax_rtl", dict(ifm_dim=[1, 4], SIMD=2, input_data_type="UINT3", NumChannels=4)),
 ]
 
 def _top_pins(path):
