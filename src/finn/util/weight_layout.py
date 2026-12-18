@@ -53,7 +53,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from qonnx.core.datatype import BaseDataType, DataType
 
-from finn import resources
 from finn.util.basic import least_divisor_at_most
 from finn.util.data_packing import hls_datatype_str
 from finn.util.memstream import SUFFIX as MEMSTREAM_SUFFIX
@@ -90,17 +89,6 @@ def to_hex(words: Sequence[int], bits: int) -> list[str]:
     as read by ``$readmemh``."""
     digits = (bits + 3) // 4
     return [format(word, "0%dx" % digits) for word in words]
-
-
-def _fill_template(template: str, values: dict[str, int | str], path: str) -> None:
-    """Write the finn-rtllib template (path relative to finn-rtllib) to path
-    with every $KEY$ replaced by its value."""
-    with open(resources.join("rtllib", template)) as f:
-        text = f.read()
-    for key, value in values.items():
-        text = text.replace("$%s$" % key, str(value))
-    with open(path, "w") as f:
-        f.write(text)
 
 
 def write_server_wrapper(top: str, spec: WrapperSpec, directory: str) -> Wrapper:
