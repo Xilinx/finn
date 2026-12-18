@@ -12,9 +12,9 @@ from finn.util.fpgadataflow import get_hw_custom_op, is_fpgadataflow_node
 
 
 def _is_untyped_stream_node(model: ModelWrapper, node: NodeProto) -> bool:
-    """IODMAs and the DWCs InsertIODMA attaches to them move raw bytes (UINT8 or the
-    weight type) whatever the datatype of the stream, and TLastMarker has no datatype;
-    only the width of their streams is meaningful."""
+    """IODMAs and the DWCs InsertIODMA attaches to them move raw bytes (UINT8)
+    whatever the datatype of the stream, and TLastMarker has no datatype; only
+    the width of their streams is meaningful."""
     return (
         node.op_type in ("IODMA_hls", "TLastMarker_rtl")
         or get_attached_iodma(model, node) is not None
