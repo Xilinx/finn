@@ -25,7 +25,7 @@ class Crop_hls(Crop, HLSBackend):
 
     def global_includes(self) -> None:
         self.code_gen_dict["$GLOBALS$"] = [
-            '#include "crop.hpp"',
+            '#include "shape/crop.hpp"',
         ]
 
     def defines(self, var: str) -> None:

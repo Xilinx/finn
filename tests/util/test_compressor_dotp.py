@@ -16,8 +16,10 @@ import pytest
 import itertools
 import random
 
-from finn.util import compressor_dotp as cd
-from finn.util.compressor_sched import FAMILIES
+from finn.util import finnlib
+
+FAMILIES = finnlib.load_module("arith/compressor_sched.py").FAMILIES
+cd = finnlib.load_module("arith/compressor_dotp.py")
 
 _FA, _COMP25, _COMP63, _TEN_SIX = 12, 10, 11, 7
 _ATOMS = {0: (2,), 1: (4, 1), 2: (2, 2, 2), 3: (6, 0)}

@@ -14,12 +14,26 @@ import numpy as np
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from onnx import helper
+from onnx import TensorProto, helper
 from pathlib import Path
+from qonnx.core.datatype import DataType
+from qonnx.core.modelwrapper import ModelWrapper
+from qonnx.custom_op.registry import getCustomOp
+from qonnx.util.basic import qonnx_make_model
 from typing import Any
 
 from finn.custom_op.fpgadataflow.rtl.crop_rtl import Crop_rtl
-from finn.util import finnlib
+from finn.custom_op.fpgadataflow.rtl.dotprod_rtl import DotProd_rtl
+from finn.custom_op.fpgadataflow.rtl.elementwise_binary_rtl import (
+    ElementwiseAdd_rtl,
+    ElementwiseMul_rtl,
+    ElementwiseSub_rtl,
+)
+from finn.custom_op.fpgadataflow.rtl.finn_loop import FINNLoop
+from finn.custom_op.fpgadataflow.rtl.hwwhere_rtl import HWWhere_rtl
+from finn.custom_op.fpgadataflow.rtl.inner_shuffle_rtl import InnerShuffle_rtl
+from finn.util import finnlib, memstream
+from finn.util.memstream import memstream_wrapper
 from finn.util.rtl_wrapper import (
     AxiLite,
     AxiMaster,
@@ -38,6 +52,7 @@ from finn.util.rtl_wrapper import (
     emit_wrapper,
     render,
 )
+from finn.util.weight_layout import WeightLayout, write_server_wrapper
 
 pytestmark = pytest.mark.util
 
@@ -356,6 +371,41 @@ def test_crop_streams_are_padded_to_bytes_at_the_pins():
     )
 
 
+@pytest.mark.parametrize("width, repetitions", [(8, 1), (16, 3)])
+def test_stream_tap_connects_all_three_streams_at_the_same_width(width, repetitions):
+    w = emit_wrapper(
+        "tap_0",
+        "infra/stream_tap_axi",
+        {"DATA_WIDTH": width, "TAP_REP": repetitions},
+        [
+            Stream("s_axis_0", "s_axis_input", width),
+            Stream("m_axis_0", "m_axis_output", width),
+            Stream("m_axis_1", "m_axis_tap", width),
+        ],
+    )
+    _check(w)
+    assert [(p.pin, p.output, p.pin_width) for p in w.pins if p.pin.endswith("_TDATA")] == [
+        ("s_axis_0_TDATA", False, width),
+        ("m_axis_0_TDATA", True, width),
+        ("m_axis_1_TDATA", True, width),
+    ]
+
+
+@pytest.mark.parametrize("base_width, address_width", [(64, 3), (32, 2)])
+def test_address_config_connects_axilite_and_the_base_address(base_width, address_width):
+    w = emit_wrapper(
+        "address_0",
+        "infra/address_config_axi",
+        {"BASE_ADDR_BITS": base_width},
+        [AxiLite(address_width), Signal("base_address", "base_address", base_width, output=True)],
+    )
+    _check(w)
+    pins = {p.pin: p for p in w.pins}
+    assert pins["s_axilite_AWADDR"].pin_width == address_width
+    assert pins["s_axilite_ARADDR"].pin_width == address_width
+    assert pins["base_address"] == Pin("base_address", "base_address", True, base_width, base_width)
+
+
 def test_layernorm_sets_its_simulation_generic_under_finn_simulation():
     w = emit_wrapper(
         "ln_0",
@@ -482,6 +532,113 @@ def test_axilite_and_the_doubled_clock():
     assert [p.kind for p in w.ports] == ["clk2x", "axilite", "s_axis", "m_axis"]
 
 
+@pytest.mark.parametrize("th, output_bits", [(1, 18), (3, 6)], ids=["whole_tile", "split_tile"])
+def test_dynamic_loader_spec_matches_the_library_header(
+    tmp_path: Path, th: int, output_bits: int
+) -> None:
+    """Check the real loader's formals, directions and widths for sub-byte weights."""
+    layout = WeightLayout((8, 12), 2, 3, DataType["INT3"], th=th)
+    wrapper = write_server_wrapper(
+        "dynamic_load_wrapper", layout.dynload_wrapper_spec(5), str(tmp_path)
+    )
+    _check(wrapper)
+    data = {p.port: p for p in wrapper.pins if p.port is not None and p.port.endswith("_tdata")}
+    assert data["s_axis_input_tdata"].top_width == 6
+    assert data["m_axis_output_tdata"].top_width == output_bits
+
+
+# External-memory address offsets. As an unsized literal, 2^31 is a negative 32-bit
+# integer, sign-extended to 64 bits, and an offset above 32 bits keeps its low 32 bits.
+ADDRESS_OFFSETS = pytest.mark.parametrize(
+    "address_offset",
+    [1 << 31, (1 << 40) + 0x20, 1 << 40],
+    ids=["bit_31", "above_32_bits", "bit_40"],
+)
+
+
+def _rendered_address_offset(core: str) -> tuple[int, int]:
+    """The width and value of the ADDRESS_OFFSET a wrapper's core passes its kernel."""
+    offset = re.search(r"\.ADDRESS_OFFSET\((\d+)'h([0-9a-f]+)\)", core)
+    assert offset is not None, "ADDRESS_OFFSET must be a sized literal"
+    return int(offset[1]), int(offset[2], 16)
+
+
+@ADDRESS_OFFSETS
+def test_external_memory_weight_fetcher_preserves_a_64_bit_address_offset(
+    tmp_path: Path, address_offset: int
+) -> None:
+    """The node's external-memory server emits its offset as given, a sized literal."""
+    node = helper.make_node(
+        "DotProd_rtl",
+        ["inp", "weights"],
+        ["out"],
+        domain="finn.custom_op.fpgadataflow.rtl",
+        name="dotprod_0",
+        Kind="fc",
+        IFMChannels=12,
+        OFMChannels=8,
+        PE=2,
+        SIMD=3,
+        TH=3,
+        inputDataType="INT3",
+        weightDataType="INT3",
+        outputDataType="INT16",
+        mem_mode="external_mem",
+        address_offset=address_offset,
+        code_gen_dir_ipgen=str(tmp_path),
+    )
+    DotProd_rtl(node).generate_infra_hdl("xczu7ev-ffvc1156-2-e", 5.0)
+    core = (tmp_path / "dotprod_0_fetch_weights_wrapper_core.sv").read_text()
+    assert _rendered_address_offset(core) == (64, address_offset)
+
+
+@ADDRESS_OFFSETS
+def test_the_loop_controller_preserves_a_64_bit_address_offset(
+    tmp_path: Path, address_offset: int
+) -> None:
+    """The loop's controller emits the offset of its intermediate frames as given."""
+    body = helper.make_graph(
+        [
+            helper.make_node(
+                "DotProd_rtl",
+                ["data", "weights"],
+                ["result"],
+                domain="finn.custom_op.fpgadataflow.rtl",
+                name="dotp",
+                backend="fpgadataflow",
+                Kind="fc",
+                IFMChannels=16,
+                OFMChannels=16,
+                PE=2,
+                SIMD=2,
+                inputDataType="INT8",
+                weightDataType="INT8",
+                outputDataType="INT8",
+            )
+        ],
+        "body",
+        [helper.make_tensor_value_info("data", TensorProto.FLOAT, [1, 16])],
+        [helper.make_tensor_value_info("result", TensorProto.FLOAT, [1, 16])],
+    )
+    node = helper.make_node(
+        "FINNLoop",
+        ["data"],
+        ["result"],
+        domain="finn.custom_op.fpgadataflow.rtl",
+        name="loop",
+        body=body,
+        iteration=3,
+        inputDataType="INT8",
+        outputDataType="INT8",
+        address_offset=address_offset,
+        code_gen_dir_ipgen=str(tmp_path),
+    )
+    model = ModelWrapper(qonnx_make_model(helper.make_graph([node], "model", [], [])))
+    wrapper = FINNLoop(node).generate_wrapper(model, "xc7z020clg400-1", 5.0)
+    core = (tmp_path / (wrapper.top + "_core.sv")).read_text()
+    assert _rendered_address_offset(core) == (64, address_offset)
+
+
 def test_an_axi_master_side_band_signals_and_lower_case_pins():
     w = emit_wrapper(
         "fw_0",
@@ -597,6 +754,115 @@ def test_widths_from_array_parameters():
     _check(w)
     assert ".COND_SHAPE('{2, 1})" in w.files["wh_0_core.sv"]
     assert [p.pin_width for p in w.ports] == [8, 32, 8, 32]
+
+
+@pytest.mark.parametrize(
+    "attrs,widths",
+    [
+        ({"Shape": [1, 2, 8], "PE": 2, "inputDataType": "INT4"}, [2, 8, 8, 8]),
+        (
+            {
+                "Shape": [1, 2, 8],
+                "CondShape": [1, 2, 1],
+                "XShape": [8],
+                "YRank": 0,
+                "PE": 4,
+                "inputDataType": "INT3",
+            },
+            [1, 12, 3, 12],
+        ),
+        (
+            {"Shape": [1], "CondRank": 0, "XRank": 0, "YRank": 0, "inputDataType": "FLOAT32"},
+            [1, 32, 32, 32],
+        ),
+    ],
+    ids=["parallel", "broadcast", "scalar"],
+)
+def test_where_backend_spec_matches_the_library_header(attrs, widths):
+    node = helper.make_node("HWWhere_rtl", ["cond", "x", "y"], ["out"], name="wh_0", **attrs)
+    model = ModelWrapper(helper.make_model(helper.make_graph([node], "where", [], [])))
+    spec = HWWhere_rtl(node).get_wrapper_spec(model, "", 10)
+    w = emit_wrapper(node.name, spec.kernel, spec.generics, spec.ports, spec.sim_generics)
+    _check(w)
+    assert w.kernel == "shape/where_axi"
+    assert [p.width for p in w.ports] == widths
+
+
+@pytest.mark.parametrize(
+    "backend,types,rhs_shape,rhs_style,pe,widths,rep_d",
+    [
+        (
+            ElementwiseAdd_rtl,
+            ("INT3", "FLOAT32", "FLOAT32"),
+            [4, 1, 12],
+            "const",
+            2,
+            [6, 64, 64],
+            3,
+        ),
+        (ElementwiseMul_rtl, ("INT4", "INT4", "INT8"), [4, 3, 12], "input", 3, [12, 12, 24], 0),
+        (
+            ElementwiseSub_rtl,
+            ("FLOAT32", "INT8", "FLOAT32"),
+            [4, 3, 12],
+            "input",
+            1,
+            [32, 8, 32],
+            0,
+        ),
+    ],
+    ids=["add-broadcast-int-float", "mul-int-int", "sub-float-int"],
+)
+def test_elementwise_backend_spec_matches_the_library_header(
+    backend, types, rhs_shape, rhs_style, pe, widths, rep_d
+):
+    node = helper.make_node(
+        backend.__name__,
+        ["x", "y"],
+        ["out"],
+        name="elt_0",
+        lhs_shape=[4, 3, 12],
+        rhs_shape=rhs_shape,
+        out_shape=[4, 3, 12],
+        lhs_dtype=types[0],
+        rhs_dtype=types[1],
+        out_dtype=types[2],
+        rhs_style=rhs_style,
+        PE=pe,
+    )
+    model = ModelWrapper(helper.make_model(helper.make_graph([node], "elementwise", [], [])))
+    spec = backend(node).get_wrapper_spec(model, "", 10)
+    w = emit_wrapper(node.name, spec.kernel, spec.generics, spec.ports, spec.sim_generics)
+    _check(w)
+    assert w.kernel == "arith/eltwise_axi"
+    assert [p.pin_width for p in w.ports] == widths
+    assert spec.generics["B_REP_D"] == rep_d
+    assert w.sim_generics == {"FINN_SIMULATION": {"FORCE_BEHAVIORAL": "1'b1"}}
+
+
+@pytest.mark.parametrize(
+    "shape,simd,dtype,width",
+    [([1, 4, 4], 1, "BINARY", 1), ([2, 8, 4], 4, "INT8", 32), ([1, 6, 9], 3, "INT4", 12)],
+    ids=["single-memory", "banked", "banked-nonbyte"],
+)
+def test_inner_shuffle_backend_spec_matches_the_library_header(shape, simd, dtype, width):
+    node = helper.make_node(
+        "InnerShuffle_rtl",
+        ["x"],
+        ["out"],
+        name="sh_0",
+        in_shape=shape,
+        transpose_in_shape=shape,
+        SIMD=simd,
+        data_type=dtype,
+    )
+    model = ModelWrapper(helper.make_model(helper.make_graph([node], "shuffle", [], [])))
+    spec = InnerShuffle_rtl(node).get_wrapper_spec(model, "", 10)
+    w = emit_wrapper(node.name, spec.kernel, spec.generics, spec.ports, spec.sim_generics)
+    _check(w)
+    assert w.kernel == "shape/input_gen_axi"
+    assert [p.pin_width for p in w.ports] == [width, width]
+    assert spec.generics["B"] == simd
 
 
 def test_dotprod_tied_clock_and_a_generic_under_xilinx_simulator():
@@ -715,6 +981,23 @@ def test_the_backends_block_design_reads_the_librarys_vhdl_as_vhdl_2019(tmp_path
     assert tcl.index(marked[0]) < len(tcl) - 1 and tcl[-1].startswith("create_bd_cell")
 
 
+def test_the_elementwise_hierarchy_reads_the_librarys_vhdl_as_vhdl_2019(tmp_path):
+    node = helper.make_node("ElementwiseAdd_rtl", ["x", "y"], ["out"], name="elt_0")
+    op = ElementwiseAdd_rtl(node)
+    # Use a library kernel that contains VHDL to check the hierarchy's file handling.
+    op.set_nodeattr("gen_kernel", "linalg/dotprod")
+    op.set_nodeattr("gen_top_module", "elt_0_top")
+    op.set_nodeattr("code_gen_dir_ipgen", str(tmp_path))
+    vhdl = [f for f in op.get_rtl_file_list(abspath=True) if f.endswith(".vhdl")]
+    assert vhdl
+    tcl = []
+    op.instantiate_ip(tcl)
+    marked = [c for c in tcl if c.startswith("set_property FILE_TYPE {VHDL 2019}")]
+    assert len(marked) == 1 and all(f in marked[0] for f in vhdl)
+    assert tcl.index(marked[0]) < len(tcl) - 1
+    assert tcl[-1] == "create_bd_cell -type hier -reference elt_0_top /elt_0/elt_0"
+
+
 def test_the_target_clock_reaches_the_backends_spec(monkeypatch):
     seen = []
 
@@ -761,3 +1044,315 @@ def test_a_wrapper_stream_may_take_its_width_from_the_spec(monkeypatch, tmp_path
     except ValueError:
         written = {}
     assert list(written) == (["n0_core.sv", "n0.v"] if accepted else [])
+
+
+_STREAM_TOP_CASES = [
+    (
+        "SelectToken_rtl",
+        dict(NumTokens=4, NumChannels=4, TokenIndex=2, SIMD=1, inputDataType="INT6"),
+    ),
+    (
+        "SelectToken_rtl",
+        dict(NumTokens=4, NumChannels=4, TokenIndex=-1, SIMD=2, inputDataType="UINT4"),
+    ),
+    (
+        "Pad1D_rtl",
+        dict(
+            NumTokens=3, NumChannels=4, SIMD=1, PadLeft=1, PadRight=0, inputDataType="INT6", Eager=1
+        ),
+    ),
+    (
+        "Pad1D_rtl",
+        dict(
+            NumTokens=3,
+            NumChannels=4,
+            SIMD=2,
+            PadLeft=2,
+            PadRight=1,
+            inputDataType="FLOAT32",
+            Eager=0,
+        ),
+    ),
+    (
+        "StreamingDataWidthConverter_rtl",
+        dict(shape=[1, 4], inWidth=2, outWidth=4, dataType="BIPOLAR"),
+    ),
+    (
+        "StreamingDataWidthConverter_rtl",
+        dict(shape=[1, 24], inWidth=24, outWidth=16, dataType="INT4"),
+    ),
+    (
+        "StreamingFIFO_rtl",
+        dict(
+            depth=16,
+            folded_shape=[1, 4, 3],
+            normal_shape=[1, 12],
+            dataType="INT2",
+            ram_style="srl",
+            depth_monitor=1,
+        ),
+    ),
+    (
+        "StreamingFIFO_rtl",
+        dict(
+            depth=512,
+            folded_shape=[1, 4, 8],
+            normal_shape=[1, 32],
+            dataType="UINT4",
+            ram_style="block",
+            depth_monitor=0,
+        ),
+    ),
+    ("TLastMarker_rtl", dict(NumIters=5, StreamWidth=12, ElemWidth=12, Direction="out")),
+    ("TLastMarker_rtl", dict(NumIters=1, StreamWidth=64, ElemWidth=64, Direction="in")),
+    ("StreamingReshape_rtl", dict(in_shape=[1, 3, 4], out_shape=[1, 12], PE=1, DataType="UINT7")),
+    ("StreamingReshape_rtl", dict(in_shape=[1, 3, 4], out_shape=[1, 12], PE=4, DataType="INT4")),
+]
+
+
+@pytest.mark.parametrize(
+    "kind,attrs",
+    _STREAM_TOP_CASES,
+    ids=[f"{kind}-{i}" for i, (kind, _) in enumerate(_STREAM_TOP_CASES)],
+)
+def test_stream_backend_specs_match_the_canonical_headers(kind, attrs):
+    inputs = ["inp", "left", "right"] if kind == "Pad1D_rtl" else ["inp"]
+    node = helper.make_node(
+        kind,
+        inputs,
+        ["out"],
+        name="dut",
+        domain="finn.custom_op.fpgadataflow.rtl",
+        backend="fpgadataflow",
+        **attrs,
+    )
+    graph = helper.make_graph(
+        [node],
+        "stream_header",
+        [helper.make_tensor_value_info("inp", TensorProto.FLOAT, [1, 3, 4])],
+        [helper.make_tensor_value_info("out", TensorProto.FLOAT, [1, 3, 4])],
+    )
+    model = ModelWrapper(qonnx_make_model(graph))
+    if kind == "Pad1D_rtl":
+        model.set_initializer("left", np.array([[[-1, -2, -3, -4]]], dtype=np.float32))
+        model.set_initializer("right", np.array([[[0.5, 1, 2, 3]]], dtype=np.float32))
+    inst = getCustomOp(model.graph.node[0])
+    spec = inst.get_wrapper_spec(model, "xczu7ev-ffvc1156-2-e", 5.0)
+    wrapper = emit_wrapper(
+        inst.get_verilog_top_module_name(),
+        spec.kernel,
+        spec.generics,
+        spec.ports,
+        spec.sim_generics,
+        ifdef_generics=spec.ifdef_generics,
+        clocked=spec.clocked,
+    )
+    _check(wrapper)
+
+
+def _node_model(op_type: str, attrs: dict, params: dict[str, np.ndarray] | None = None):
+    """A model of one RTL backend node, its parameters as initializers."""
+    inputs = ["inp"] + list(params or {})
+    node = helper.make_node(
+        op_type, inputs, ["outp"], domain="finn.custom_op.fpgadataflow.rtl", name="n0", **attrs
+    )
+    graph = helper.make_graph(
+        [node],
+        "g",
+        [helper.make_tensor_value_info("inp", TensorProto.FLOAT, [1, 4])],
+        [helper.make_tensor_value_info("outp", TensorProto.FLOAT, [1, 4])],
+    )
+    model = ModelWrapper(qonnx_make_model(graph))
+    for name, value in (params or {}).items():
+        model.set_initializer(name, value)
+    return model, getCustomOp(model.graph.node[0])
+
+
+_VERSAL = "xcvc1902-vsva2197-2MP-e-S"
+_SCALE = np.array([0.05, 0.04, 0.06, 0.03], dtype=np.float32)
+_BIAS = np.array([0.5, 1.0, 0.0, 2.0], dtype=np.float32)
+_REQUANT = {"NumChannels": 4, "PE": 2, "outputDataType": "UINT4"}
+
+
+@pytest.mark.parametrize(
+    "op_type, attrs, params, part, stream",
+    [
+        (
+            "HWSoftmax_rtl",
+            {"ifm_dim": [1, 4], "SIMD": 2, "input_data_type": "INT9", "NumChannels": 4},
+            None,
+            _VERSAL,
+            Port("in0_V", "s_axis", "s_axis_input", 18, 18),
+        ),
+        (
+            "PWPolyF_rtl",
+            {"func": "gelu", "PE": 2, "NumChannels": 4, "inputDataType": "FLOAT32"}
+            | {"outputDataType": "FLOAT32"},
+            None,
+            _VERSAL,
+            Port("out0_V", "m_axis", "m_axis_output", 64, 64),
+        ),
+        (
+            "Requant_rtl",
+            _REQUANT | {"inputDataType": "FLOAT32", "mem_mode": "internal_embedded"},
+            {"scale": _SCALE, "bias": _BIAS},
+            _VERSAL,
+            Port("out0_V", "m_axis", "m_axis", 8, 8),
+        ),
+        (
+            "Requant_rtl",
+            _REQUANT | {"inputDataType": "FLOAT32", "mem_mode": "internal_decoupled"},
+            {"scale": _SCALE, "bias": _BIAS},
+            _VERSAL,
+            Port("s_params_V", "s_axis", "s_params", 128, 128),
+        ),
+        (
+            "Requant_rtl",
+            _REQUANT | {"inputDataType": "INT8", "mem_mode": "internal_decoupled"},
+            {"scale": _SCALE, "bias": _BIAS},
+            "xczu7ev-ffvc1156-2-e",
+            Port("in0_V", "s_axis", "s_axis", 16, 16),
+        ),
+    ],
+)
+def test_the_float_and_decoupled_nonlinear_backends_instantiate_their_tops(
+    op_type, attrs, params, part, stream, tmp_path
+):
+    model, op = _node_model(op_type, attrs, params)
+    op.set_nodeattr("code_gen_dir_ipgen", str(tmp_path))
+    w = op.generate_wrapper(model, part)
+    _check(w)
+    assert stream in w.ports
+
+
+# ----------------------------------------------------------------------------
+# Wrappers of the backends: thresholding, its AXI-lite bridge, the memory streamer
+
+
+def _thresholding_model(op_type, c, pe, steps, idt, tdt, odt, **attrs):
+    """A model of one thresholding node with sorted thresholds."""
+    inp = helper.make_tensor_value_info("inp", TensorProto.FLOAT, [1, 4, c])
+    outp = helper.make_tensor_value_info("outp", TensorProto.FLOAT, [1, 4, c])
+    backend = op_type.rsplit("_", 1)[1]
+    node = helper.make_node(
+        op_type,
+        ["inp", "thresh"],
+        ["outp"],
+        domain="finn.custom_op.fpgadataflow." + backend,
+        backend="fpgadataflow",
+        name="t0",
+        NumChannels=c,
+        PE=pe,
+        numSteps=steps,
+        inputDataType=idt,
+        weightDataType=tdt,
+        outputDataType=odt,
+        numInputVectors=[1, 4],
+        **attrs,
+    )
+    model = ModelWrapper(qonnx_make_model(helper.make_graph([node], "g", [inp], [outp])))
+    model.set_tensor_datatype("thresh", DataType[tdt])
+    t = np.sort(np.random.default_rng(0).integers(-100, 100, (c, steps)), axis=-1)
+    model.set_initializer("thresh", t.astype(np.float32))
+    return model
+
+
+@pytest.mark.parametrize(
+    "cfg, addr, set_pin",
+    [
+        # a fold of 8, 2 PEs, 15 thresholds: 3+1+4 address bits of thresholds, 2 of bytes
+        (dict(c=16, pe=2, steps=15, idt="INT8", tdt="INT8", odt="UINT4"), 10, 8),
+        # three sets in a loop body, runtime writeable: 2 bits of set index
+        (
+            dict(c=6, pe=3, steps=7, idt="INT8", tdt="INT8", odt="INT4", ActVal=-4)
+            | dict(mlo_max_iter=3, runtime_writeable_weights=1),
+            10,
+            8,
+        ),
+        # 256 sets: 8 bits of set index, but the loop's index stream is 16 bits wide
+        (dict(c=4, pe=2, steps=3, idt="INT8", tdt="INT8", odt="UINT2", mlo_max_iter=256), 14, 16),
+    ],
+)
+def test_thresholding_rtl_wrapper(cfg, addr, set_pin):
+    model = _thresholding_model("Thresholding_rtl", **cfg)
+    op = getCustomOp(model.graph.node[0])
+    spec = op.get_wrapper_spec(model, "xczu7ev-ffvc1156-2-e")
+    w = emit_wrapper("t0", spec.kernel, spec.generics, spec.ports, spec.sim_generics)
+    _check(w)
+    pins = {p.pin: p for p in w.pins}
+    assert pins["s_axilite_AWADDR"].pin_width == addr and "s_axilite_AWPROT" not in pins
+    # the set selection pin as wide as the node declares the stream in a loop body
+    assert pins["in1_V_TDATA"].pin_width == set_pin
+    intf = op.get_verilog_top_module_intf_names()
+    assert dict(intf["s_axis"]).get("in1_V", set_pin) == set_pin
+    # the data streams as the node declares them
+    assert pins["in0_V_TDATA"].pin_width == dict(intf["s_axis"])["in0_V"]
+    assert pins["out0_V_TDATA"].pin_width == dict(intf["m_axis"])["out0_V"]
+
+
+@pytest.mark.parametrize("threshold_bits, address_bits", [(32, 6), (33, 7), (40, 7), (64, 7)])
+@pytest.mark.parametrize("runtime_writeable", [0, 1])
+@pytest.mark.parametrize("address_pin", ["s_axilite_AWADDR", "s_axilite_ARADDR"])
+def test_thresholding_rtl_axilite_addresses_include_threshold_words(
+    threshold_bits, address_bits, runtime_writeable, address_pin
+):
+    model = _thresholding_model(
+        "Thresholding_rtl",
+        c=4,
+        pe=1,
+        steps=3,
+        idt="INT8",
+        tdt=f"INT{threshold_bits}",
+        odt="UINT2",
+        runtime_writeable_weights=runtime_writeable,
+    )
+    spec = getCustomOp(model.graph.node[0]).get_wrapper_spec(model, "xczu7ev-ffvc1156-2-e")
+    wrapper = emit_wrapper("t0", spec.kernel, spec.generics, spec.ports, spec.sim_generics)
+    pins = {p.pin: p for p in wrapper.pins}
+    # Four channel addresses and three threshold addresses take two bits each;
+    # byte addressing takes two more. A second 32-bit word needs one extra bit.
+    assert pins[address_pin].pin_width == address_bits
+    _check(wrapper)
+
+
+def test_thresholding_hls_axilite_bridge(tmp_path):
+    model = _thresholding_model(
+        "Thresholding_hls", 6, 2, 15, "INT8", "INT8", "UINT4", runtime_writeable_weights=1
+    )
+    op = getCustomOp(model.graph.node[0])
+    op.set_nodeattr("code_gen_dir_ipgen", str(tmp_path))
+    w = op.generate_axilite_bridge(model)
+    _check(w)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["t0_axilite.v", "t0_axilite_core.sv"]
+    top = w.files["t0_axilite.v"]
+    # 2 bits of fold, 1 of PE, 4 of threshold: a request of 16 bits (write flag, address
+    # and threshold), a byte of response
+    assert "input [8:0] s_axilite_AWADDR," in top and "input [2:0] s_axilite_AWPROT," in top
+    assert "output [15:0] m_axis_req_tdata," in top and "input [7:0] s_axis_rsp_tdata," in top
+
+
+@pytest.mark.parametrize(
+    "sets, depth, width, addr, set_pin",
+    [
+        (1, 64, 36, 9, 8),  # 64 lines of two words
+        (3, 16, 8, 8, 8),  # 48 lines of a word
+        (256, 2, 64, 12, 8),  # 512 lines of two words, 8 bits of set index
+    ],
+)
+def test_memstream_wrapper(tmp_path, sets, depth, width, addr, set_pin):
+    w = memstream_wrapper(
+        "m0" + memstream.SUFFIX, sets, depth, width, "/data/memblock.dat", pumped=True
+    )
+    _check(w)
+    pins = {p.pin: p for p in w.pins}
+    assert pins["s_axilite_AWADDR"].pin_width == addr and "s_axilite_AWPROT" in pins
+    assert pins["s_axis_0_tdata"].pin_width == set_pin
+    assert pins["m_axis_0_tdata"].pin_width == (width + 7) // 8 * 8
+    assert w.generics["PUMPED_MEMORY"] == "1'b1" and w.generics["INIT_FILE"] == (
+        '"/data/memblock.dat"'
+    )
+    files = memstream.memstream_files(str(tmp_path), w.top)
+    assert files[-2:] == [str(tmp_path / "m0_memstream_wrapper_core.sv")] + [
+        str(tmp_path / "m0_memstream_wrapper.v")
+    ]
+    assert finnlib.rtl_files(memstream.KERNEL) == files[:-2]

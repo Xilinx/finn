@@ -4,7 +4,7 @@
 
 """Move a git resource of src/finn/resources.toml to a new commit, for maintainers.
 
-    scripts/update-resource.py hlslib --ref main      # resolve, fetch, digest, rewrite
+    scripts/update-resource.py finnlib --ref finnlib  # resolve, fetch, digest, rewrite
     scripts/update-resource.py --digest DIR           # print a directory's tree digest
 
 The new commit's tree is fetched and digested, cached as an entry, and its commit

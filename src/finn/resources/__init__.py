@@ -7,10 +7,9 @@ A resource is declared in a ``resources.toml`` table with one source:
 
 - ``package`` (and ``subdir``): a directory inside an installed module, used in
   place. FINN's own trees are package data under ``finn/_sources``, in a checkout
-  (symbolic links to finn-rtllib, finn_xsi, custom_hls) as in a wheel.
+  (a symbolic link to finn_xsi) as in a wheel.
 - ``git``, ``commit`` and ``digest``: fetched on first use, verified against the
-  digest and cached by it (finn-hlslib, the kernel library finnlib, Vivado board
-  files).
+  digest and cached by it (the kernel library finnlib, Vivado board files).
 
 A resource serves its kinds from its own directory, or each from a directory inside
 it: ``kind = { hls-include = "hls", rtl = "rtl" }`` keeps one fetched tree, with

@@ -9,11 +9,6 @@
 # FINN's own trees: package data under finn/_sources (in a checkout, symbolic links
 # to the trees beside the package).
 
-# finn-rtllib: FINN's RTL component library
-[resources.rtllib]
-package = "finn"
-subdir = "_sources/rtllib"
-
 # finn_xsi: the XSim bridge's C++ sources and Python adapter
 [resources.finn-xsi]
 package = "finn"
@@ -24,28 +19,15 @@ subdir = "_sources/finn-xsi"
 package = "finn"
 subdir = "qnn-data"
 
-# finn-hlslib HLS C++ library
-[resources.hlslib]
-kind = ["hls-include"]
-redistributable = true
-git = "https://github.com/Xilinx/finn-hlslib.git"
-commit = "7e76d3a2cae57aad69da6350e733fed3309a95cf"
-digest = "sha256:2d5ecee90d1e28b9e1ef6e4a5e9e36e281debbc26fad5dfa666cb1205613266d"
-
-# custom_hls: FINN's own HLS headers
-[resources.custom-hls]
-kind = ["hls-include"]
-package = "finn"
-subdir = "_sources/custom-hls"
-
-# finnlib: FINN's kernel library, its RTL sources in rtl. The whole tree is kept,
-# so the library's licence comes with it.
+# finnlib: FINN's kernel library, its HLS headers in hls (included by their path
+# there, "shape/pad.hpp") and its RTL sources in rtl. The whole tree is kept, so
+# the library's licence comes with it.
 [resources.finnlib]
-kind = { rtl = "rtl" }
+kind = { hls-include = "hls", rtl = "rtl" }
 redistributable = true
 git = "https://github.com/Xilinx/finn-hlslib.git"
-commit = "52707982a4dc5a80ab9660a1bc99b06be33d5f62"
-digest = "sha256:168e21b9be5f1d0bd36c03297f5a2499cf5215db18ed4edcd9d208714fb6bd1d"
+commit = "64955f3213a584cf95a5b8b52583166ae471887d"
+digest = "sha256:54cc48f48931384b16479d279041932488d8789e10d96e7409f80b47af9e7ba2"
 
 # Vivado board files. Third-party files FINN does not redistribute; each root is
 # a separate Vivado board repository path.

@@ -4,8 +4,10 @@ paths:
 ---
 # Common Style Guidelines
 
-These apply to all FINN source code: SystemVerilog, C++/HLS and Python. The
-language-specific files in this directory add to them.
+These apply to all FINN source code and to the kernel library's: SystemVerilog,
+C++/HLS and Python. The language-specific rules add to them: Python in this
+directory, SystemVerilog, C++ and HLS in the kernel library's
+[`rules/`](https://github.com/Xilinx/finn-hlslib/blob/finnlib/rules/README.md).
 
 The guidelines are strict but not religious. Deviations are possible but must be
 rare and always accompanied by an explanatory comment in the sources.
@@ -14,7 +16,7 @@ rare and always accompanied by an explanatory comment in the sources.
 
 Every source file starts with a copyright notice and an SPDX license identifier.
 The license is that of the repository the file lives in: BSD-3-Clause for FINN,
-finn-hlslib and finn-rtllib. Keep the identifier of an existing file; do not
+MIT for the kernel library (`SPDX-License-Identifier: MIT`). Keep the identifier of an existing file; do not
 change the license of code you merely edit.
 
 SystemVerilog and C++:

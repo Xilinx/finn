@@ -34,7 +34,6 @@ from qonnx.transformation.general import GiveUniqueNodeNames
 from qonnx.util.basic import qonnx_make_model
 from unittest.mock import patch
 
-from finn import resources
 from finn.custom_op.fpgadataflow.rtl.thresholding_rtl import Thresholding_rtl
 from finn.transformation.fpgadataflow.create_stitched_ip import CreateStitchedIP
 from finn.transformation.fpgadataflow.export_portable_rtl import ExportPortableRTL
@@ -43,13 +42,14 @@ from finn.transformation.fpgadataflow.insert_fifo import InsertFIFO
 from finn.transformation.fpgadataflow.make_pynq_proj import collect_ip_dirs
 from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
+from finn.util import finnlib
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
 from finn_test_helpers import make_pumped_chain_model
 
 fpgapart = "xczu3eg-sfvc784-2-e"
 clk_ns = 5.0
-THRESHOLDING_XDC = resources.join("rtllib", "thresholding/hdl/thresholding.xdc")
+(THRESHOLDING_XDC,) = finnlib.xdc_files("nonlin/thresholding")
 # A constraint on the module thresholding for the tests: MAX_FANOUT_MODE on the
 # outputs of all its flip-flops, which every elaboration of the module has. MISS is
 # replaced by the cell filter (FD: flip-flops, or one that matches nothing).
@@ -191,8 +191,9 @@ def test_thresholding_rtl_xdc_files(n_steps, deep_pipeline):
     model = make_thresholding_chain_model(n_steps, deep_pipeline)
     xdc_files = getCustomOp(model.graph.node[0]).get_xdc_files()
     if n_steps > 1 or deep_pipeline:
-        assert xdc_files == [(THRESHOLDING_XDC, "thresholding")]
-        assert os.path.isfile(THRESHOLDING_XDC)
+        expected = os.path.realpath(THRESHOLDING_XDC)
+        assert [(os.path.realpath(f), m) for f, m in xdc_files] == [(expected, "thresholding")]
+        assert os.path.isfile(expected)
     else:
         assert xdc_files == []
 

@@ -12,6 +12,7 @@ from onnx import TensorProto, helper
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
+from qonnx.transformation.base import Transformation
 from qonnx.transformation.general import GiveUniqueNodeNames, RemoveUnusedTensors
 from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
@@ -21,8 +22,12 @@ from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
 import finn.builder.build_dataflow as build
 import finn.builder.build_dataflow_config as build_cfg
 import finn.core.onnx_exec as oxe
+import finn.transformation.fpgadataflow.set_fifo_depths as set_fifo_depths
 from finn.analysis.fpgadataflow.fifo_transaction_counts import fifo_transaction_counts
+from finn.builder.build_dataflow_phases import _apply_to_loop_bodies
+from finn.builder.build_dataflow_steps import step_loop_body_set_fifo_depths
 from finn.transformation.fpgadataflow.compile_cppsim import CompileCppSim
+from finn.transformation.fpgadataflow.create_stitched_ip import CreateStitchedIP
 from finn.transformation.fpgadataflow.minimize_accumulator_width import (
     MinimizeAccumulatorWidth,
 )
@@ -30,6 +35,7 @@ from finn.transformation.fpgadataflow.minimize_weight_bit_width import (
     MinimizeWeightBitWidth,
 )
 from finn.transformation.fpgadataflow.prepare_cppsim import PrepareCppSim
+from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.util.basic import (
     get_dsp_block,
@@ -40,6 +46,7 @@ from finn.util.basic import (
     pynq_part_map,
     robust_rmtree,
 )
+from finn.util.fpgadataflow import check_unique_rtl_modules, generated_rtl_modules
 from finn.util.rtlsim import check_fifo_log_consistency, read_fifo_log_snapshot
 from finn_test_helpers import stage_hw_deployment
 
@@ -562,13 +569,11 @@ def assert_mlo_fifo_logs(build_dir, loop_name):
     stitched_body_logs = _read_fifo_log_dir(f"{log_root}/stitched_ip_rtlsim/{loop_name}")
 
     # every sizing log has to name a FIFO in the loop body it was simulated with;
-    # the body's nodes carry no loop prefix, the log names do
+    # the body's nodes carry the loop prefix already, as do the log names
     body_pre_fifosim = ModelWrapper(
         f"{log_root}/fifo_sizing/{loop_name}/intermediate_models/{body_prefix}pre_fifosim.onnx"
     )
-    sim_fifos = {
-        body_prefix + n.name for n in body_pre_fifosim.get_nodes_by_op_type("StreamingFIFO_rtl")
-    }
+    sim_fifos = {n.name for n in body_pre_fifosim.get_nodes_by_op_type("StreamingFIFO_rtl")}
     assert set(sizing_logs) == sim_fifos, (
         f"fifo_sizing/{loop_name}: logs {sorted(sizing_logs)} do not match the "
         f"simulated FIFOs {sorted(sim_fifos)}"
@@ -1613,3 +1618,195 @@ def test_finnloop_end2end_mlo_ddr(
         stage_hw_deployment(tmp_output_dir + "/deploy", board, model_title, x, y_ref)
 
     robust_rmtree(tmp_output_dir)
+
+
+@pytest.mark.fpgadataflow
+def test_finnloop_prepare_ip_leaves_block_design_unbuilt(tmp_path, monkeypatch):
+    monkeypatch.setenv("FINN_BUILD_DIR", str(tmp_path))
+    body = helper.make_graph(
+        [
+            helper.make_node(
+                "StreamingFIFO_rtl",
+                ["body_in"],
+                ["body_out"],
+                name="fifo",
+                domain="finn.custom_op.fpgadataflow.rtl",
+                backend="fpgadataflow",
+                depth=2,
+                folded_shape=[1, 4, 1],
+                normal_shape=[1, 4],
+                dataType="INT8",
+            )
+        ],
+        "body",
+        [create_tensor_info("body_in", [1, 4])],
+        [create_tensor_info("body_out", [1, 4])],
+    )
+    loop = helper.make_node(
+        "FINNLoop",
+        ["inp"],
+        ["out"],
+        name="loop",
+        domain="finn.custom_op.fpgadataflow.rtl",
+        backend="fpgadataflow",
+        body=body,
+        iteration=2,
+        inputDataType="INT8",
+        outputDataType="INT8",
+    )
+    model = ModelWrapper(
+        qonnx_make_model(
+            helper.make_graph(
+                [loop],
+                "model",
+                [create_tensor_info("inp", [1, 4])],
+                [create_tensor_info("out", [1, 4])],
+            )
+        )
+    )
+    model = model.transform(PrepareIP("xc7z020clg400-1", 5.0))
+    inst = getCustomOp(model.graph.node[0])
+    assert inst.get_nodeattr("code_gen_dir_ipgen") != ""
+    assert inst.get_nodeattr("ipgen_path") == ""
+    assert inst.get_nodeattr("ip_path") == ""
+    assert inst.get_nodeattr("gen_top_module") == ""
+    assert inst.get_nodeattr("gen_kernel") == ""
+
+
+def _thresholding_rtl(name, inp, outp, thresh, pe, idt):
+    return helper.make_node(
+        "Thresholding_rtl",
+        [inp, thresh],
+        [outp],
+        name=name,
+        domain="finn.custom_op.fpgadataflow.rtl",
+        backend="fpgadataflow",
+        NumChannels=4,
+        PE=pe,
+        numSteps=15,
+        inputDataType=idt,
+        weightDataType=idt,
+        outputDataType="UINT4",
+        ActVal=0,
+    )
+
+
+def _finnloop_model(body, outer_nodes=()):
+    """A model of the outer nodes followed by a FINNLoop named FINNLoop_0 around body,
+    all on [1, 4] tensors from inp to out."""
+    loop_in = outer_nodes[-1].output[0] if outer_nodes else "inp"
+    loop = helper.make_node(
+        "FINNLoop",
+        [loop_in],
+        ["out"],
+        name="FINNLoop_0",
+        domain="finn.custom_op.fpgadataflow.rtl",
+        backend="fpgadataflow",
+        body=body,
+        iteration=2,
+        inputDataType="INT4",
+        outputDataType="UINT4",
+    )
+    return ModelWrapper(
+        qonnx_make_model(
+            helper.make_graph(
+                [*outer_nodes, loop],
+                "model",
+                [create_tensor_info("inp", [1, 4])],
+                [create_tensor_info("out", [1, 4])],
+                value_info=[create_tensor_info(n.output[0], [1, 4]) for n in outer_nodes],
+            )
+        )
+    )
+
+
+@pytest.mark.fpgadataflow
+def test_finnloop_body_fifo_sizing_keeps_module_names_unique(tmp_path, monkeypatch):
+    """The DWC that FIFO sizing inserts into a loop body has its RTL generated there,
+    under the name of the loop body: with the loop's prefix, its module is not the
+    one of the DWC of the same number in the outer graph."""
+
+    class NoStitchedIP(Transformation):
+        def __init__(self, *args, **kwargs):
+            super().__init__()
+
+        def apply(self, model):
+            return (model, False)
+
+    # the FIFO sizing simulation needs Vivado: every FIFO reports a fill level of 2
+    monkeypatch.setenv("FINN_BUILD_DIR", str(tmp_path))
+    monkeypatch.setattr(set_fifo_depths, "CreateStitchedIP", NoStitchedIP)
+    monkeypatch.setattr(
+        set_fifo_depths,
+        "xsi_fifosim",
+        lambda *args, **kwargs: {"maxcount": 2, **{"maxcount_%d" % i: 2 for i in range(1, 8)}},
+    )
+
+    # PE 1 into PE 4: FIFO sizing inserts a DWC between the two
+    body = helper.make_graph(
+        [
+            _thresholding_rtl("FINNLoop_0_Thresholding_rtl_0", "b_in", "b_mid", "t0", 1, "INT4"),
+            _thresholding_rtl("FINNLoop_0_Thresholding_rtl_1", "b_mid", "b_out", "t1", 4, "UINT4"),
+        ],
+        "body",
+        [create_tensor_info("b_in", [1, 4])],
+        [create_tensor_info("b_out", [1, 4])],
+        value_info=[create_tensor_info("b_mid", [1, 4])],
+    )
+    body_model = ModelWrapper(qonnx_make_model(body))
+    body_model.set_tensor_datatype("b_in", DataType["INT4"])
+    for t, dt in [("t0", DataType["INT4"]), ("t1", DataType["UINT4"])]:
+        body_model.set_initializer(t, np.sort(gen_finn_dt_tensor(dt, (4, 15)), axis=1))
+    body_model = body_model.transform(InferDataTypes())
+    # the outer graph's own DWC, generated under its node name
+    outer_dwc = helper.make_node(
+        "StreamingDataWidthConverter_rtl",
+        ["inp"],
+        ["dwc_out"],
+        name="StreamingDataWidthConverter_rtl_0",
+        domain="finn.custom_op.fpgadataflow.rtl",
+        backend="fpgadataflow",
+        gen_top_module="StreamingDataWidthConverter_rtl_0",
+    )
+    model = _finnloop_model(body_model.graph, [outer_dwc])
+
+    cfg = build_cfg.DataflowBuildConfig(
+        output_dir=str(tmp_path / "out"),
+        synth_clk_period_ns=5.0,
+        fpga_part="xczu3eg-sbva484-1-e",
+        generate_outputs=[],
+    )
+    model = _apply_to_loop_bodies(model, cfg, step_loop_body_set_fifo_depths)
+
+    body_modules = [(m, n) for m, n in generated_rtl_modules(model) if n.startswith("FINNLoop_0/")]
+    assert any("StreamingDataWidthConverter" in m for m, _ in body_modules), body_modules
+    unprefixed = [(m, n) for m, n in body_modules if not m.startswith("FINNLoop_0_")]
+    assert unprefixed == [], f"loop-body modules without the loop's prefix: {unprefixed}"
+    check_unique_rtl_modules(model)
+
+
+@pytest.mark.fpgadataflow
+def test_create_stitched_ip_rejects_duplicate_module_names():
+    """Two nodes that generated the same module name, one of them in a loop body,
+    stop the stitching before Vivado runs."""
+
+    def fifo(name, inp, outp):
+        return helper.make_node(
+            "StreamingFIFO_rtl",
+            [inp],
+            [outp],
+            name=name,
+            domain="finn.custom_op.fpgadataflow.rtl",
+            backend="fpgadataflow",
+            gen_top_module="StreamingFIFO_rtl_0",
+        )
+
+    body = helper.make_graph(
+        [fifo("FINNLoop_0_StreamingFIFO_rtl_0", "b_in", "b_out")],
+        "body",
+        [create_tensor_info("b_in", [1, 4])],
+        [create_tensor_info("b_out", [1, 4])],
+    )
+    model = _finnloop_model(body, [fifo("StreamingFIFO_rtl_0", "inp", "fifo_out")])
+    with pytest.raises(ValueError, match="StreamingFIFO_rtl_0 by StreamingFIFO_rtl_0, "):
+        model.transform(CreateStitchedIP("xczu3eg-sbva484-1-e", 5.0))

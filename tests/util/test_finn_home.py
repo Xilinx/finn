@@ -15,12 +15,19 @@ from pathlib import Path
 
 from finn import resources, xsi
 from finn.resources import _cli, _store, prepare
+from finn.util import finnlib
 from finn.util.basic import get_pynq_golden_dir, make_build_dir, tcl_string
 from finn.util.launcher import xilinx_tool
 from finn.util.paths import home, scratch
 from finn.xsi import paths
 
 pytestmark = pytest.mark.util
+
+
+@pytest.fixture(scope="module")
+def library():
+    # Resolve under the original environment before function-scoped state isolation.
+    return resources.path("finnlib")
 
 
 @pytest.fixture
@@ -121,10 +128,10 @@ def test_hls_include_paths_reach_the_compiler_whole(state, tmp_path, monkeypatch
         hls_include_flags,
     )
 
-    includes = [tmp_path / "hlslib", tmp_path / 'custom hls $HOME [x] "q" \\']
-    for variable, include in zip(("FINN_RESOURCES_HLSLIB", "FINN_RESOURCES_CUSTOM_HLS"), includes):
-        include.mkdir()
-        monkeypatch.setenv(variable, str(include))
+    library = tmp_path / 'kernel library $HOME [x] "q" \\'
+    (library / "hls").mkdir(parents=True)
+    monkeypatch.setenv("FINN_RESOURCES_FINNLIB", str(library))
+    includes = [library / "hls"]
     line = next(line for line in templates.ipgentcl_template.splitlines() if "-cflags" in line)
     line = line.replace("$HLSINCLUDES$", hls_include_flags()).replace("$TOPFXN$", "top")
     stub = "set config_hwsrcdir src\nproc add_files {args} {puts -nonewline [lindex $args end]}\n"
@@ -153,16 +160,22 @@ def tclsh(tmp_path, script):
 
 
 @pytest.mark.skipif(not shutil.which("tclsh"), reason="tclsh is not installed")
-def test_rtl_resources_reach_ipi_tcl_as_one_file_each(state, tmp_path, monkeypatch):
+def test_rtl_resources_reach_ipi_tcl_as_one_file_each(library, state, tmp_path, monkeypatch):
     from onnx import helper  # noqa: PLC0415
     from qonnx.custom_op.registry import getCustomOp  # noqa: PLC0415
 
-    rtllib = tmp_path / 'rtl lib $HOME [x] "q"'
-    shutil.copytree(resources.path("rtllib"), rtllib)
-    monkeypatch.setenv("FINN_RESOURCES_RTLLIB", str(rtllib))
+    original_library = library
+    library = tmp_path / 'kernel lib $HOME [x] "q"'
+    shutil.copytree(original_library, library)
+    monkeypatch.setenv("FINN_RESOURCES_FINNLIB", str(library))
     generated = tmp_path / "generated"
     generated.mkdir()
-    for name in ("dotprod_memstream_wrapper.v", "fifo.v"):
+    for name in (
+        "dotprod_memstream_wrapper.v",
+        "dotprod_memstream_wrapper_core.sv",
+        "fifo_core.sv",
+        "fifo.v",
+    ):
         (generated / name).write_text("")
     common = dict(backend="fpgadataflow", code_gen_dir_ipgen=str(generated))
     nodes = [
@@ -201,18 +214,57 @@ def test_rtl_resources_reach_ipi_tcl_as_one_file_each(state, tmp_path, monkeypat
     result = tclsh(tmp_path, VIVADO_ADD_FILES + "\n".join(commands))
     files = [Path(f) for f in result.splitlines()]
     assert len(files) == len(commands) and all(f.is_file() for f in files)
-    assert [f.name for f in files if f.is_relative_to(rtllib)] == [
+    assert [f.name for f in files if f.is_relative_to(library)] == [
+        # the memstream_axi_ap of the library, as its reader lists it
         "axilite.sv",
-        "memstream_axi.sv",
         "memstream.sv",
-        "fifo_gauge.sv",
+        "memstream_axi.sv",
+        "memstream_axi_ap.sv",
+        # the FIFO's fifo_axi, as its reader lists it
         "fifo.sv",
+        "fifo_gauge.sv",
+        "fifo_axi.sv",
     ]
+    assert [str(f) for f in files if f.is_relative_to(library)] == finnlib.rtl_files(
+        "infra/memstream_axi_ap"
+    ) + finnlib.rtl_files("infra/fifo_axi")
+
+
+@pytest.mark.parametrize("abspath", [False, True])
+def test_fifo_lists_its_sources_without_hdl_generation(tmp_path, abspath):
+    from onnx import helper  # noqa: PLC0415
+    from qonnx.custom_op.registry import getCustomOp  # noqa: PLC0415
+
+    node = helper.make_node(
+        "StreamingFIFO_rtl",
+        ["in"],
+        ["out"],
+        "fifo",
+        domain="finn.custom_op.fpgadataflow.rtl",
+        backend="fpgadataflow",
+        depth=32,
+        folded_shape=[1, 4],
+        dataType="INT2",
+        gen_top_module="fifo",
+        code_gen_dir_ipgen=str(tmp_path),
+    )
+    op = getCustomOp(node)
+    assert op.get_nodeattr("gen_kernel") == ""
+    expected = finnlib.rtl_files("infra/fifo_axi") + [
+        str(tmp_path / "fifo_core.sv"),
+        str(tmp_path / "fifo.v"),
+    ]
+    try:
+        files = op.get_rtl_file_list(abspath=abspath)
+    except RuntimeError:
+        files = []
+    assert files == (expected if abspath else [Path(f).name for f in expected])
+    assert op.get_nodeattr("gen_kernel") == "" and list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.skipif(not shutil.which("tclsh"), reason="tclsh is not installed")
 @pytest.mark.parametrize("name", ["rtl lib", 'rtl lib $HOME [x] "q"'])
-def test_a_stitched_project_reads_rtl_resources_whole(name, state, tmp_path, monkeypatch):
+def test_a_stitched_project_reads_rtl_resources_whole(name, library, state, tmp_path, monkeypatch):
     from onnx import TensorProto, helper  # noqa: PLC0415
     from qonnx.core.datatype import DataType  # noqa: PLC0415
     from qonnx.core.modelwrapper import ModelWrapper  # noqa: PLC0415
@@ -226,9 +278,10 @@ def test_a_stitched_project_reads_rtl_resources_whole(name, state, tmp_path, mon
         SpecializeLayers,
     )
 
-    rtllib = tmp_path / name
-    shutil.copytree(resources.path("rtllib"), rtllib)
-    monkeypatch.setenv("FINN_RESOURCES_RTLLIB", str(rtllib))
+    original_library = library
+    library = tmp_path / ("kernel " + name)
+    shutil.copytree(original_library, library)
+    monkeypatch.setenv("FINN_RESOURCES_FINNLIB", str(library))
     build = tmp_path / "build"
     monkeypatch.setenv("FINN_BUILD_DIR", str(build))
     # An RTL DotProd with its weights in a memstream, between RTL FIFOs: no tool generates them.
@@ -282,10 +335,11 @@ def test_a_stitched_project_reads_rtl_resources_whole(name, state, tmp_path, mon
     )
     result = tclsh(tmp_path, VIVADO_ADD_FILES + repositories + "\n".join(commands))
     paths = [Path(p) for p in result.splitlines()]
-    assert [p for p in paths if not (p.is_relative_to(rtllib) or p.is_relative_to(build))] == []
-    resources_read = [p for p in paths if p.is_relative_to(rtllib)]
+    roots = (library, build)
+    assert [p for p in paths if not any(p.is_relative_to(r) for r in roots)] == []
+    resources_read = [p for p in paths if p.is_relative_to(library)]
     assert all(p.exists() for p in resources_read)
-    assert {"memstream", "fifo.sv", "memstream.sv", "dotp.sv", "sim_ctrl.v"} <= {
+    assert {"infra", "fifo.sv", "memstream.sv", "dotp.sv", "sim_ctrl.v"} <= {
         p.name for p in resources_read
     }
 
@@ -319,7 +373,9 @@ def test_stitched_rtlsim_reads_each_listed_source_whole(state, tmp_path, monkeyp
     assert compiled.value.args[0] == sources
 
 
-def test_portable_rtl_keeps_the_rtllib_layout_wherever_rtllib_lives(state, tmp_path, monkeypatch):
+def test_portable_rtl_keeps_the_rtllib_layout_wherever_rtllib_lives(
+    library, state, tmp_path, monkeypatch
+):
     from qonnx.core.modelwrapper import ModelWrapper  # noqa: PLC0415
     from qonnx.util.basic import qonnx_make_model  # noqa: PLC0415
 
@@ -329,15 +385,20 @@ def test_portable_rtl_keeps_the_rtllib_layout_wherever_rtllib_lives(state, tmp_p
 
     # As in a wheel, the directory is not named finn-rtllib; it is selected through a link.
     rtllib = tmp_path / "site packages/finn/_sources/rtllib"
-    shutil.copytree(resources.path("rtllib"), rtllib)
+    shutil.copytree(library, rtllib)
     (tmp_path / "selected").symlink_to(rtllib)
-    monkeypatch.setenv("FINN_RESOURCES_RTLLIB", str(tmp_path / "selected"))
+    monkeypatch.setenv("FINN_RESOURCES_FINNLIB", str(tmp_path / "selected"))
+    # two of the library's files by their paths below its root
+    rtl = os.path.realpath(finnlib.rtl_root())
+    fifo, memstream = (
+        os.path.relpath(f, rtl) for f in finnlib.rtl_files("infra/fifo", "infra/memstream")
+    )
     project = tmp_path / "stitched"
     project.mkdir()
     (project / "top_wrapper.v").write_text("module top_wrapper; endmodule\n")
     sources = [
-        tmp_path / "selected/fifo/hdl/fifo.sv",
-        rtllib / "memstream/hdl/memstream.sv",
+        tmp_path / "selected/rtl" / fifo,
+        rtllib / "rtl" / memstream,
         project / "top_wrapper.v",
     ]
     (project / "all_verilog_srcs.txt").write_text("".join(f"{s}\n" for s in sources))
@@ -349,14 +410,12 @@ def test_portable_rtl_keeps_the_rtllib_layout_wherever_rtllib_lives(state, tmp_p
     exported = sorted(
         str(f.relative_to(export)) for f in (export / "rtl").rglob("*") if f.is_file()
     )
-    assert exported == [
-        "rtl/rtllib/fifo/hdl/fifo.sv",
-        "rtl/rtllib/memstream/hdl/memstream.sv",
-        "rtl/src/top_wrapper.v",
-    ]
+    assert exported == sorted(
+        ["rtl/rtllib/" + fifo, "rtl/rtllib/" + memstream, "rtl/src/top_wrapper.v"]
+    )
     filelist = (export / "filelist.f").read_text()
     library, design = filelist.split("// Design files")
-    assert "rtl/rtllib/fifo/hdl/fifo.sv" in library and "rtl/src/top_wrapper.v" in design
+    assert "rtl/rtllib/" + fifo in library and "rtl/src/top_wrapper.v" in design
 
 
 def test_xsi_key_changes_with_flags_and_pybind_version(state, monkeypatch):

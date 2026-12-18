@@ -122,8 +122,8 @@ Please refer to the coding rules in the `rules/ <https://github.com/Xilinx/finn/
 * `style_common.md <https://github.com/Xilinx/finn/blob/dev/rules/style_common.md>`_: file headers and licenses, comments, domain abbreviations
 * `style_python.md <https://github.com/Xilinx/finn/blob/dev/rules/style_python.md>`_: Python formatting, naming, docstrings, type hints, and errors
 * `patterns_finn.md <https://github.com/Xilinx/finn/blob/dev/rules/patterns_finn.md>`_: FINN-specific patterns: custom ops, transformations, node attributes, testing
-* `style_cpp.md <https://github.com/Xilinx/finn/blob/dev/rules/style_cpp.md>`_ and `style_hls.md <https://github.com/Xilinx/finn/blob/dev/rules/style_hls.md>`_: C++/HLS naming, documentation, formatting, and kernel architecture
-* `style_sv.md <https://github.com/Xilinx/finn/blob/dev/rules/style_sv.md>`_: SystemVerilog module structure, signal naming, and design patterns
+* `style_cpp.md <https://github.com/Xilinx/finn-hlslib/blob/finnlib/rules/style_cpp.md>`_ and `style_hls.md <https://github.com/Xilinx/finn-hlslib/blob/finnlib/rules/style_hls.md>`_: C++/HLS naming, documentation, formatting, and kernel architecture
+* `style_sv.md <https://github.com/Xilinx/finn-hlslib/blob/finnlib/rules/style_sv.md>`_: SystemVerilog module structure, signal naming, and design patterns
 
 Following these standards ensures consistency across the codebase and makes code
 easier to read, review, and maintain.

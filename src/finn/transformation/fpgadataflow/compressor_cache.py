@@ -7,10 +7,17 @@ import os
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
+from typing import TYPE_CHECKING
 
-from finn.util import compressor_dotp, compressor_sched
+from finn.util import finnlib
 from finn.util.basic import make_build_dir
 from finn.util.fpgadataflow import is_rtl_node
+
+if TYPE_CHECKING:
+    from finn.util import compressor_dotp, compressor_sched
+else:
+    compressor_dotp = finnlib.lazy_module("arith/compressor_dotp.py")
+    compressor_sched = finnlib.lazy_module("arith/compressor_sched.py")
 
 
 class WriteCompressorCache(Transformation):
