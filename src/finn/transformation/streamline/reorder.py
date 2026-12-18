@@ -539,6 +539,13 @@ class MoveMulPastMaxPool(Transformation):
         return (model, graph_modified)
 
 
+def _has_padding(node: NodeProto) -> bool:
+    pads = get_by_name(node.attribute, "pads")
+    auto_pad = get_by_name(node.attribute, "auto_pad")
+    padded = pads is not None and any(p != 0 for p in pads.ints)
+    return padded or (auto_pad is not None and auto_pad.s not in [b"NOTSET", b"VALID"])
+
+
 class MoveScalarLinearPastInvariants(Transformation):
     """Move scalar linear operations (mul, add) past functions which are invariant
     to them. Specifically, matches and transforms the following patterns:
@@ -546,12 +553,13 @@ class MoveScalarLinearPastInvariants(Transformation):
     f(x+C) -> f(x) + C
     where x is a dynamic input, C is a constant tensor.
     Known f which obey this property are: Reshape, Flatten, Transpose,
-    GlobalAveragePool
+    GlobalAveragePool, AveragePool without padding
     """
 
     # Op-types of currently supported invariants
     SUPPORTED_INVARIANTS = {
         "GlobalAveragePool",
+        "AveragePool",
         "Reshape",
         "Transpose",
         "Flatten",
@@ -573,6 +581,9 @@ class MoveScalarLinearPastInvariants(Transformation):
                 mode = get_by_name(n.attribute, "mode").s.decode("ascii")
                 is_nearest_neighbor_resample = mode == "nearest"
             if n.op_type in self.SUPPORTED_INVARIANTS or is_nearest_neighbor_resample:
+                # padding averaged in does not commute with an Add
+                if n.op_type == "AveragePool" and _has_padding(n):
+                    continue
                 in0 = n.input[0]
                 if in0 is None:
                     continue

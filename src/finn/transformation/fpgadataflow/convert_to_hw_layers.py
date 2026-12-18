@@ -1253,11 +1253,47 @@ class InferGlobalAccPoolLayer(Transformation):
         return (model, graph_modified)
 
 
+def _avg_pool_absorber(model: ModelWrapper, tensor: str) -> NodeProto | None:
+    """The node that takes the 1 / (KH KW) of an AveragePool with output
+    tensor: its only consumer, past Transposes, if it is a MultiThreshold,
+    Thresholding or Requant with constant thresholds or scale, else None."""
+    while True:
+        consumers = model.find_consumers(tensor)
+        if consumers is None or len(consumers) != 1:
+            return None
+        node = consumers[0]
+        if node.op_type == "Transpose":
+            tensor = node.output[0]
+            continue
+        if node.op_type not in ["MultiThreshold", "Thresholding", "Requant"]:
+            return None
+        if len(node.input) < 2 or model.get_initializer(node.input[1]) is None:
+            return None
+        return node
+
+
+def _absorb_avg_pool_divisor(model: ModelWrapper, node: NodeProto, k: int) -> None:
+    """Make node take the window sum instead of the average over k inputs:
+    thresholds times k, a Requant scale divided by k."""
+    param = model.get_initializer(node.input[1]).astype(np.float64)
+    param = param / k if node.op_type == "Requant" else param * k
+    model.set_initializer(node.input[1], param.astype(np.float32))
+    pdt = model.get_tensor_datatype(node.input[1])
+    if node.op_type != "Requant" and pdt.is_integer():
+        lo, hi = int(param.min()), int(param.max())
+        pdt = DataType.get_smallest_possible(min(lo, -hi - 1) if lo < 0 else hi)
+        model.set_tensor_datatype(node.input[1], pdt)
+        if node.op_type == "Thresholding":
+            getCustomOp(node).set_nodeattr("weightDataType", pdt.name)
+
+
 class InferPool(Transformation):
     """Replace MaxPool / QuantAvgPool2d / MaxPoolNHWC ONNX nodes with a
     consolidated Pool HW custom op that internally fuses finn::Pad + finn::InputGen
     + finn::Pool.  Transpose nodes are inserted around the Pool node
-    when the original data layout is NCHW."""
+    when the original data layout is NCHW. An AveragePool without padding
+    becomes a Pool summing the window if the MultiThreshold, Thresholding or
+    Requant after it can take the 1 / (KH KW)."""
 
     def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
@@ -1265,7 +1301,7 @@ class InferPool(Transformation):
         graph_modified = False
         for node in graph.node:
             node_ind += 1
-            if node.op_type in ["MaxPool", "QuantAvgPool2d", "MaxPoolNHWC"]:
+            if node.op_type in ["MaxPool", "QuantAvgPool2d", "MaxPoolNHWC", "AveragePool"]:
                 node_input = node.input[0]
                 ishape = model.get_tensor_shape(node_input)
                 node_output = node.output[0]
@@ -1294,6 +1330,21 @@ class InferPool(Transformation):
                     sh, sw = inst.get_nodeattr("strides")
                     ceil_mode = inst.get_nodeattr("ceil_mode")
                     dlayout = "NHWC"
+                elif node.op_type == "AveragePool":
+                    kh, kw = list(get_by_name(node.attribute, "kernel_shape").ints)
+                    strides = get_by_name(node.attribute, "strides")
+                    sh, sw = list(strides.ints) if strides is not None else [1, 1]
+                    ceil_mode_attr = get_by_name(node.attribute, "ceil_mode")
+                    ceil_mode = ceil_mode_attr.i if ceil_mode_attr is not None else 0
+                    auto_pad = get_by_name(node.attribute, "auto_pad")
+                    dilations = get_by_name(node.attribute, "dilations")
+                    if (
+                        ceil_mode
+                        or (auto_pad is not None and auto_pad.s not in [b"NOTSET", b"VALID"])
+                        or (dilations is not None and any(d != 1 for d in dilations.ints))
+                    ):
+                        continue
+                    dlayout = "NCHW"
                 try:
                     pad = list(get_by_name(node.attribute, "pads").ints)
                 except AttributeError:
@@ -1340,6 +1391,18 @@ class InferPool(Transformation):
                     pool_fxn = "QuantAvgPool"
                     pool_size_param = inst.get_shifts()
                     accum_bits = inst.get_accum_size()
+                elif node.op_type == "AveragePool":
+                    absorber = _avg_pool_absorber(model, node_output)
+                    if any(x != 0 for x in pad) or absorber is None:
+                        continue
+                    # the window sum (QuantAvgPool without shift), the consumer divides
+                    pool_fxn = "QuantAvgPool"
+                    lo, hi = kh * kw * idt.min(), kh * kw * idt.max()
+                    odt = DataType.get_smallest_possible(min(lo, -hi - 1) if lo < 0 else hi)
+                    accum_bits = odt.bitwidth()
+                    pool_size_param = 0
+                    _absorb_avg_pool_divisor(model, absorber, kh * kw)
+                    model.set_tensor_datatype(node_output, odt)
                 else:
                     raise Exception(
                         "pad_value and pool_fxn not configured for {}".format(node.op_type)
