@@ -257,7 +257,17 @@ def _prepare(name: str) -> tuple[ModelWrapper, dict[str, np.ndarray], np.ndarray
     return model, inp, y
 
 
-def _build(model: ModelWrapper, name: str, impl: str, exec_mode: str, mem_mode: str, part: str):
+def _build(
+    model: ModelWrapper,
+    name: str,
+    impl: str,
+    exec_mode: str,
+    mem_mode: str,
+    part: str,
+    **attrs: Any,
+):
+    """Folds, specializes and prepares the layer for exec_mode; ``attrs``
+    are further node attributes of the specialized layer."""
     simd, pe, th, lanes = LAYERS[name][1]
     node = model.get_nodes_by_op_type("DotProd")[0]
     inst = getCustomOp(node)
@@ -271,6 +281,8 @@ def _build(model: ModelWrapper, name: str, impl: str, exec_mode: str, mem_mode: 
     if impl == "rtl":
         inst.set_nodeattr("TH", th)
         inst.set_nodeattr("Lanes", lanes)
+    for key, value in attrs.items():
+        inst.set_nodeattr(key, value)
     assert inst.get_config_errors() == []
     model = model.transform(GiveUniqueNodeNames())
     if exec_mode == "cppsim":
@@ -504,6 +516,51 @@ def test_fpgadataflow_dotprod_legacy_simd(name: str) -> None:
     bound = 1.01 if win.colbuf else 1.05
     assert legacy <= inst.get_exp_cycles() <= bound * legacy, (inst.get_exp_cycles(), legacy)
     _check(model, inp, y, "rtlsim")
+
+
+# backend, exec_mode: the column buffers with the input a band ahead
+BAND_AHEAD = [("hls", "cppsim"), ("hls", "rtlsim"), ("rtl", "rtlsim")]
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.vivado
+@pytest.mark.slow
+@pytest.mark.parametrize("case", BAND_AHEAD, ids=["-".join(c) for c in BAND_AHEAD])
+def test_fpgadataflow_dotprod_colbuf_band_ahead(case: tuple[str, str]) -> None:
+    """Column buffers whose input completes the next band while the windows
+    of the current one are still served: the input as wide as the kernel and
+    the stride (W = KW = SW in columns) at the least depth, eight replays
+    per window. Telling the bands apart by their parity, the read took the
+    write two bands ahead for its own band and waited for its columns, the
+    write for free entries: a deadlock (no output, cppsim times out). HLS
+    stalls as a whole with its consumer, so that its write gets ahead by the
+    replays alone; the RTL took backpressure to get there."""
+    impl, exec_mode = case
+    name = "conv_band_ahead"
+    LAYERS[name] = (
+        lambda: conv([1, 3, 4, 2], 8, [3, 2], "INT4", "INT3", strides=[1, 2]),
+        (9, 1, 1, 1),
+    )
+    try:
+        model, inp, y = _prepare(name)
+        model = _build(
+            model, name, impl, exec_mode, "internal_decoupled", PART, windowImpl="colbuf"
+        )
+    finally:
+        del LAYERS[name]
+    inst = getCustomOp([n for n in model.graph.node if n.op_type.startswith("DotProd")][0])
+    win = inst.get_window()
+    assert win.colbuf and win.w == win.kw == win.sw and win.colbuf_depth == win.colbuf_min_depth
+    # the last window beat of each band but the last is loaded after the
+    # last column of the next band is taken
+    frames = 3
+    load, accept, _ = win.colbuf_run(np.zeros(frames * win.h * win.w, dtype=np.int64))
+    per_band = win.ow * win.nf * win.subbeats
+    for band in range(frames * win.oh - 1):
+        f, b = divmod(band + 1, win.oh)
+        last_word = (f * win.h + win.kh - 1 + b * win.sh) * win.w + win.w - 1
+        assert load[(band + 1) * per_band - 1] > accept[last_word], band
+    _check(model, inp, y, exec_mode)
 
 
 def _member_reset_ignored() -> bool:
