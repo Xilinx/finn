@@ -34,6 +34,25 @@ SUBBYTE_CASES = [
     ),
     ("HWSoftmax_rtl", dict(ifm_dim=[1, 4], SIMD=1, input_data_type="INT4", NumChannels=4)),
     ("HWSoftmax_rtl", dict(ifm_dim=[1, 4], SIMD=2, input_data_type="UINT3", NumChannels=4)),
+] + [
+    (
+        "ElementwiseAdd_rtl",
+        dict(
+            lhs_dtype="INT4",
+            rhs_dtype="INT4",
+            out_dtype="INT5",
+            lhs_shape=[1, 4],
+            rhs_shape=[4],
+            out_shape=[1, 4],
+            PE=pe,
+            rhs_style="const",
+            mem_mode="internal_decoupled",
+        )
+        | mlo,
+    )
+    for pe in (1, 2)
+    # in a FINNLoop body, in1_V is the set selection of the node's memstream
+    for mlo in ({}, dict(rhs_style="input", mlo_max_iter=3))
 ]
 
 def _top_pins(path):

@@ -797,10 +797,10 @@ def test_where_backend_spec_matches_the_library_header(attrs, widths):
             [4, 1, 12],
             "const",
             2,
-            [6, 64, 64],
+            [8, 64, 64],
             3,
         ),
-        (ElementwiseMul_rtl, ("INT4", "INT4", "INT8"), [4, 3, 12], "input", 3, [12, 12, 24], 0),
+        (ElementwiseMul_rtl, ("INT4", "INT4", "INT8"), [4, 3, 12], "input", 3, [16, 16, 24], 0),
         (
             ElementwiseSub_rtl,
             ("FLOAT32", "INT8", "FLOAT32"),
