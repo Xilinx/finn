@@ -29,12 +29,15 @@
 
 from __future__ import annotations
 
+import codecs
 import os
 import qonnx.custom_op.registry as registry
+import re
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.base import Transformation
 
 from finn.util.fpgadataflow import is_hls_node, is_rtl_node
+from finn.util.rtl_wrapper import render
 
 
 class ReplaceVerilogRelPaths(Transformation):
@@ -59,12 +62,23 @@ class ReplaceVerilogRelPaths(Transformation):
                                     fpath = os.path.join(dname, fname)
                                     with open(fpath, "r") as f:
                                         s = f.read()
-                                    old = '$readmemh(".'
-                                    new = '$readmemh("%s' % dname
-                                    s = s.replace(old, new)
-                                    old = '"./'
-                                    new = '"%s/' % dname
-                                    s = s.replace(old, new)
+                                    # Decode complete literals to identify relative paths,
+                                    # then match and replace their rendered HDL strings.
+                                    pattern = r'(\$readmemh\(\s*)?("(?:\\.|[^"\\])*")'
+                                    for match in re.finditer(pattern, s):
+                                        literal = match.group(2)[1:-1]
+                                        if not literal.startswith("."):
+                                            continue
+                                        relative = codecs.escape_decode(literal.encode("utf-8"))[
+                                            0
+                                        ].decode("utf-8")
+                                        if relative.startswith("./"):
+                                            absolute = os.path.join(dname, relative[2:])
+                                        elif match.group(1) and relative.startswith("."):
+                                            absolute = dname + relative[1:]
+                                        else:
+                                            continue
+                                        s = s.replace(render(relative), render(absolute))
                                     with open(fpath, "w") as f:
                                         f.write(s)
                 except KeyError:

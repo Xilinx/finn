@@ -14,6 +14,8 @@ from pathlib import Path
 from finn import resources
 from finn.resources import _store
 
+pytestmark = pytest.mark.util
+
 
 @pytest.mark.skipif(not shutil.which("tclsh"), reason="tclsh is not installed")
 def test_rtl_resource_tests_keep_the_original_offline_cache(tmp_path, monkeypatch):

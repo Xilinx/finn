@@ -557,7 +557,8 @@ class FINNLoop(HWCustomOp, RTLBackend):
                                     param_node.op_type,
                                     i + 1,
                                 )
-                                s = s.replace(old, new)
+                                # Match and replace the complete rendered string literal.
+                                s = s.replace(render(old), render(new))
                                 with open(fpath, "w") as f:
                                     f.write(s)
             elif param_node.op_type.startswith("Thresholding"):
@@ -606,9 +607,10 @@ class FINNLoop(HWCustomOp, RTLBackend):
                                 fpath = os.path.join(dname, fname)
                                 with open(fpath, "r") as f:
                                     s = f.read()
-                                old = "./%s" % param_node.name
-                                new = "%s/Thresholding_id_%s" % (path, i + 1)
-                                s = s.replace(old, new)
+                                old = "./%s_" % param_node.name
+                                new = "%s/Thresholding_id_%s_" % (path, i + 1)
+                                # Match and replace the complete rendered string literal.
+                                s = s.replace(render(old), render(new))
                                 with open(fpath, "w") as f:
                                     f.write(s)
 
