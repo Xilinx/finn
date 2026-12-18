@@ -52,7 +52,7 @@ class UpsampleNearestNeighbour_hls(UpsampleNearestNeighbour, HLSBackend):
         return my_attrs
 
     def global_includes(self) -> None:
-        self.code_gen_dict["$GLOBALS$"] = ['#include "upsample.hpp"']
+        self.code_gen_dict["$GLOBALS$"] = ['#include "shape/upsample.hpp"']
 
     def defines(self, var: str) -> None:
         CF = self.get_nodeattr("NumChannels") // self.get_nodeattr("SIMD")

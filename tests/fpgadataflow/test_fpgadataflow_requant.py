@@ -17,6 +17,8 @@ import pytest
 import numpy as np
 import onnx.parser as oprs
 import os
+import shutil
+import subprocess
 import torch
 from brevitas.core.scaling import ScalingImplType
 from brevitas.export import export_qonnx
@@ -62,7 +64,9 @@ from finn.transformation.qonnx.quant_act_to_multithreshold import (
     default_filter_function_generator,
 )
 from finn.transformation.streamline.absorb import AbsorbScalarBiasIntoMultiThreshold
+from finn.util import finnlib, memstream
 from finn.util.basic import get_dsp_block, make_build_dir, pynq_part_map
+from finn.util.rtl_wrapper import file_names
 from finn_test_helpers import assert_midstream_reset, tree_model_test
 
 test_pynq_board = "ZCU104"
@@ -955,6 +959,64 @@ def test_requant_rtl_dsp_block_must_match_the_part():
     assert inst._dsp_version() == 2
     with pytest.raises(ValueError, match="specialized for DSP48E2"):
         inst._dsp_version("xcvc1902-vsva2197-2MP-e-S")
+
+
+# Vivado reads each file argument of add_files as a Tcl list of files.
+VIVADO_ADD_FILES = """proc add_files {args} {
+    foreach arg $args {
+        if {[string match -* $arg]} continue
+        foreach file $arg {puts $file}
+    }
+}
+"""
+
+
+# the integer core on a DSP48E2 part, the float core on Versal
+@pytest.mark.skipif(not shutil.which("tclsh"), reason="tclsh is not installed")
+@pytest.mark.parametrize(
+    "idt,part",
+    [("INT8", "xczu7ev-ffvc1156-2-e"), ("FLOAT32", "xcvc1902-vsva2197-2MP-e-S")],
+    ids=["integer", "float"],
+)
+@pytest.mark.fpgadataflow
+def test_requant_decoupled_ipi_reads_its_sources_from_the_library(idt, part, tmp_path, monkeypatch):
+    """The block design of a decoupled Requant reads its core's sources and its
+    parameter memory streamer's, each the kernel library's reader list followed by
+    the wrapper the node generates for it, in that order and nothing else."""
+    monkeypatch.setenv("FINN_BUILD_DIR", str(tmp_path / "build"))
+    model = make_requant_modelwrapper((1, 4, 8), 8, 2, DataType[idt], DataType["INT8"], "rtl")
+    model = model.transform(SpecializeLayers(part))
+    model = model.transform(GiveUniqueNodeNames())
+    getCustomOp(model.graph.node[0]).set_nodeattr("mem_mode", "internal_decoupled")
+    model = model.transform(PrepareIP(part, 5))
+    inst = getCustomOp(model.graph.node[0])
+    commands = [c for c in inst.code_generation_ipi() if c.startswith("add_files")]
+    (tmp_path / "ipi.tcl").write_text(VIVADO_ADD_FILES + "\n".join(commands) + "\n")
+    result = subprocess.run(["tclsh", str(tmp_path / "ipi.tcl")], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    files = result.stdout.splitlines()
+    assert len(files) == len(commands) == len(set(files))
+    assert all(os.path.isfile(f) for f in files)
+
+    generated = inst.get_nodeattr("code_gen_dir_ipgen")
+    core = finnlib.rtl_files(inst.get_nodeattr("gen_kernel"))
+    streamer = finnlib.rtl_files(memstream.KERNEL)
+    top = inst.get_nodeattr("gen_top_module")
+    streamer_top = inst.onnx_node.name + "_params" + memstream.SUFFIX
+    # the library's files: the core's reader list, then the streamer's, nothing else
+    assert [f for f in files if os.path.dirname(f) != generated] == core + streamer
+    # the generated files: the core's wrapper and top, then the streamer's, nothing else
+    names = [os.path.basename(f) for f in files if os.path.dirname(f) == generated]
+    assert names == file_names(top) + file_names(streamer_top)
+    # in the order Vivado reads them: each kernel's sources before its wrapper
+    assert files == (
+        core
+        + [os.path.join(generated, f) for f in file_names(top)]
+        + streamer
+        + [os.path.join(generated, f) for f in file_names(streamer_top)]
+    )
+    root = os.path.realpath(finnlib.rtl_root())
+    assert all(os.path.realpath(f).startswith(root + os.sep) for f in core + streamer)
 
 
 @pytest.mark.fpgadataflow

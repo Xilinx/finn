@@ -34,7 +34,7 @@ class LayerNorm_hls(LayerNorm, HLSBackend):
 
     def global_includes(self) -> None:
         self.code_gen_dict["$GLOBALS$"] = [
-            '#include "layernorm.hpp"',
+            '#include "nonlin/layernorm.hpp"',
         ]
 
     def defines(self, var: str) -> None:

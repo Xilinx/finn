@@ -36,8 +36,12 @@ from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.base import Transformation
 from qonnx.transformation.general import SortGraph
 from qonnx.util.basic import get_by_name
+from typing import TYPE_CHECKING, cast
 
 from finn.util.fpgadataflow import get_hw_custom_op
+
+if TYPE_CHECKING:
+    from finn.custom_op.fpgadataflow.dotprod import DotProd
 
 
 class InsertIODMA(Transformation):
@@ -63,45 +67,6 @@ class InsertIODMA(Transformation):
         assert 2 ** math.log2(max_intfwidth) == max_intfwidth, "max_intfwidth must be a power of 2"
         self.max_intfwidth = max_intfwidth
 
-    def get_mem_init(self, weights: np.ndarray, pe: int, simd: int) -> np.ndarray:
-        """
-        Returns matrix ready for pack_innermost_dim_as_hex_string with
-        reverse=False (finn.util.data_packing) to return the memory init file
-        little endian packed.
-        That is, get_mem_init returns:
-        elem(pe,simd)
-        addr = 0: [(pe-1,simd-1),(pe-1,simd-2),...(0,1),(0,0)]
-        addr = 1: [(pe-1,simd*2-1),.......(0,simd+1),(0,simd)]
-        .
-        """
-
-        # TODO: refactor this into matrixvectoractivation.py, could go into
-        # make_weight_file except it doesn't write a file but returns a npy
-        # array instead
-        w_shape = weights.shape
-        assert len(w_shape) == 2, "weights with incorrect number of dims"
-        inp_w, out_w = w_shape
-
-        assert out_w % pe == 0, "Malformed weight matrix"
-        assert inp_w % simd == 0, "Malformed weight matrix"
-        reshaped_w = np.zeros(inp_w * out_w, dtype=np.float32).reshape(-1, pe * simd)
-
-        addr = 0
-        for fr in range(out_w // pe):
-            for fc in range(inp_w // simd):
-                w0_lower = fc * simd
-                w0_upper = (fc + 1) * simd
-                w1_lower = fr * pe
-                w1_upper = (fr + 1) * pe
-                tile = weights[w0_lower:w0_upper, w1_lower:w1_upper]
-                for p in range(pe):
-                    rw0_lower = p * simd
-                    rw0_upper = (p + 1) * simd
-                    reshaped_w[addr, rw0_lower:rw0_upper] = tile[:, p].transpose()
-                addr += 1
-        reshaped_w = np.flip(reshaped_w, axis=-1)
-        return reshaped_w
-
     def _insert_iodma_dwc(self, model: ModelWrapper, dma_node: NodeProto) -> None:
         """Insert a StreamingDataWidthConverter between an IODMA and its
         neighbor when the DMA's AXI-MM interface width (intfWidth) differs
@@ -109,9 +74,8 @@ class InsertIODMA(Transformation):
 
         DWC insertion is handled here rather than by the generic InsertDWC
         transformation because the DMA operates at byte granularity: I/O DMA
-        nodes use UINT8 as their element type regardless of the compute
-        nodes' native types (weight DMAs use the actual weight type, but
-        intfWidth is still byte-aligned).  AXI-MM interfaces are inherently
+        nodes, weight DMAs included, use UINT8 as their element type
+        regardless of the compute nodes' native types.  AXI-MM interfaces are inherently
         byte-addressed, so the DMA moves raw bytes without interpreting
         element semantics.  The consumer reinterprets the received bit
         pattern according to its own tensor<T, N> layout.
@@ -356,25 +320,23 @@ class InsertIODMA(Transformation):
                 )
             )
             for fc_node in fc_extw_nodes:
-                fc_inst = get_hw_custom_op(fc_node)
+                fc_inst = cast("DotProd", get_hw_custom_op(fc_node))
                 fc_w_name = fc_node.input[1]
-                w_shape = model.get_tensor_shape(fc_w_name)
                 w_dtype = model.get_tensor_datatype(fc_w_name)
+                # one pass of the declared weight stream, (beats, WSIMD), which
+                # the IODMA replays
+                W = model.get_initializer(fc_w_name)
+                iodma_mem = fc_inst.get_iodma_weight_image(W)
+                beats = iodma_mem.shape[0]
+                # the IODMA moves the beats as the memory image holds them
+                # (weight_stream_to_memory_image): each padded to whole bytes, as
+                # the AXI stream into the layer is, so that a pass is a whole
+                # number of bytes for any beat width
+                stream_width = fc_inst.get_instream_width_padded(1)
                 # determine the feasible interface width
-                transfer_bits = np.prod(w_shape) * w_dtype.bitwidth()
+                transfer_bits = beats * stream_width
                 intfwidth = math.gcd(transfer_bits, self.max_intfwidth)
                 assert intfwidth % 8 == 0, "No feasible interface width for transfer size"
-                # calculate width of stream output from DMA
-                pe = get_by_name(fc_node.attribute, "PE").i
-                simd = get_by_name(fc_node.attribute, "SIMD").i
-                streamWidth = fc_inst.get_instream_width_padded(1)
-                # make new buffer
-                W = model.get_initializer(fc_w_name)
-                if hasattr(fc_inst, "get_iodma_weight_image"):
-                    # one pass of the declared weight stream (DotProd)
-                    iodma_mem = fc_inst.get_iodma_weight_image(W)
-                else:
-                    iodma_mem = self.get_mem_init(W, pe, simd)
                 model.set_initializer(fc_w_name, iodma_mem)
 
                 fc_node_in = oh.make_tensor_value_info(
@@ -387,11 +349,11 @@ class InsertIODMA(Transformation):
                     "IODMA_hls",
                     [fc_w_name],
                     [fc_node_in.name],
-                    numInputVectors=[iodma_mem.shape[0]],
-                    NumChannels=iodma_mem.shape[-1],
-                    dataType=str(w_dtype.name),
+                    numInputVectors=[beats],
+                    NumChannels=stream_width // 8,
+                    dataType="UINT8",
                     intfWidth=intfwidth,
-                    streamWidth=streamWidth,
+                    streamWidth=stream_width,
                     direction="in",
                     burstMode="wrap",
                     domain="finn.custom_op.fpgadataflow.hls",

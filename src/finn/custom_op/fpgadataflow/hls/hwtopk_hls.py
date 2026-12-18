@@ -88,7 +88,7 @@ class HWTopK_hls(HWTopK, HLSBackend):
         context[outp] = ret.astype(np.int64)
 
     def global_includes(self) -> None:
-        self.code_gen_dict["$GLOBALS$"] = ['#include "topk.hpp"']
+        self.code_gen_dict["$GLOBALS$"] = ['#include "nonlin/topk.hpp"']
 
     def defines(self, var: str) -> None:
         self.code_gen_dict["$DEFINES$"] = []

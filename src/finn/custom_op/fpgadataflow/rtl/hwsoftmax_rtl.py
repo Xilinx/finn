@@ -8,15 +8,13 @@
 ############################################################################
 
 import numpy as np
-import os
 from onnx import GraphProto, NodeProto
 from qonnx.core.modelwrapper import ModelWrapper
 from typing import Any, cast
 
-from finn import resources
 from finn.custom_op.fpgadataflow.hwsoftmax import HWSoftmax
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
-from finn.util.basic import arith_rtl_files, fifo_rtl_files, tcl_list
+from finn.util.rtl_wrapper import Stream, WrapperSpec
 
 
 class HWSoftmax_rtl(HWSoftmax, RTLBackend):
@@ -34,86 +32,32 @@ class HWSoftmax_rtl(HWSoftmax, RTLBackend):
         my_attrs.update(HWSoftmax.get_nodeattr_types(self))
         return my_attrs
 
-    def _rtllib_files(self) -> list[str]:
-        return [
-            "softmaxf.sv",
-            "softmaxf_pkg.sv",
-            "pwpolyf_k3_pkg.sv",
-            "softmax_pwpolyf.sv",
-        ]
-
-    def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
-        rtllib_dir = resources.join("rtllib", "softmax_rtl/")
-        template_path = rtllib_dir + "softmax_wrapper_template.v"
+    def get_wrapper_spec(
+        self, model: ModelWrapper, fpgapart: str, clk: float | None = None
+    ) -> WrapperSpec:
         simd = self.get_nodeattr("SIMD")
-        topname = self.get_verilog_top_module_name()
         n = self.get_normal_input_shape()[-1]
         assert (
             n % simd == 0
         ), """Requirement N (last dim) divisable by SIMD is violated.
             Please set SIMD to a different value"""
-
         idt = self.get_input_datatype()
         width = idt.bitwidth()
-        signed_flag = 1 if idt.signed() else 0
-        fp32_pass = 1 if idt.name == "FLOAT32" else 0
-
-        code_gen_dict = {
-            "$N$": int(n),
-            "$SIMD$": int(simd),
-            "$WIDTH$": int(width),
-            "$SIGNED$": int(signed_flag),
-            "$FP32_PASSTHROUGH$": int(fp32_pass),
-            "$TOP_MODULE_NAME$": topname,
-        }
-
-        # save top module name so we can refer to it after this node has been renamed
-        # (e.g. by GiveUniqueNodeNames(prefix) during MakeZynqProject)
-        self.set_nodeattr("gen_top_module", self.get_verilog_top_module_name())
-
-        # apply code generation to templates
-        code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-        with open(template_path, "r") as f:
-            template = f.read()
-        for key, value in code_gen_dict.items():
-            template = template.replace(key, str(value))
-
-        with open(
-            os.path.join(code_gen_dir, self.get_nodeattr("gen_top_module") + ".v"),
-            "w",
-        ) as f:
-            f.write(template)
-
-        # set ipgen_path and ip_path so that HLS-Synth transformation
-        # and stich_ip transformation do not complain
-        self.set_nodeattr("ipgen_path", code_gen_dir)
-        self.set_nodeattr("ip_path", code_gen_dir)
-
-    def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
-        if abspath:
-            code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen") + "/"
-            rtllib_dir = resources.join("rtllib", "softmax_rtl/")
-        else:
-            code_gen_dir = ""
-            rtllib_dir = ""
-
-        verilog_files = [rtllib_dir + f for f in self._rtllib_files()]
-        verilog_files.append(code_gen_dir + self.get_nodeattr("gen_top_module") + ".v")
-        return (
-            verilog_files
-            + arith_rtl_files(["binopf.sv", "int_to_fp32.sv"], abspath)
-            + fifo_rtl_files(abspath)
+        return WrapperSpec(
+            "nonlin/softmaxf_axi",
+            {
+                "N": int(n),
+                "SIMD": simd,
+                "NR_ITERS": 2,
+                "FP32_PASSTHROUGH": idt.name == "FLOAT32",
+                "WIDTH": width,
+                "SIGNED": idt.signed(),
+            },
+            [
+                Stream("in0_V", "s_axis_input", simd * width),
+                Stream("out0_V", "m_axis_output", simd * 32),
+            ],
         )
-
-    def code_generation_ipi(self) -> list[str]:
-        cmd = []
-        for f in self.get_rtl_file_list(abspath=True):
-            cmd.append("add_files -norecurse %s" % tcl_list(f))
-        cmd.append(
-            "create_bd_cell -type module -reference %s %s"
-            % (self.get_nodeattr("gen_top_module"), self.onnx_node.name)
-        )
-        return cmd
 
     def get_exp_cycles(self) -> int:
         # softmaxf is a fully-pipelined 4-stage RTL design with elastic queues

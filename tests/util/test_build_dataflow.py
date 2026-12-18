@@ -73,13 +73,13 @@ def test_end2end_build_dataflow_directory():
     assert os.path.isfile(output_dir + "/portable_rtl/filelist.f")
     assert os.path.isfile(output_dir + "/portable_rtl/sources.tcl")
     assert os.path.isfile(output_dir + "/portable_rtl/README.md")
-    # every decoupled layer reads its own weights: the memstream wrappers' INIT_FILEs
-    # (all memblock.dat originally) must be distinct, exported files
+    # every decoupled layer reads its own weights: the INIT_FILEs of the memstream
+    # wrappers' cores (all memblock.dat originally) must be distinct, exported files
     src_dir = output_dir + "/portable_rtl/rtl/src"
     init_files = []
-    for wrapper in glob.glob(src_dir + "/*_memstream_wrapper.v"):
-        with open(wrapper) as f:
-            init_files.append(re.search(r'INIT_FILE\s*=\s*"([^"]+)"', f.read()).group(1))
+    for core in glob.glob(src_dir + "/*_memstream_wrapper_core.sv"):
+        with open(core) as f:
+            init_files.append(re.search(r'\.INIT_FILE\("([^"]+)"\)', f.read()).group(1))
     assert len(init_files) >= 2
     assert len(set(init_files)) == len(init_files)
     for init_file in init_files:

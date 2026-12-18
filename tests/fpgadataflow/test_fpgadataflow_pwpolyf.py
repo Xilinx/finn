@@ -4,6 +4,7 @@
 import pytest
 
 import numpy as np
+import os
 import re
 import tempfile
 import torch
@@ -16,7 +17,6 @@ from qonnx.transformation.general import GiveUniqueNodeNames
 from qonnx.util.basic import qonnx_make_model
 
 import finn.core.onnx_exec as oxe
-from finn import resources
 from finn.analysis.fpgadataflow.exp_cycles_per_layer import exp_cycles_per_layer
 from finn.custom_op.general.pwpolyfunction import EXP_CLAMP, NUM_OCTAVES
 from finn.transformation.fpgadataflow.convert_to_hw_layers import InferPWPolyFLayer
@@ -28,6 +28,7 @@ from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.set_fifo_depths import InsertAndSetFIFODepths
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.transformation.streamline import Streamline
+from finn.util import finnlib
 from finn.util.torch_hw_modules import PWPolyFActivation
 from finn_test_helpers import tree_model_test
 
@@ -348,8 +349,14 @@ def test_fpgadataflow_pwpolyf_specialize_rejects_non_versal():
 
 @pytest.mark.fpgadataflow
 def test_fpgadataflow_pwpolyf_rtl_constants_match():
-    """Verify that constants hardcoded in pwpolyf.sv match the Python definitions."""
-    rtl_path = resources.join("rtllib", "pwpolyf", "hdl", "pwpolyf.sv")
+    """Verify that constants hardcoded in pwpolyf.sv match the Python definitions.
+    The file is the one the RTL node compiles: the library reader's source of the
+    node's kernel."""
+    model = make_pwpolyf_modelwrapper("gelu", 3, 8, [1])
+    model = model.transform(SpecializeLayers(TEST_FPGA_PART))
+    inst = getCustomOp(model.graph.node[0])
+    kernel = inst.get_wrapper_spec(model, TEST_FPGA_PART, TARGET_CLK_NS).kernel
+    (rtl_path,) = [f for f in finnlib.rtl_files(kernel) if os.path.basename(f) == "pwpolyf.sv"]
 
     with open(rtl_path, "r") as f:
         rtl_content = f.read()

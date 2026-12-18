@@ -40,13 +40,15 @@ from qonnx.custom_op.base import CustomOp
 from qonnx.util.basic import roundup_to_integer_multiple
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
-from finn import resources, xsi
+from finn import xsi
 from finn.transformation.fpgadataflow.fifo_sizing.tav import (
     CharacteristicNode,
     save_tav_npy,
 )
 from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import get_tree_model
 from finn.util.basic import get_watchdog_timeout_cycles, is_versal
+from finn.util.memstream import SUFFIX as MEMSTREAM_SUFFIX
+from finn.util.memstream import memstream_wrapper
 
 if TYPE_CHECKING:
     from finn.transformation.fpgadataflow.loop_rolling import LoopBodyInputType
@@ -453,7 +455,8 @@ class HWCustomOp(CustomOp):
         init_file: str | None = None,
         ram_style: str | None = None,
     ) -> None:
-        """Helper function to generate verilog code for memstream component.
+        """Helper function to generate the wrapper of the library's memory
+        streamer, <name>_memstream_wrapper (finn.util.memstream).
         Currently utilized by Elementwise and RTL Requant layers (DotProd
         writes its weight servers with finn.util.weight_layout). The target
         clock period clk (ns) resolves an "auto" mem_high_performance attribute.
@@ -465,7 +468,6 @@ class HWCustomOp(CustomOp):
         ``init_file`` and ``ram_style`` to emit a named streamer without relying
         on the op-specific defaults."""
         if self.supports_memstream():
-            template_path = resources.join("rtllib", "memstream/hdl/memstream_wrapper_template.v")
             mname = name if name is not None else self.onnx_node.name
             sets = 1
             mlo_max_iter = self.get_nodeattr("mlo_max_iter")
@@ -483,28 +485,19 @@ class HWCustomOp(CustomOp):
                 init_file = code_gen_dir + "/memblock.dat"
             if ram_style == "ultra" and not is_versal(fpgapart):
                 init_file = ""
-            code_gen_dict = {
-                "$MODULE_NAME$": [mname],
-                "$SETS$": [str(sets)],
-                "$DEPTH$": [str(depth)],
-                "$WIDTH$": [str(width)],
-                "$INIT_FILE$": [init_file],
-                "$RAM_STYLE$": [ram_style],
-                "$PUMPED_MEMORY$": [str(pumped_memory)],
-                "$HIGH_PERFORMANCE$": [str(self.get_mem_high_performance(clk, pumped_memory))],
-            }
-            # apply code generation to template
-            with open(template_path, "r") as f:
-                template_wrapper = f.read()
-            for key, value in code_gen_dict.items():
-                # transform list into long string separated by '\n'
-                code_gen_line = "\n".join(value)
-                template_wrapper = template_wrapper.replace(key, code_gen_line)
-            with open(
-                os.path.join(code_gen_dir, mname + "_memstream_wrapper.v"),
-                "w",
-            ) as f:
-                f.write(template_wrapper)
+            wrapper = memstream_wrapper(
+                mname + MEMSTREAM_SUFFIX,
+                sets,
+                depth,
+                width,
+                init_file,
+                ram_style,
+                pumped=bool(pumped_memory),
+                high_performance=bool(self.get_mem_high_performance(clk, pumped_memory)),
+            )
+            for fname, text in wrapper.files.items():
+                with open(os.path.join(code_gen_dir, fname), "w") as f:
+                    f.write(text)
         else:
             pass
 
@@ -665,6 +658,9 @@ class BackendHost(Protocol):
         ...
 
     def get_verilog_top_module_name(self) -> str:
+        ...
+
+    def get_verilog_top_module_intf_names(self) -> dict[str, list[Any]]:
         ...
 
     def generate_params(self, model: ModelWrapper, path: str, fpgapart: str | None = None) -> None:

@@ -125,14 +125,20 @@ def boards(tmp_path, project):
     return repo
 
 
-def test_finn_declares_its_trees_hlslib_and_board_files(project):
+def test_finn_declares_its_trees_the_kernel_library_and_board_files(project):
     declared = resources.declarations()
     own = {r.name for r in declared.values() if r.package}
-    assert own == {"rtllib", "finn-xsi", "qnn-data", "custom-hls"}
-    assert declared["hlslib"].kind == ("hls-include",) and declared["hlslib"].redistributable
-    # FINN's own HLS headers come after finn-hlslib's on the include path.
-    hls = [r.name for r in declared.values() if "hls-include" in r.kind]
-    assert hls == ["hlslib", "custom-hls"]
+    assert own == {"finn-xsi", "qnn-data"}
+    # The kernel library serves HLS headers from its hls directory and RTL from its
+    # rtl directory, and is kept whole: the licence at its root comes with every copy.
+    library = declared["finnlib"]
+    assert library.git and library.redistributable and library.subdir is None
+    assert library.kind == ("hls-include", "rtl")
+    assert (library.root("hls-include"), library.root("rtl")) == ("hls", "rtl")
+    # The only HLS include root: no other copy of the library's headers, which share
+    # their include guards, can come first.
+    assert [r.name for r in declared.values() if "hls-include" in r.kind] == ["finnlib"]
+    assert [r.name for r in declared.values() if "rtl" in r.kind] == ["finnlib"]
     boards = [r for r in declared.values() if "vivado-boards" in r.kind]
     assert len(boards) == 5
     assert not any(r.redistributable for r in boards)
@@ -154,6 +160,87 @@ def test_sparse_fetch_places_subdir_into_root_and_caches(boards, tmp_path, monke
     monkeypatch.setattr(_store, "assemble", refetch)
     assert resources.path("kv260-boards") == str(path)
     assert resources.paths("test-boards") == [str(path)]
+
+
+LIBRARY = {
+    "LICENSE.txt": "licence\n",
+    "hls/tensor.hpp": "t\n",
+    "hls/shape/pad.hpp": "p\n",
+    "rtl/infra/fifo.sv": "f\n",
+}
+
+
+@pytest.fixture
+def library(tmp_path, project):
+    """A library repository declared whole, serving two kinds from two directories."""
+    repo = tmp_path / "library"
+    revision = repository(repo, LIBRARY)
+    project(
+        f"""
+        [resources.library]
+        kind = {{ hls-include = "hls", rtl = "rtl" }}
+        git = "{repo.as_uri()}"
+        commit = "{revision}"
+        digest = "{digest_of(tmp_path, LIBRARY)}"
+        """
+    )
+    return repo
+
+
+def test_one_tree_serves_each_kind_from_its_directory(library, tmp_path, monkeypatch):
+    root = Path(resources.path("library"))
+    assert (root / "LICENSE.txt").read_text() == "licence\n"
+    assert resources.paths("hls-include") == [str(root / "hls")]
+    assert resources.paths("rtl") == [str(root / "rtl")]
+    assert resources.join("library", "rtl", "infra", "fifo.sv") == str(root / "rtl/infra/fifo.sv")
+    # An override replaces the whole tree, served from the same directories.
+    local = write(tmp_path / "checkout", {"hls/tensor.hpp": "", "rtl/infra/fifo.sv": ""})
+    monkeypatch.setenv("FINN_RESOURCES_LIBRARY", str(local))
+    assert resources.paths("rtl") == [str(local.resolve() / "rtl")]
+    # A kind's directory must be one: a file or nothing in its place is refused.
+    (local / "rtl/infra/fifo.sv").unlink()
+    (local / "rtl/infra").rmdir()
+    (local / "rtl").rmdir()
+    (local / "rtl").write_text("not a directory\n")
+    with fault("kind-not-directory", message="resource library .* serves rtl from rtl"):
+        resources.paths("rtl")
+    (local / "rtl").unlink()
+    with fault("kind-not-directory", message="is not a directory"):
+        resources.paths("rtl")
+
+
+def test_a_resource_names_the_directory_that_serves_one_of_its_kinds(library):
+    root = resources.path("library")
+    assert resources.path("library", "hls-include") == os.path.join(root, "hls")
+    with fault("kind-not-served", message="does not serve vivado-boards"):
+        resources.path("library", "vivado-boards")
+
+
+def test_board_files_are_assembled_from_the_directory_that_serves_them(tmp_path, project):
+    files = {"boards/card/board.xml": "c\n", "other/card2/board.xml": "d\n", "rtl/x.sv": "x\n"}
+    repo = tmp_path / "bsp"
+    revision = repository(repo, files)
+    digest = digest_of(tmp_path, files)
+
+    def assembled(directory):
+        project(
+            f"""
+            [resources.bsp]
+            kind = {{ vivado-boards = "{directory}", rtl = "rtl" }}
+            git = "{repo.as_uri()}"
+            commit = "{revision}"
+            digest = "{digest}"
+            """
+        )
+        root = Path(prepare.board_files())
+        return root, sorted(p.relative_to(root).as_posix() for p in root.rglob("*"))
+
+    root, tree = assembled("boards")
+    assert tree == [".finn-resource", "card", "card/board.xml"]
+    # Another directory of the same pinned tree is another source.
+    other, tree = assembled("other")
+    assert other != root
+    assert tree == [".finn-resource", "card2", "card2/board.xml"]
 
 
 def test_digest_mismatch_publishes_nothing(boards):
@@ -294,6 +381,10 @@ VALID = {"git": "u", "commit": "c" * 40, "digest": "sha256:" + "0" * 64}
         ("acme", {**VALID, "commit": "main"}, "source-invalid", "40-character commit"),
         ("acme", {**VALID, "subdir": "../x"}, "path-not-relative", "relative"),
         ("acme", {**VALID, "kind": "rtl"}, "field-type-invalid", "kind must be a list"),
+        ("acme", {**VALID, "kind": {"rtl": 1}}, "field-type-invalid", "or a table"),
+        ("acme", {**VALID, "kind": {"rtl": ""}}, "field-type-invalid", "or a table"),
+        ("acme", {**VALID, "kind": {"rtl": "../rtl"}}, "path-not-relative", "kind rtl must"),
+        ("acme", {**VALID, "kind": {"rtl": "/rtl"}}, "path-not-relative", "kind rtl must"),
         ("acme", {**VALID, "url": "u"}, "field-unknown", "unknown field"),
         ("acme", {"package": "a-b"}, "package-invalid", "importable module"),
         ("acme", {"package": "a", "digest": VALID["digest"]}, "package-fields-invalid", "subdir"),
@@ -325,7 +416,7 @@ def test_resources_import_only_the_standard_library(tmp_path):
         before = set(sys.modules)
         from finn import resources
         resources.declarations()
-        resources.status("hlslib")
+        resources.status("finnlib")
         loaded = {name.partition(".")[0] for name in set(sys.modules) - before}
         foreign = sorted(loaded - set(sys.stdlib_module_names) - {"finn"})
         assert not foreign, foreign
@@ -428,7 +519,7 @@ def test_cli_runs_as_a_module(project):
         text=True,
         check=True,
     )
-    assert any(line.startswith("hlslib ") for line in result.stdout.splitlines())
+    assert any(line.startswith("finnlib ") for line in result.stdout.splitlines())
 
 
 def test_a_resource_fault_names_its_reason_by_a_code_and_keeps_its_message():
@@ -469,11 +560,7 @@ def test_package_sources_are_used_in_place(project, tmp_path, monkeypatch):
 
 def test_finn_trees_are_package_data_in_a_checkout_too():
     """src/finn/_sources links to the checkout's trees, which a wheel carries as files."""
-    for name, tree in (
-        ("rtllib", "finn-rtllib"),
-        ("finn-xsi", "finn_xsi"),
-        ("custom-hls", "custom_hls"),
-    ):
+    for name, tree in (("finn-xsi", "finn_xsi"),):
         status = resources.status(name)
         assert status.state == "package"
         # From this checkout (not a wheel installed beside it): the links' targets.
@@ -527,3 +614,37 @@ def test_package_declarations_in_a_virtual_environment(tmp_path):
 
     assert ["acme-rtl", "package", "rtl"] in [line.split()[:3] for line in run("list").splitlines()]
     assert run("path", "acme-rtl").strip() == str(site / "acme_finn/rtl")
+
+
+@pytest.mark.parametrize("names", [("a",), ("a", "b")])
+def test_board_files_are_assembled_from_read_only_sources(tmp_path, project, names):
+    # A shared cache another user filled is read-only to us: the assembly copies its
+    # trees but must not carry their permissions into the tree it builds (one source:
+    # the entry's marker; two: the second source's files).
+    declared = []
+    for name in names:
+        files = {f"{name}/board.xml": f"{name}\n"}
+        repo = tmp_path / name
+        revision = repository(repo, files)
+        declared.append(
+            f"""
+            [resources.{name}-boards]
+            kind = ["vivado-boards"]
+            git = "{repo.as_uri()}"
+            commit = "{revision}"
+            digest = "{digest_of(tmp_path, files)}"
+            """
+        )
+    project("".join(declared))
+    sources = [Path(resources.path(f"{name}-boards")) for name in names]
+    for source in sources:
+        for p in [source, *source.rglob("*")]:
+            p.chmod(p.stat().st_mode & ~0o222)
+    try:
+        root = Path(prepare.board_files())
+        for name in names:
+            assert (root / f"{name}/board.xml").read_text() == f"{name}\n"
+    finally:
+        for source in sources:
+            for p in [source, *source.rglob("*")]:
+                p.chmod(p.stat().st_mode | 0o200)

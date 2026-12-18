@@ -16,13 +16,13 @@ import pytest
 import os
 import re
 
-from finn import resources
+from finn.util import finnlib
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.input_gen import input_gen_buffer_depth
 from finn.util.launcher import run_tool
 from finn_test_helpers import prj_word
 
-TB_DIR = resources.join("rtllib", "input_gen")
+KERNEL = "shape/input_gen"
 
 
 def pool(h, w, cf, kh, kw, sh, sw):
@@ -90,8 +90,10 @@ def test_fpgadataflow_input_gen_rtl(geometry, read_ahead, full_rate, finn_test_s
 
     sim_dir = make_build_dir("input_gen_tb_")
     with open(os.path.join(sim_dir, "tb.prj"), "w") as f:
-        f.write("sv work %s\n" % prj_word(os.path.join(TB_DIR, "hdl", "input_gen.sv")))
-        f.write("sv work %s\n" % prj_word(os.path.join(TB_DIR, "tb", "input_gen_tb.sv")))
+        for src in finnlib.rtl_files(KERNEL):
+            f.write("sv work %s\n" % prj_word(src))
+        tb = os.path.join(finnlib.kernel_dir(KERNEL), "input_gen_tb.sv")
+        f.write("sv work %s\n" % prj_word(tb))
     cmd = ["xelab", "-relax", "-prj", "tb.prj", "work.input_gen_tb", "-s", "tb", "-R"]
     for name, value in generics.items():
         cmd += ["-generic_top", f"{name}={value}"]

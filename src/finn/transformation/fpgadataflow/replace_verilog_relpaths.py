@@ -29,21 +29,26 @@
 
 from __future__ import annotations
 
+import codecs
 import os
 import qonnx.custom_op.registry as registry
+import re
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.transformation.base import Transformation
 
 from finn.util.fpgadataflow import is_hls_node, is_rtl_node
+from finn.util.rtl_wrapper import render
 
 
 class ReplaceVerilogRelPaths(Transformation):
-    """Convert ./ relative file paths to absolute ones for generated Verilog"""
+    """Convert ./ relative file paths to absolute ones for generated Verilog and
+    SystemVerilog (the cores of wrappers, which carry the generics)"""
 
     def __init__(self) -> None:
         super().__init__()
 
     def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
+        """Rewrite relative string literals, retaining line and block comments."""
         for node in model.graph.node:
             if is_hls_node(node) or is_rtl_node(node):
                 try:
@@ -54,16 +59,34 @@ class ReplaceVerilogRelPaths(Transformation):
                     if ipgen_path is not None and os.path.isdir(ipgen_path):
                         for dname, dirs, files in os.walk(ipgen_path):
                             for fname in files:
-                                if fname.endswith(".v"):
+                                if fname.endswith((".v", ".sv")):
                                     fpath = os.path.join(dname, fname)
                                     with open(fpath, "r") as f:
                                         s = f.read()
-                                    old = '$readmemh(".'
-                                    new = '$readmemh("%s' % dname
-                                    s = s.replace(old, new)
-                                    old = '"./'
-                                    new = '"%s/' % dname
-                                    s = s.replace(old, new)
+                                    # Skip comments and replace each complete literal in place.
+                                    pattern = (
+                                        r"//[^\n]*|/\*[\s\S]*?\*/|"
+                                        r'(\$readmemh\(\s*)?("(?:\\.|[^"\\])*")'
+                                    )
+
+                                    def replace_path(match: re.Match[str]) -> str:
+                                        if match.group(2) is None:
+                                            return match.group(0)
+                                        literal = match.group(2)[1:-1]
+                                        if not literal.startswith("."):
+                                            return match.group(0)
+                                        relative = codecs.escape_decode(literal.encode("utf-8"))[
+                                            0
+                                        ].decode("utf-8")
+                                        if relative.startswith("./"):
+                                            absolute = dname + "/" + relative[2:]
+                                        elif match.group(1) and relative.startswith("."):
+                                            absolute = dname + relative[1:]
+                                        else:
+                                            return match.group(0)
+                                        return (match.group(1) or "") + render(absolute)
+
+                                    s = re.sub(pattern, replace_path, s)
                                     with open(fpath, "w") as f:
                                         f.write(s)
                 except KeyError:

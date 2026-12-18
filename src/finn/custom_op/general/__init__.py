@@ -36,9 +36,6 @@ from finn.custom_op.general.pwpolyfunction import CLAMP_CFG as CLAMP_CFG
 from finn.custom_op.general.pwpolyfunction import NUM_OCTAVES as NUM_OCTAVES
 from finn.custom_op.general.pwpolyfunction import SUPPORTED_FUNCS as SUPPORTED_FUNCS
 from finn.custom_op.general.pwpolyfunction import PWPolyFunction
-from finn.custom_op.general.pwpolyfunction import (
-    _segment_boundaries as _segment_boundaries,
-)
 
 custom_op["PWPolyFunction"] = PWPolyFunction
 
