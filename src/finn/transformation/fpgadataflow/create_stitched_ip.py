@@ -44,7 +44,12 @@ from finn.transformation.fpgadataflow.replace_verilog_relpaths import (
     ReplaceVerilogRelPaths,
 )
 from finn.util.basic import make_build_dir, tcl_list, tcl_string
-from finn.util.fpgadataflow import get_hw_custom_op, is_hls_node, is_rtl_node
+from finn.util.fpgadataflow import (
+    check_unique_rtl_modules,
+    get_hw_custom_op,
+    is_hls_node,
+    is_rtl_node,
+)
 from finn.util.launcher import run_tool
 
 if TYPE_CHECKING:
@@ -516,6 +521,9 @@ class CreateStitchedIP(Transformation):
         self.connect_cmds.append("set_property name sim_finish [get_bd_ports sim_finish_0]")
 
     def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
+        # each node's module name has to be unique in the design (loop bodies
+        # included), or a simulator or synthesis keeps one node's module for both
+        check_unique_rtl_modules(model)
         # Vivado connects streams of different widths with a critical warning at most,
         # and the design silently truncates or pads the data
         mismatches = model.analysis(stream_compatibility)["mismatches"]
