@@ -425,3 +425,50 @@ def test_rtl_file_lists_have_unique_modules(case, tmp_path):
         _modules(files)
         stitched += files
     _modules(stitched)
+
+
+def test_a_pwpolyf_and_a_fifo_in_one_design_define_each_module_once():
+    """PWPolyF's closure includes the library's FIFO, which a FIFO node lists too:
+    in one stitched design both reach it as one file, and every module of the
+    design's sources is defined once."""
+    common = dict(domain="finn.custom_op.fpgadataflow.rtl", backend="fpgadataflow")
+    pwpolyf = helper.make_node(
+        "PWPolyF_rtl",
+        ["inp"],
+        ["mid"],
+        name="PWPolyF_rtl_0",
+        func="gelu",
+        K=3,
+        degree=2,
+        NumChannels=4,
+        PE=2,
+        inputDataType="FLOAT32",
+        outputDataType="FLOAT32",
+        numInputVectors=[1],
+        **common,
+    )
+    fifo = helper.make_node(
+        "StreamingFIFO_rtl",
+        ["mid"],
+        ["out"],
+        name="StreamingFIFO_rtl_0",
+        depth=16,
+        folded_shape=[1, 2, 2],
+        normal_shape=[1, 4],
+        dataType="FLOAT32",
+        **common,
+    )
+    graph = helper.make_graph(
+        [pwpolyf, fifo],
+        "pair",
+        [helper.make_tensor_value_info("inp", TensorProto.FLOAT, [1, 4])],
+        [helper.make_tensor_value_info("out", TensorProto.FLOAT, [1, 4])],
+    )
+    model = ModelWrapper(qonnx_make_model(graph))
+    model = model.transform(PrepareIP(PART, 5.0))
+    lists = [_files(getCustomOp(node)) for node in model.graph.node]
+    (library_fifo,) = (Path(f).resolve() for f in finnlib.rtl_files("infra/fifo"))
+    for files in lists:
+        assert library_fifo in {Path(f).resolve() for f in files}
+        _modules(files)
+    _modules(lists[0] + lists[1])
