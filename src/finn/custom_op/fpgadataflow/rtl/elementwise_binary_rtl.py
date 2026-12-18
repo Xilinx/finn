@@ -24,6 +24,7 @@ from finn.util.data_packing import (
     rtlsim_output_to_npy,
 )
 from finn.util.memstream import memstream_files
+from finn.util.mlo import mlo_set_select_bits
 from finn.util.rtl_wrapper import Stream, WrapperSpec
 
 
@@ -154,35 +155,22 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
                 "B_REP_COEFS": rep_coefs or [0],
             },
             [
-                Stream(
-                    "in0_V",
-                    "s_axis_in0",
-                    self.get_instream_width(0),
-                    pin_width=self.get_instream_width(0),
-                ),
-                Stream(
-                    "in1_V",
-                    "s_axis_in1",
-                    self.get_instream_width(1),
-                    pin_width=self.get_instream_width(1),
-                ),
-                Stream(
-                    "out0_V",
-                    "m_axis_output",
-                    self.get_outstream_width(0),
-                    pin_width=self.get_outstream_width(0),
-                ),
+                Stream("in0_V", "s_axis_in0", self.get_instream_width(0)),
+                Stream("in1_V", "s_axis_in1", self.get_instream_width(1)),
+                Stream("out0_V", "m_axis_output", self.get_outstream_width(0)),
             ],
             sim_generics={"FORCE_BEHAVIORAL": True},
         )
 
     def get_wrapper_intf_names(self) -> dict[str, list[Any]]:
+        """The core's streams, byte-padded: both operands, also where the node's
+        hierarchy feeds in1_V from its memstream."""
         intf = self.get_verilog_top_module_intf_names()
         intf["s_axis"] = [
-            ("in0_V", self.get_instream_width(0)),
-            ("in1_V", self.get_instream_width(1)),
+            ("in0_V", self.get_instream_width_padded(0)),
+            ("in1_V", self.get_instream_width_padded(1)),
         ]
-        intf["m_axis"] = [("out0_V", self.get_outstream_width(0))]
+        intf["m_axis"] = [("out0_V", self.get_outstream_width_padded(0))]
         return intf
 
     def get_verilog_top_module_intf_names(self) -> dict[str, list[Any]]:
@@ -205,7 +193,14 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
         # If the right-hand-side is provided as runtime input interface names need to be inserted
         # (input/input mode or MLO mode where adapt_for_loop_body changes rhs_style to "input")
         if self.rhs_style == "input":
-            intf_names["s_axis"] += [("in1_V", self.get_instream_width_padded(ind=1))]
+            mlo_max_iter = self.get_nodeattr("mlo_max_iter")
+            if mlo_max_iter:
+                # In a loop body, the per-iteration rhs comes from the memstream
+                # inside the node's hierarchy (see code_generation_ipi); its in1_V
+                # is the set-select stream of the FINNLoop stream tap.
+                intf_names["s_axis"] += [("in1_V", mlo_set_select_bits(mlo_max_iter))]
+            else:
+                intf_names["s_axis"] += [("in1_V", self.get_instream_width_padded(ind=1))]
 
         # AXI stream output interfaces
         intf_names["m_axis"] = [("out0_V", self.get_outstream_width_padded(ind=0))]

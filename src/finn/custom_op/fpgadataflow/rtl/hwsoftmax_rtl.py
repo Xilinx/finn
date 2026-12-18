@@ -54,17 +54,10 @@ class HWSoftmax_rtl(HWSoftmax, RTLBackend):
                 "SIGNED": idt.signed(),
             },
             [
-                Stream("in0_V", "s_axis_input", simd * width, pin_width=simd * width),
+                Stream("in0_V", "s_axis_input", simd * width),
                 Stream("out0_V", "m_axis_output", simd * 32),
             ],
         )
-
-    def get_wrapper_intf_names(self) -> dict[str, list[Any]]:
-        """The input pin is SIMD lanes of the input type, not rounded to whole
-        bytes."""
-        intf_names = self.get_verilog_top_module_intf_names()
-        intf_names["s_axis"] = [("in0_V", self.get_instream_width(0))]
-        return intf_names
 
     def get_exp_cycles(self) -> int:
         # softmaxf is a fully-pipelined 4-stage RTL design with elastic queues

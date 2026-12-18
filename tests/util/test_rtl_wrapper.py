@@ -797,10 +797,10 @@ def test_where_backend_spec_matches_the_library_header(attrs, widths):
             [4, 1, 12],
             "const",
             2,
-            [6, 64, 64],
+            [8, 64, 64],
             3,
         ),
-        (ElementwiseMul_rtl, ("INT4", "INT4", "INT8"), [4, 3, 12], "input", 3, [12, 12, 24], 0),
+        (ElementwiseMul_rtl, ("INT4", "INT4", "INT8"), [4, 3, 12], "input", 3, [16, 16, 24], 0),
         (
             ElementwiseSub_rtl,
             ("FLOAT32", "INT8", "FLOAT32"),
@@ -842,7 +842,7 @@ def test_elementwise_backend_spec_matches_the_library_header(
 
 @pytest.mark.parametrize(
     "shape,simd,dtype,width",
-    [([1, 4, 4], 1, "BINARY", 1), ([2, 8, 4], 4, "INT8", 32), ([1, 6, 9], 3, "INT4", 12)],
+    [([1, 4, 4], 1, "BINARY", 8), ([2, 8, 4], 4, "INT8", 32), ([1, 6, 9], 3, "INT4", 16)],
     ids=["single-memory", "banked", "banked-nonbyte"],
 )
 def test_inner_shuffle_backend_spec_matches_the_library_header(shape, simd, dtype, width):
@@ -1182,7 +1182,7 @@ _REQUANT = {"NumChannels": 4, "PE": 2, "outputDataType": "UINT4"}
             {"ifm_dim": [1, 4], "SIMD": 2, "input_data_type": "INT9", "NumChannels": 4},
             None,
             _VERSAL,
-            Port("in0_V", "s_axis", "s_axis_input", 18, 18),
+            Port("in0_V", "s_axis", "s_axis_input", 18, 24),
         ),
         (
             "PWPolyF_rtl",

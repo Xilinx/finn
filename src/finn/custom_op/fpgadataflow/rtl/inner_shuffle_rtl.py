@@ -38,26 +38,10 @@ class InnerShuffle_rtl(InnerShuffle, RTLBackend):
             "shape/input_gen_axi",
             g | {"DATA_WIDTH": dt.bitwidth(), "D": len(g["DIMS"]), "P": len(g["PDIMS"])},
             [
-                Stream(
-                    "in0_V",
-                    "s_axis_input",
-                    self.get_instream_width(),
-                    pin_width=self.get_instream_width(),
-                ),
-                Stream(
-                    "out0_V",
-                    "m_axis_output",
-                    self.get_outstream_width(),
-                    pin_width=self.get_outstream_width(),
-                ),
+                Stream("in0_V", "s_axis_input", self.get_instream_width()),
+                Stream("out0_V", "m_axis_output", self.get_outstream_width()),
             ],
         )
-
-    def get_wrapper_intf_names(self) -> dict[str, list[Any]]:
-        intf = self.get_verilog_top_module_intf_names()
-        intf["s_axis"] = [("in0_V", self.get_instream_width())]
-        intf["m_axis"] = [("out0_V", self.get_outstream_width())]
-        return intf
 
     def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         mode = self.get_nodeattr("exec_mode")

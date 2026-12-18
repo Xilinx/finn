@@ -426,8 +426,12 @@ class FINNLoop(HWCustomOp, RTLBackend):
     def get_wrapper_spec(
         self, model: ModelWrapper, fpgapart: str, clk: float | None = None
     ) -> WrapperSpec:
+        """The loop controller: the core streams at the body's logical widths,
+        byte-padded at the pins as the loop and its body declare them; the
+        index streams at the width of the stream taps."""
         ilen = self.get_instream_width(0)
         olen = self.get_outstream_width(0)
+        idx = self.get_idx_bits()
         has_base_address = get_by_name(self.onnx_node.attribute, "address_offset") is not None
         return WrapperSpec(
             "infra/loop_control_axi",
@@ -437,6 +441,7 @@ class FINNLoop(HWCustomOp, RTLBackend):
                 "ELEM_BITS": self.get_input_datatype(0).bitwidth(),
                 "ILEN_BITS": ilen,
                 "OLEN_BITS": olen,
+                "IDX_BITS": idx,
                 "DATA_BITS": self.dma_data_bits(),
                 "N_OUTSTANDING_DMAS": N_OUTSTANDING_DMAS,
                 "ADDRESS_OFFSET": Bits(self.get_nodeattr("address_offset"), 64),
@@ -450,29 +455,34 @@ class FINNLoop(HWCustomOp, RTLBackend):
                     self.dma_data_bits(),
                     lowercase=True,
                 ),
-                Stream("m_axis_core_in", "m_axis_core_in", ilen, pin_width=ilen, lowercase=True),
-                Stream("m_axis_core_in_fw_idx", "m_axis_core_in_fw_idx", 16, lowercase=True),
-                Stream("s_axis_core_out", "s_axis_core_out", olen, pin_width=olen, lowercase=True),
-                Stream("s_axis_core_out_fw_idx", "s_axis_core_out_fw_idx", 16, lowercase=True),
-                Stream("in0_V", "s_axis_input", ilen, pin_width=ilen, lowercase=True),
-                Stream("out0_V", "m_axis_output", olen, pin_width=olen, lowercase=True),
+                Stream("m_axis_core_in", "m_axis_core_in", ilen, lowercase=True),
+                Stream("m_axis_core_in_fw_idx", "m_axis_core_in_fw_idx", idx, lowercase=True),
+                Stream("s_axis_core_out", "s_axis_core_out", olen, lowercase=True),
+                Stream("s_axis_core_out_fw_idx", "s_axis_core_out_fw_idx", idx, lowercase=True),
+                Stream("in0_V", "s_axis_input", ilen, lowercase=True),
+                Stream("out0_V", "m_axis_output", olen, lowercase=True),
                 Signal("base_address", "base_address", 64)
                 if has_base_address
                 else Tie("base_address", 64),
             ],
         )
 
+    def get_idx_bits(self) -> int:
+        """Width of the loop's index streams: the iteration index the controller
+        forwards through the stream taps, which select each parameter set."""
+        return mlo_set_select_bits(self.get_nodeattr("iteration"))
+
     def get_wrapper_intf_names(self) -> dict[str, list[Any]]:
         return {
             "s_axis": [
-                ("s_axis_core_out", self.get_outstream_width(0)),
-                ("s_axis_core_out_fw_idx", 16),
-                ("in0_V", self.get_instream_width(0)),
+                ("s_axis_core_out", self.get_outstream_width_padded(0)),
+                ("s_axis_core_out_fw_idx", self.get_idx_bits()),
+                ("in0_V", self.get_instream_width_padded(0)),
             ],
             "m_axis": [
-                ("m_axis_core_in", self.get_instream_width(0)),
-                ("m_axis_core_in_fw_idx", 16),
-                ("out0_V", self.get_outstream_width(0)),
+                ("m_axis_core_in", self.get_instream_width_padded(0)),
+                ("m_axis_core_in_fw_idx", self.get_idx_bits()),
+                ("out0_V", self.get_outstream_width_padded(0)),
             ],
         }
 
@@ -740,10 +750,9 @@ class FINNLoop(HWCustomOp, RTLBackend):
     def generate_hdl_stream_tap(self) -> None:
         """Helper function to generate verilog code for stream tap components."""
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-        iteration = self.get_nodeattr("iteration")
         loop_body = self.get_nodeattr("body")
         graph_inputs = [x.name for x in loop_body.graph.input]
-        data_width = mlo_set_select_bits(iteration)
+        data_width = self.get_idx_bits()
         for node in loop_body.graph.node:
             node_inst = get_hw_custom_op(node)
             if node_inst.get_nodeattr("mlo_max_iter"):
