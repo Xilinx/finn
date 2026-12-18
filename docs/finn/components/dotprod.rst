@@ -121,8 +121,8 @@ files) and every weight server from the same layout.
 Composition
 ===========
 
-Both backends compose the layer from the same chain of stages. Each stage is
-present only if the layer needs it:
+Both backends compose the layer from the same chain of stages, kernels of the
+kernel library (``finnlib``). Each stage is present only if the layer needs it:
 
 .. code-block:: text
 
@@ -133,8 +133,8 @@ present only if the layer needs it:
    :widths: 22 33 45
 
    * - **Stage**
-     - **HLS (finn-hlslib)**
-     - **RTL (finn-rtllib)**
+     - **HLS (``hls/``)**
+     - **RTL (``rtl/``)**
    * - input crop, pad
      - ``finn::Crop``, ``finn::Pad``
      - ``crop``, ``pad``
@@ -151,16 +151,16 @@ present only if the layer needs it:
      - ``finn::Crop``
      - ``crop``
 
-``DotProd_hls`` generates a dataflow function of the finn-hlslib kernels.
+``DotProd_hls`` generates a dataflow function of the library's HLS kernels.
 ``DotProd_rtl`` instantiates the SystemVerilog composition
-``finn-rtllib/dotp/hdl/dotprod.sv``, whose parameters are all derived from the
+``rtl/linalg/dotprod.sv``, whose parameters are all derived from the
 lowering.
 
 * **Input crop and pad**: the pad stage adds the padding of a convolution (with
   ``PadValue``); the input crop removes rows and columns that a transposed
   convolution with leading pads beyond its kernel does not need.
-* **Read nest**: ``input_gen`` (``finn-rtllib/input_gen``, finn-hlslib
-  ``input_gen.hpp``) keeps the padded feature map in a circular buffer and emits
+* **Read nest**: ``input_gen`` (``rtl/shape/input_gen.sv``,
+  ``hls/shape/input_gen.hpp``) keeps the padded feature map in a circular buffer and emits
   its elements in the order of a perfect loop nest. Each level has an iteration
   count and an address coefficient; a coefficient of 0 replays the same data,
   e.g. the input window for every group of PE output channels. The buffer depth
@@ -266,10 +266,11 @@ the order of the window (``Window.weight_order``).
   KH divides SIMD, otherwise a width split cuts each beat into KH * g * E / SIMD
   dot-product beats. The input stream carries E channels per beat.
 - Windows of S >= 4 beats (S = 3 if no rotation of the buffers is needed) are
-  served by *column buffers* (``finn-rtllib/window/hdl/colbuf_window.sv``; the
+  served by *column buffers* (``rtl/shape/colbuf_window.sv``; the
   same algorithm in the generated HLS top), which write each column of KH taps
   once into g LUTRAM buffers and read it NF times. Shorter windows take the
-  window core (``finn-rtllib/window``, finn-hlslib ``finn::Window``), which holds
+  window core (``rtl/shape/window.sv``, ``finn::Window`` of
+  ``hls/shape/window.hpp``), which holds
   the window in tap registers. ``windowImpl`` (``"auto"``, ``"window"``,
   ``"colbuf"``) overrides the choice; HLS takes the column buffers without a
   width split only.
@@ -319,7 +320,7 @@ the doubled clock ``ap_clk2x``, half of the SIMD elements per cycle;
 The lane-sliced core of ``DotProd_rtl`` sums the lane parts of its DSP slices
 over SIMD in the fabric. ``addMultiImpl = "compressor"`` (the default, on all
 fabric families) builds these additions as compressor trees
-(``finn-rtllib/arith/add_multi_comp.vhdl``), ``"tree"`` as binary adder trees.
+(``rtl/arith/add_multi_comp.vhdl``), ``"tree"`` as binary adder trees.
 The compressor trees read their schedules during elaboration from a project
 cache that ``PrepareIP`` writes (``WriteCompressorCache``,
 :py:mod:`finn.util.compressor_sched`); a configuration missing from the cache is
@@ -359,7 +360,7 @@ cannot be fulfilled falls back to HLS with a warning. See
 :ref:`specialization_rules`.
 
 **Fabric dot products.** With ``dotpImpl = "fabric"``, ``dotp_axi``
-instantiates ``compress_dotp`` (``finn-rtllib/arith``) instead of the DSP
+instantiates ``compress_dotp`` (``rtl/arith/compress_dotp.vhdl``) instead of the DSP
 cores: one compressor tree per output sums the bit products of all SIMD
 multiplications, computing each bit product inside the full-adder LUT of its
 first stage (radix-4 Booth partial products instead for signed x signed
@@ -401,4 +402,4 @@ See Also
 - :py:mod:`finn.custom_op.fpgadataflow.dotprod` - DotProd layer
 - :py:mod:`finn.util.dotp_lowering` - Lowering of dot-product layers to loop nests
 - :py:mod:`finn.util.weight_layout` - Layout of the served weights
-- `finn-rtllib/dotp <https://github.com/Xilinx/finn/tree/dev/finn-rtllib/dotp>`_ - RTL implementation source code
+- `rtl/linalg <https://github.com/Xilinx/finn-hlslib/tree/finnlib/rtl/linalg>`_ and `hls/linalg <https://github.com/Xilinx/finn-hlslib/tree/finnlib/hls/linalg>`_ of the kernel library - implementation source code

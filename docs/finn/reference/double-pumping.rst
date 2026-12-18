@@ -30,7 +30,8 @@ an ``ap_clk2x`` input (see `External ap_clk2x`_). If one of its nodes needs
 ``ap_clk2x``,
 :py:mod:`finn.transformation.fpgadataflow.create_stitched_ip.CreateStitchedIP`
 (``clk2x_gen=True``) instantiates a clock generator fed by ``ap_clk``, and the IP
-exposes only ``ap_clk`` and ``ap_rst_n`` (see ``finn-rtllib/clk2x_gen``):
+exposes only ``ap_clk`` and ``ap_rst_n`` (see ``rtl/infra/clk2x_gen.tcl`` and ``rtl/infra/clk2x_domain.v`` of the
+kernel library (``finnlib``)):
 
 * An MMCM generates the 1x and the 2x clock. ``clk2x_domain.v`` instantiates the
   primitive of the device family directly (``MMCME2_ADV``, ``MMCME3_ADV``,

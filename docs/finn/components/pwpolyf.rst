@@ -52,7 +52,7 @@ is converted to a ``PWPolyF`` HW op by ``InferPWPolyFLayer``.
                PWPolyF_rtl (custom_op/fpgadataflow/rtl)
                          |  generate_hdl
                          v
-               finn-rtllib/pwpolyf/hdl/ SystemVerilog IP
+               nonlin/pwpolyf_axi (kernel library) SystemVerilog IP
 
 Standard ONNX Op Inference
 --------------------------

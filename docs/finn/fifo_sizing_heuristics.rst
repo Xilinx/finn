@@ -321,7 +321,7 @@ to a rule:
 
 * the tree-model tests (``pytest -m node_tree_modeling``) compare every tree
   model against the rtlsim of its node, so a schedule that drifts after a
-  finn-hlslib or finn-rtllib change fails there;
+  change of the kernel library (``finnlib``) fails there;
 * the ``fifo_sizing`` tests of the benchmark suite (``pytest tests/benchmark -m
   fifo_sizing``) build the finn-examples models with both heuristic strategies
   up to stitched IP and require the rtlsim output to match and the throughput
