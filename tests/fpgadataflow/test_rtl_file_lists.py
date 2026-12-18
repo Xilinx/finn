@@ -557,7 +557,7 @@ def test_rtl_file_list_is_the_library_closure_and_the_generated_files(op_type):
     files = inst.get_rtl_file_list(abspath=True)
 
     assert [f for f in files if not os.path.isfile(f)] == []
-    rtl = finnlib.rtl_root()
+    rtl = os.path.realpath(finnlib.rtl_root())
     library = [f for f in files if os.path.commonpath([f, rtl]) == rtl]
     assert library == finnlib.rtl_files(*kernels)
     code_gen_dir = inst.get_nodeattr("code_gen_dir_ipgen")
