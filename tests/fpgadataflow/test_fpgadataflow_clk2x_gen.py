@@ -38,7 +38,6 @@ import finn.builder.build_dataflow_steps as build_steps
 import finn.core.onnx_exec as oxe
 import finn.transformation.fpgadataflow.set_fifo_depths as set_fifo_depths
 import finn.util.rtlsim as rtlsim
-from finn import resources
 from finn.transformation.fpgadataflow import templates
 from finn.transformation.fpgadataflow.alveo_build import PrepareForLinking, VitisLink
 from finn.transformation.fpgadataflow.create_dataflow_partition import (
@@ -53,6 +52,7 @@ from finn.transformation.fpgadataflow.make_pynq_proj import PYNQBuild
 from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.set_fifo_depths import InsertAndSetFIFODepths
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
+from finn.util import finnlib
 from finn.util.basic import (
     make_build_dir,
     robust_rmtree,
@@ -70,7 +70,8 @@ from finn_test_helpers import (
 )
 
 parts = {"versal": "xcvc1902-vsva2197-2MP-e-S", "zu3": "xczu3eg-sfvc784-2-e"}
-CLK2X_GEN_TCL = resources.join("finnlib", "rtl", "infra/clk2x_gen.tcl")
+# the library keeps the clock generator beside the clock domain's configuration
+CLK2X_GEN_TCL = os.path.join(finnlib.kernel_dir("infra/clk2x_domain"), "clk2x_gen.tcl")
 
 
 def run_vivado_tcl(tcl, prefix, files={}):

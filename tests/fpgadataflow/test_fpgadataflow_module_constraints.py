@@ -49,8 +49,7 @@ from finn_test_helpers import make_pumped_chain_model
 
 fpgapart = "xczu3eg-sfvc784-2-e"
 clk_ns = 5.0
-# the kernel library's constraint of the module thresholding
-THRESHOLDING_XDC = os.path.join("nonlin", "thresholding.xdc")
+(THRESHOLDING_XDC,) = finnlib.xdc_files("nonlin/thresholding")
 # A constraint on the module thresholding for the tests: MAX_FANOUT_MODE on the
 # outputs of all its flip-flops, which every elaboration of the module has. MISS is
 # replaced by the cell filter (FD: flip-flops, or one that matches nothing).
@@ -192,7 +191,7 @@ def test_thresholding_rtl_xdc_files(n_steps, deep_pipeline):
     model = make_thresholding_chain_model(n_steps, deep_pipeline)
     xdc_files = getCustomOp(model.graph.node[0]).get_xdc_files()
     if n_steps > 1 or deep_pipeline:
-        expected = os.path.realpath(os.path.join(finnlib.rtl_root(), THRESHOLDING_XDC))
+        expected = os.path.realpath(THRESHOLDING_XDC)
         assert [(os.path.realpath(f), m) for f, m in xdc_files] == [(expected, "thresholding")]
         assert os.path.isfile(expected)
     else:

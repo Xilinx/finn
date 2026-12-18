@@ -22,7 +22,6 @@ import os
 import re
 from qonnx.core.datatype import DataType
 
-from finn import resources
 from finn.util import finnlib, memstream
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
@@ -30,22 +29,13 @@ from finn.util.rtl_wrapper import file_names
 from finn.util.weight_layout import WeightLayout, to_hex, write_server_wrapper
 from finn_test_helpers import prj_word
 
-RTLLIB = resources.join("finnlib", "rtl")
-
 MEMSTREAM, DYNLOAD, FETCH = 0, 1, 2
 SERVER_NAMES = {MEMSTREAM: "memstream", DYNLOAD: "dynload", FETCH: "fetch"}
 
-DOTP_AXI = [
-    os.path.join(RTLLIB, "linalg", name)
-    for name in [
-        "dotp_pkg.sv",
-        "dotp_add_multi.sv",
-        "dotp.sv",
-        "dotp_8sx9_dsp58.sv",
-        "dotp_weights_tile.sv",
-        "dotp_axi.sv",
-    ]
-] + finnlib.rtl_files("infra/skid")
+#: the library's dotp_axi, which dotp_weights_tb drives through the weight servers
+DOTP_AXI = finnlib.rtl_files("linalg/dotp_axi")
+#: the kernel beside whose configuration the testbench is
+KERNEL = "linalg/dotp_weights"
 
 # the kernel library's memstream_axi_ap and the core of the wrapper: listed by _simulate
 MEMSTREAM_SOURCES: list[str] = []
@@ -223,10 +213,11 @@ def _simulate(c: dict) -> tuple[list, str]:
         # the library's sources and the core of the wrapper beside server.v
         core = file_names("dut" + memstream.SUFFIX)[0]
         sources += finnlib.rtl_files(memstream.KERNEL) + [os.path.join(sim_dir, core)]
-    sources.append(os.path.join(RTLLIB, "linalg/dotp_weights_tb.sv"))
+    sources.append(os.path.join(finnlib.kernel_dir(KERNEL), "dotp_weights_tb.sv"))
     with open(os.path.join(sim_dir, "tb.prj"), "w") as f:
         for src in sources:
-            f.write("%s work %s\n" % ("verilog" if src.endswith(".v") else "sv", prj_word(src)))
+            lang = {".v": "verilog", ".vhdl": "vhdl2019"}.get(os.path.splitext(src)[1], "sv")
+            f.write("%s work %s\n" % (lang, prj_word(src)))
         f.write("verilog work %s\n" % prj_word(glbl))
     cmd = ["xelab", "-relax", "-prj", "tb.prj", "-L", "unisims_ver"]
     cmd += ["work.dotp_weights_tb", "work.glbl", "-s", "tb", "-R"]

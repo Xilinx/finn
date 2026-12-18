@@ -12,7 +12,6 @@
 
 import pytest
 
-import os
 import re
 
 from finn.util import finnlib
@@ -26,7 +25,7 @@ RTL_TO_FINN = {"shift": "srl"}
 def _read_ram_style_eff():
     """Return the ordered (condition_source, result_token) branches of fifo.sv's
     RAM_STYLE_EFF selection, or fail loudly if it cannot be located/parsed."""
-    sv_path = os.path.join(finnlib.rtl_root(), "infra", "fifo.sv")
+    (sv_path,) = finnlib.rtl_files("infra/fifo")
     with open(sv_path, "r") as f:
         sv_text = f.read()
     m = re.search(r"localparam\s+RAM_STYLE_EFF\s*=(.*?);", sv_text, re.S)
@@ -134,7 +133,7 @@ def _sv_ternary_to_py(expr):
 def test_depth_req_mirrors_fifo_sv():
     """_depth_req() requests the memory fifo.sv requests: DEPTH_REQ from CAPACITY and
     QDEPTH, as fifo.sv states them."""
-    sv_path = os.path.join(finnlib.rtl_root(), "infra", "fifo.sv")
+    (sv_path,) = finnlib.rtl_files("infra/fifo")
     with open(sv_path, "r") as f:
         sv_text = f.read()
     qdepth = _sv_ternary_to_py(_read_localparam(sv_text, "QDEPTH"))

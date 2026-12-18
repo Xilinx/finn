@@ -18,21 +18,14 @@ import pytest
 import os
 import re
 
-from finn import resources
+from finn.util import finnlib
 from finn.util.basic import make_build_dir, robust_rmtree, tcl_list
 from finn.util.launcher import run_tool
 from finn_test_helpers import prj_word
 
-RTLLIB = resources.join("finnlib", "rtl")
-SOURCES = [
-    os.path.join(RTLLIB, "linalg/dotp_pkg.sv"),
-    os.path.join(RTLLIB, "linalg/dotp_add_multi.sv"),
-    os.path.join(RTLLIB, "linalg/dotp.sv"),
-    os.path.join(RTLLIB, "linalg/dotp_8sx9_dsp58.sv"),
-    os.path.join(RTLLIB, "infra/skid.sv"),
-    os.path.join(RTLLIB, "linalg/dotp_weights_tile.sv"),
-    os.path.join(RTLLIB, "linalg/dotp_axi.sv"),
-]
+#: dotp_axi, synthesized out of context; the library keeps the netlist testbench
+#: beside this configuration
+KERNEL = "linalg/dotp_postsynth"
 # the parameters of dotp_postsynth_tb (its defaults)
 TB_GENERICS = {"PE": 2, "SIMD": 8, "AW": 6, "WW": 4, "ACCU": 18}
 # DSP generation -> (part, VERSION, SEGMENTLEN)
@@ -66,7 +59,10 @@ def test_fpgadataflow_dotp_postsynth(target: str):
     work = make_build_dir("dotp_postsynth_%s_" % target)
     log_dir = make_build_dir("dotp_postsynth_%s_log_" % target)
     with open(os.path.join(work, "synth.tcl"), "w") as f:
-        f.write("read_verilog -sv %s\n" % tcl_list(*SOURCES))
+        vhdl = finnlib.vhdl_files(KERNEL)
+        sv = [src for src in finnlib.rtl_files(KERNEL) if src not in vhdl]
+        f.write("read_verilog -sv %s\n" % tcl_list(*sv))
+        f.write("read_vhdl -vhdl2019 %s\n" % tcl_list(*vhdl))
         f.write(
             "synth_design -top dotp_axi -part %s -mode out_of_context %s\n"
             % (part, " ".join("-generic %s=%d" % kv for kv in generics.items()))
@@ -80,7 +76,7 @@ def test_fpgadataflow_dotp_postsynth(target: str):
     )
 
     glbl = os.path.join(os.environ["XILINX_VIVADO"], "data/verilog/src/glbl.v")
-    tb_src = os.path.join(RTLLIB, "linalg/dotp_postsynth_tb.sv")
+    tb_src = os.path.join(finnlib.kernel_dir(KERNEL), "dotp_postsynth_tb.sv")
     with open(os.path.join(work, "tb.prj"), "w") as f:
         f.write("verilog work netlist.v\n")
         f.write("sv work %s\n" % prj_word(tb_src))

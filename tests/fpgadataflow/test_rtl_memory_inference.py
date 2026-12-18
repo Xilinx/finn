@@ -1,6 +1,6 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Synthesis check that the RTL memories of finn-rtllib map to memory primitives.
+"""Synthesis check that the RTL memories of the kernel library map to memory primitives.
 
 A memory that Vivado does not recognize as such is built from registers: it
 simulates correctly and costs many times the logic, which no functional test
@@ -12,16 +12,12 @@ import pytest
 
 import os
 
-from finn import resources
+from finn.util import finnlib
 from finn.util.basic import make_build_dir
 from finn.util.vivado import synth_ooc_utilization
 from finn_test_helpers import assert_memory_inferred
 
 PART = "xczu7ev-ffvc1156-2-e"  # UltraScale+ with URAM
-
-
-def rtllib(*path):
-    return resources.join("finnlib", "rtl", *path)
 
 
 # input_gen takes array parameters, which synth_design cannot override: a
@@ -40,12 +36,12 @@ module input_gen_top #(parameter RAM_STYLE = "auto")(
 endmodule
 """
 
-# (name, top, sources, generics, ram styles, memory bits)
+# (name, top, library kernels, generics, ram styles, memory bits)
 CASES = [
     (
         "memstream",
         "memstream",
-        [rtllib("infra/memstream.sv")],
+        ["infra/memstream"],
         {"SETS": 1, "DEPTH": 1024, "WIDTH": 32},
         ["auto", "block", "distributed", "ultra"],
         1024 * 32,
@@ -53,7 +49,7 @@ CASES = [
     (
         "fifo",
         "fifo",
-        [rtllib("infra/fifo.sv")],
+        ["infra/fifo"],
         {"DEPTH": 1024, "DATA_WIDTH": 32},
         ["auto", "block", "distributed", "ultra"],
         1024 * 32,
@@ -61,7 +57,7 @@ CASES = [
     (
         "delay",
         "delay_line",
-        [rtllib("infra/delay_line.sv")],
+        ["infra/delay_line"],
         {"DEPTH": 1024, "DATA_WIDTH": 32},
         ["auto", "block", "distributed"],
         1024 * 32,
@@ -69,7 +65,7 @@ CASES = [
     (
         "input_gen",
         "input_gen_top",
-        [rtllib("shape/input_gen.sv")],
+        ["shape/input_gen"],
         {},
         ["auto", "block", "distributed"],
         1024 * 32,
@@ -79,12 +75,7 @@ CASES = [
         # the core takes its comparison policy as a type parameter, which only
         # the adapter can bind from a generic (the class name CMP)
         "thresholding_axi",
-        [
-            rtllib("infra/axilite.sv"),
-            rtllib("nonlin/thresholding_pkg.sv"),
-            rtllib("nonlin/thresholding.sv"),
-            rtllib("nonlin/thresholding_axi.sv"),
-        ],
+        ["nonlin/thresholding_axi"],
         # runtime-writable, so the stage memories cannot fold into logic
         {
             "WI": 16,
@@ -102,7 +93,7 @@ CASES = [
     (
         "dynamic_load",
         "dynamic_load",
-        [rtllib("infra/dynamic_load.sv")],
+        ["infra/dynamic_load"],
         {"PE": 4, "SIMD": 4, "WEIGHT_WIDTH": 8, "MH": 64, "MW": 64, "N_REPS": 1},
         ["block", "distributed"],
         64 * 64 * 8,
@@ -110,7 +101,7 @@ CASES = [
     (
         "local_weight_buffer",
         "local_weight_buffer",
-        [rtllib("infra/local_weight_buffer.sv")],
+        ["infra/local_weight_buffer"],
         {"PE": 4, "SIMD": 4, "WEIGHT_WIDTH": 8, "MH": 64, "MW": 64, "N_REPS": 1},
         ["block", "distributed"],
         64 * 64 * 8,
@@ -120,15 +111,7 @@ CASES = [
         # register: (CORE_PIPELINE_DEPTH + 2 = 8) x PE x ACCU_WIDTH bits as SRLs
         "dotp_axi",
         "dotp_axi",
-        [
-            rtllib("linalg/dotp_pkg.sv"),
-            rtllib("linalg/dotp_add_multi.sv"),
-            rtllib("linalg/dotp.sv"),
-            rtllib("linalg/dotp_8sx9_dsp58.sv"),
-            rtllib("infra/skid.sv"),
-            rtllib("linalg/dotp_weights_tile.sv"),
-            rtllib("linalg/dotp_axi.sv"),
-        ],
+        ["linalg/dotp_axi"],
         {
             "VERSION": 2,
             "ACTIVATION_BROADCASTING": 1,
@@ -144,7 +127,7 @@ CASES = [
     (
         "window",
         "window",
-        [rtllib("infra/delay_line.sv"), rtllib("shape/window.sv")],
+        ["shape/window"],
         # two row buffers of W*CF = 1024 words of SIMD*ELEM_WIDTH = 64 bits
         {"SIMD": 8, "ELEM_WIDTH": 8, "H": 8, "W": 256, "CF": 4, "KH": 3, "KW": 3},
         ["auto", "block", "distributed"],
@@ -167,9 +150,9 @@ PARAMS = [(c, s) for c in CASES for s in c[4]]
 @pytest.mark.vivado
 @pytest.mark.slow
 def test_rtl_memory_inference(case, ram_style):
-    name, top, sources, generics, _, bits = case
+    name, top, kernels, generics, _, bits = case
     build_dir = make_build_dir(f"test_rtl_memory_inference_{name}_{ram_style}_")
-    sources = list(sources)
+    sources = finnlib.rtl_files(*kernels)
     if top == "input_gen_top":
         wrapper = os.path.join(build_dir, "input_gen_top.sv")
         with open(wrapper, "w") as f:

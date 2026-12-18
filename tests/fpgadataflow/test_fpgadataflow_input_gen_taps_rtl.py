@@ -12,14 +12,12 @@ import pytest
 import os
 import re
 
-from finn import resources
-from finn.util import taps
+from finn.util import finnlib, taps
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
 from finn_test_helpers import prj_word
 
-RTLLIB = resources.join("finnlib", "rtl")
-SOURCES = ["shape/input_gen.sv", "shape/input_gen_taps_tb.sv"]
+KERNEL = "shape/input_gen_taps"
 
 
 def inner_shuffle(r, j, s):
@@ -92,8 +90,9 @@ def test_fpgadataflow_input_gen_taps_rtl(case, full_rate, finn_test_seed):
 
     sim_dir = make_build_dir("input_gen_taps_tb_")
     with open(os.path.join(sim_dir, "tb.prj"), "w") as f:
-        for src in SOURCES:
-            f.write("sv work %s\n" % prj_word(os.path.join(RTLLIB, src)))
+        tb = os.path.join(finnlib.kernel_dir(KERNEL), "input_gen_taps_tb.sv")
+        for src in finnlib.rtl_files(KERNEL) + [tb]:
+            f.write("sv work %s\n" % prj_word(src))
     cmd = ["xelab", "-relax", "-prj", "tb.prj", "work.input_gen_taps_tb", "-s", "tb", "-R"]
     for name, value in generics.items():
         cmd += ["-generic_top", f"{name}={value}"]

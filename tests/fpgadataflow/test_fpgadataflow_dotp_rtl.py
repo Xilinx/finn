@@ -23,61 +23,35 @@ import pytest
 import os
 import re
 
-from finn import resources
+from finn.util import finnlib
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
 from finn.util.window import Window
 from finn_test_helpers import prj_word
 
-RTLLIB = resources.join("finnlib", "rtl")
-
-
-def _hdl(lib: str, *names: str) -> list:
-    return [
-        os.path.join(
-            RTLLIB,
-            {"dotp": "linalg", "delay": "infra", "window": "shape", "pad": "shape"}[lib],
-            name,
-        )
-        for name in names
-    ]
-
-
-DOTP_CORE = _hdl("dotp", "dotp_pkg.sv", "dotp_add_multi.sv", "dotp.sv")
-DOTP_AXI = (
-    DOTP_CORE
-    + _hdl("dotp", "dotp_8sx9_dsp58.sv")
-    + [os.path.join(RTLLIB, "infra/skid.sv")]
-    + _hdl("dotp", "dotp_weights_tile.sv", "dotp_axi.sv")
-)
-# testbench -> design sources
+# testbench -> the library kernel it tests, beside whose configuration it is
 TESTBENCHES = {
-    "dotp_add_multi_tb": _hdl("dotp", "dotp_pkg.sv", "dotp_add_multi.sv"),
-    "dotp_tb": DOTP_CORE,
-    "dotp_8sx9_dsp58_tb": _hdl("dotp", "dotp_8sx9_dsp58.sv"),
-    "dotp_axi_tb": DOTP_AXI,
-    "colbuf_window_tb": _hdl("delay", "delay_line.sv") + _hdl("window", "colbuf_window.sv"),
-    "pad_tb": _hdl("pad", "pad.sv"),
+    "dotp_add_multi_tb": "linalg/dotp_add_multi",
+    "dotp_tb": "linalg/dotp",
+    "dotp_8sx9_dsp58_tb": "linalg/dotp_8sx9_dsp58",
+    "dotp_axi_tb": "linalg/dotp_axi",
+    "colbuf_window_tb": "shape/colbuf_window",
+    "pad_tb": "shape/pad",
 }
-# library of a testbench outside dotp
-TB_LIB = {"colbuf_window_tb": "window", "pad_tb": "pad"}
 
 
 @pytest.mark.parametrize("tb", list(TESTBENCHES))
 @pytest.mark.fpgadataflow
 @pytest.mark.vivado
 def test_fpgadataflow_dotp_rtl(tb: str):
-    sources = TESTBENCHES[tb] + [
-        os.path.join(
-            RTLLIB, {"window": "shape", "pad": "shape"}.get(TB_LIB.get(tb), "linalg"), tb + ".sv"
-        )
-    ]
+    kernel = TESTBENCHES[tb]
+    sources = finnlib.rtl_files(kernel) + [os.path.join(finnlib.kernel_dir(kernel), tb + ".sv")]
     glbl = os.path.join(os.environ["XILINX_VIVADO"], "data/verilog/src/glbl.v")
 
     sim_dir = make_build_dir(tb + "_")
     with open(os.path.join(sim_dir, "tb.prj"), "w") as f:
         for src in sources:
-            f.write("sv work %s\n" % prj_word(src))
+            f.write("%s work %s\n" % ("vhdl2019" if src.endswith(".vhdl") else "sv", prj_word(src)))
         f.write("verilog work %s\n" % prj_word(glbl))
     # The transcript goes outside sim_dir: a tool dispatcher may run xelab in a
     # copy of its working directory and copy that back afterwards, which would
