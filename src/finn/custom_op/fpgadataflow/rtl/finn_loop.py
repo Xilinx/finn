@@ -55,6 +55,7 @@ from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 from finn.util.fpgadataflow import get_hw_custom_op
 from finn.util.launcher import run_tool
 from finn.util.mlo import DMA_DATA_BITS, N_OUTSTANDING_DMAS, mlo_set_select_bits
+from finn.util.rtl_wrapper import render
 from finn.util.rtlsim import dat_file_to_numpy_array, mlo_prehook_func_factory
 
 if TYPE_CHECKING:
@@ -685,7 +686,8 @@ class FINNLoop(HWCustomOp, RTLBackend):
                         with open(fpath, "r") as f:
                             s = f.read()
                         old = os.path.join(ipgen_path, "params_memblock.dat")
-                        s = s.replace(old, concat_file)
+                        # Match and replace the complete rendered string literal.
+                        s = s.replace(render(old), render(concat_file))
                         with open(fpath, "w") as f:
                             f.write(s)
 
