@@ -394,12 +394,17 @@ def test_portable_rtl_keeps_the_rtllib_layout_wherever_rtllib_lives(
     shutil.copytree(library, rtllib)
     (tmp_path / "selected").symlink_to(rtllib)
     monkeypatch.setenv("FINN_RESOURCES_FINNLIB", str(tmp_path / "selected"))
+    # two of the library's files by their paths below its root
+    rtl = os.path.realpath(finnlib.rtl_root())
+    fifo, memstream = (
+        os.path.relpath(f, rtl) for f in finnlib.rtl_files("infra/fifo", "infra/memstream")
+    )
     project = tmp_path / "stitched"
     project.mkdir()
     (project / "top_wrapper.v").write_text("module top_wrapper; endmodule\n")
     sources = [
-        tmp_path / "selected/rtl/infra/fifo.sv",
-        rtllib / "rtl/infra/memstream.sv",
+        tmp_path / "selected/rtl" / fifo,
+        rtllib / "rtl" / memstream,
         project / "top_wrapper.v",
     ]
     (project / "all_verilog_srcs.txt").write_text("".join(f"{s}\n" for s in sources))
@@ -411,14 +416,12 @@ def test_portable_rtl_keeps_the_rtllib_layout_wherever_rtllib_lives(
     exported = sorted(
         str(f.relative_to(export)) for f in (export / "rtl").rglob("*") if f.is_file()
     )
-    assert exported == [
-        "rtl/rtllib/infra/fifo.sv",
-        "rtl/rtllib/infra/memstream.sv",
-        "rtl/src/top_wrapper.v",
-    ]
+    assert exported == sorted(
+        ["rtl/rtllib/" + fifo, "rtl/rtllib/" + memstream, "rtl/src/top_wrapper.v"]
+    )
     filelist = (export / "filelist.f").read_text()
     library, design = filelist.split("// Design files")
-    assert "rtl/rtllib/infra/fifo.sv" in library and "rtl/src/top_wrapper.v" in design
+    assert "rtl/rtllib/" + fifo in library and "rtl/src/top_wrapper.v" in design
 
 
 def test_xsi_key_changes_with_flags_and_pybind_version(state, monkeypatch):

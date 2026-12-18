@@ -20,7 +20,7 @@ configured by the layer's lowering, plus what only the RTL kernel has:
   turn (width split, no buffer), a dot product completing every S*R beats.
 - Compressor trees (addMultiImpl = "compressor", the default; "tree" selects
   binary adder trees): the lane-sliced core sums the lane parts over SIMD in
-  the fabric by compressor trees (the library's ``arith/add_multi_comp.vhdl``).
+  the fabric by compressor trees (the library's ``add_multi_comp.vhdl``).
   Their schedules come from the project cache that ``WriteCompressorCache``
   writes (``finn.util.compressor_sched``), named by its absolute path.
 """
