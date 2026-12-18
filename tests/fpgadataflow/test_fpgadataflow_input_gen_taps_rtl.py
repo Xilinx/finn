@@ -1,7 +1,7 @@
 # Copyright (C) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Run finn-rtllib/input_gen/tb/input_gen_taps_tb.sv in xsim for parallel-tap
+"""Run shape/input_gen_taps_tb of the kernel library in xsim for parallel-tap
 specifications with the bank mapping, phase and capacity finn.util.taps
 derives: InnerShuffle transposes, depthwise pixel lanes and parallel windows.
 With full-rate handshakes, the testbench also checks that the capacity is

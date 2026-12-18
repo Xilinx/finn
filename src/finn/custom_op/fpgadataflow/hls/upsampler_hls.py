@@ -37,7 +37,7 @@ from finn.util.data_packing import hls_datatype_str
 
 class UpsampleNearestNeighbour_hls(UpsampleNearestNeighbour, HLSBackend):
     """
-    Corresponds to finn-hlslib UpsampleNearestNeighbour function.
+    Runs finn::UpsampleNN of the kernel library (hls/shape/upsample.hpp).
     Upsampling is done with the Nearest Neighbour algorithm.
     The layer expects square feature maps for the in and output.
     """

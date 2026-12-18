@@ -41,7 +41,7 @@ $GLOBALS$
 // defines for network parameters
 $DEFINES$
 
-// kernel objects (finn-hlslib classes), at namespace scope
+// kernel objects (classes of the kernel library), at namespace scope
 $KERNELOBJECTS$
 
 int main(){
@@ -74,7 +74,7 @@ $GLOBALS$
 // defines for network parameters
 $DEFINES$
 
-// kernel objects (finn-hlslib classes), at namespace scope
+// kernel objects (classes of the kernel library), at namespace scope
 $KERNELOBJECTS$
 
 int main(){

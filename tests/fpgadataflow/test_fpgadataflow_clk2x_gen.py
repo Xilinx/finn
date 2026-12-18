@@ -4,8 +4,8 @@
 """Internal ap_clk2x generator of the stitched IP (CreateStitchedIP clk2x_gen).
 
 A stitched IP with double-pumped nodes derives the phase-aligned 1x and 2x clocks
-of its logic from ap_clk by an MMCM (finn-rtllib/clk2x_gen) and exposes no ap_clk2x
-input. Covered here:
+of its logic from ap_clk by an MMCM (infra/clk2x_gen of the kernel
+library) and exposes no ap_clk2x input. Covered here:
 - the MMCM settings (VCO centered in its range) for all MMCM generations,
 - stitched-IP rtlsim against cppsim (ideal clock model in simulation),
 - OOC place and route: timing, MMCM settings and the CLOCK_DELAY_GROUP of the

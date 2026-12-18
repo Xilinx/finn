@@ -79,7 +79,8 @@ from finn.util.data_packing import hls_datatype_str
 
 
 class IODMA_hls(HWCustomOp, HLSBackend):
-    """Class that corresponds to finn-hlslib DMA function(s)."""
+    """DMA between memory and stream by the DMA kernels of the kernel library
+    (hls/infra/dma.hpp)."""
 
     def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)

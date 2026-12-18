@@ -1,8 +1,9 @@
 # Copyright (C) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Geometry, timing, storage and weight order of the finn-rtllib window cores.
+"""Geometry, timing, storage and weight order of the RTL window cores of the
+kernel library.
 
-Mirrors ``finn-rtllib/window/hdl/window.sv``: the input is a padded feature map
+Mirrors ``shape/window``: the input is a padded feature map
 streamed as (H, W, CF) beats of SIMD elements, frames back to back; each window
 is served NF times in S = KW/G sub-beats of G kernel columns for L lanes along
 W. The timing model is exact for a producer and consumer that never stall and
@@ -14,7 +15,7 @@ A channel fold CF of a dense convolution may also be taken as CF adjacent
 columns of C/CF channels (DW = 1): a feature map CF times as wide with KW and
 SW counted in these columns, and CF = 1. The window elements keep their
 im2col order (kh, kw, c), so that ``weight_order`` serves both views.
-``colbuf`` selects ``finn-rtllib/window/hdl/colbuf_window.sv`` for such a
+``colbuf`` selects ``shape/colbuf_window`` for such a
 geometry (L = 1, DH = DW = 1, CF = 1): column buffers in memory instead of
 tap registers, modelled by ``colbuf_run`` and checked against the rate runs of
 ``colbuf_window_tb``.

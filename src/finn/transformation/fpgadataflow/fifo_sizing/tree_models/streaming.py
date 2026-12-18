@@ -248,15 +248,16 @@ class HWTopKHlsModel(TreeModel):
     def schedule(self, op: Any) -> CharacteristicNode | None:
         """The HLS ``topk`` schedule: read the frame, then write K.
 
-        ``finn-hlslib/topk.hpp`` is a function-pipelined (``II=1``) two-state
-        machine. In its capture state it reads one of the ``Labels / PE`` folded
-        words per cycle, initialising the top-K buffer with the first, and
-        inserts each word into the ordered buffer. In its emit state it writes
-        the K labels, one per cycle, and then returns to capture. So a frame is
-        three runs -- wind-up, a solid read run, a solid write run -- and the only
-        part of it that scales with ``Labels`` is the length of the read run. The
-        comparison network over the K top entries is unrolled within a cycle, so
-        it costs no cycles that grow with the label count.
+        ``finn::TopK`` (``hls/nonlin/topk.hpp`` of the kernel library) is a
+        function-pipelined (``II=1``) two-state machine. In its capture state it
+        reads one of the ``Labels / PE`` folded words per cycle, initialising the
+        top-K buffer with the first, and inserts each word into the ordered
+        buffer. In its emit state it writes the K labels, one per cycle, and then
+        returns to capture. So a frame is three runs -- wind-up, a solid read run,
+        a solid write run -- and the only part of it that scales with ``Labels``
+        is the length of the read run. The comparison network over the K top
+        entries is unrolled within a cycle, so it costs no cycles that grow with
+        the label count.
 
         As offsets into one frame:
 
@@ -290,7 +291,7 @@ class HWTopKHlsModel(TreeModel):
 
 @register("GlobalAccPool_hls")
 class GlobalAccPoolHlsModel(TreeModel):
-    #: cycles per input word. finn-hlslib's ``pool_global<>`` declares the
+    #: cycles per input word. the library's ``finn::PoolGlobal`` declares the
     #: true distance-CF dependence on its accumulators and pipelines at II=1
     #: (also for a single channel fold, whose accumulator becomes a register).
     II = 1
@@ -406,7 +407,7 @@ PAD_INPUT_LATENCY = 1
 
 
 def pad_schedule(fwd: npt.ArrayLike, eager: bool) -> tuple[np.ndarray, np.ndarray] | None:
-    """Steady-state token schedule of ``finn-rtllib/pad/hdl/pad.sv`` with the
+    """Steady-state token schedule of ``shape/pad`` of the kernel library with the
     input always valid and the output always ready.
 
     ``fwd`` is the 0/1 position mask of one period (the folded output words, 1
@@ -492,7 +493,7 @@ class CropModel(TreeModel):
           ``get_exp_cycles`` does; a design that schedules slower stretches
           every read by that factor. Valid for ImgDim up to 48 x 48 and
           NumChannels / SIMD 1..16, integer and float words alike.
-        - ``Crop_rtl``: 2, **derived** from ``finn-rtllib/crop/hdl/crop.sv``: one
+        - ``Crop_rtl``: 2, **derived** from the library's ``shape/crop``: one
           cycle for the fold to reach the output register, one for the driver
           offset above; the generated wrapper is wiring only. With the output
           ready the register always loads, so ``irdy`` never drops. Checked
@@ -623,7 +624,7 @@ class StreamingReshapeModel(TreeModel):
         """A word in and the same word out on every cycle, for the whole frame.
 
         The layer only re-interprets the shape of its stream. ``StreamingReshape_rtl``
-        is a wire (``finn-rtllib/passthru``), so it moves a word whenever its
+        is a wire (the library's ``infra/passthru_axi``), so it moves a word whenever its
         neighbours do and adds no latency; on its own it is the solid run of
         ``get_exp_cycles`` words.
         """
@@ -735,7 +736,7 @@ class SplitHlsModel(TreeModel):
     def schedule(self, op: Any) -> CharacteristicNode | None:
         """The schedule of the HLS splitter: one word per cycle.
 
-        The generated top wraps finn-hlslib's ``StreamingSplit`` (``pipeline
+        The generated top wraps the library's ``finn::Split`` (``pipeline
         II=1``) in ``#pragma HLS DATAFLOW disable_start_propagation``, so it
         moves one word per cycle. Round-robin over the destinations in
         ``ChannelsPerStream`` order, so destination *i* receives one contiguous

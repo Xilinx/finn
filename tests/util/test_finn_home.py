@@ -383,7 +383,7 @@ def test_portable_rtl_keeps_the_rtllib_layout_wherever_rtllib_lives(
         ExportPortableRTL,
     )
 
-    # As in a wheel, the directory is not named finn-rtllib; it is selected through a link.
+    # As in a wheel, the library is not at the path of a checkout; it is selected through a link.
     rtllib = tmp_path / "site packages/finn/_sources/rtllib"
     shutil.copytree(library, rtllib)
     (tmp_path / "selected").symlink_to(rtllib)

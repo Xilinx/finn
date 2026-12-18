@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Run finn-rtllib/input_gen/tb/input_gen_tb.sv in xsim for the loop nests FINN
+"""Run shape/input_gen_tb of the kernel library in xsim for the loop nests FINN
 instantiates input_gen.sv with, and check the buffer depth the RTL derives at
 elaboration against its Python mirror, finn.util.input_gen.input_gen_buffer_depth().
 

@@ -50,7 +50,7 @@ class HWSoftmax(HWCustomOp):
     def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         """Returns FINN DataType of input."""
         data_type = DataType[self.get_nodeattr("input_data_type")]
-        # the hlslib op always pads with zeros, so ensure that the DataType
+        # the HLS kernel always pads with zeros, so ensure that the DataType
         # is able to represent zeros
         assert data_type.allowed(0), "DataType must support zero"
         return data_type

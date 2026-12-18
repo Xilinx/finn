@@ -135,8 +135,8 @@ class CreateStitchedIP(Transformation):
     double-speed clock ap_clk2x. By default, the stitched IP gets an ap_clk2x
     input for it, which the integrating system must drive. With clk2x_gen, the
     stitched IP derives ap_clk2x from ap_clk itself by a clock generator (MMCM,
-    see finn-rtllib/clk2x_gen) configured for an ap_clk of 1000/clk_ns MHz and
-    exposes no ap_clk2x input. Its design logic then runs on the generator's
+    see infra/clk2x_gen of the kernel library) configured for an ap_clk
+    of 1000/clk_ns MHz and exposes no ap_clk2x input. Its design logic then runs on the generator's
     phase-aligned 1x clock and leaves reset after the generator has locked.
     Meanwhile, the handshakes of all external AXI interfaces are blocked. Use
     clk2x_gen for the outermost IP, which becomes a shell kernel or is

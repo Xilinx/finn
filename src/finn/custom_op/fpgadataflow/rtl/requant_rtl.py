@@ -34,7 +34,7 @@ def _clog2(n: int) -> int:
 
 
 class Requant_rtl(Requant, RTLBackend):
-    """RTL backend for Requant operation using finn-rtllib/requant."""
+    """RTL backend for Requant operation using rtl/nonlin/requant of the kernel library."""
 
     def __init__(self, onnx_node: NodeProto, **kwargs: Any) -> None:
         super().__init__(onnx_node, **kwargs)

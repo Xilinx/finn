@@ -1,6 +1,7 @@
 # Copyright (C) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Run the self-checking testbenches of finn-rtllib/dotp in xsim.
+"""Run the self-checking testbenches of the kernel library's dot products
+(rtl/linalg) in xsim.
 
 The regression net of the dot-product library underneath the DotProd layer:
 
@@ -9,11 +10,11 @@ The regression net of the dot-product library underneath the DotProd layer:
 - ``dotp_8sx9_dsp58_tb``: the DSP58 INT8 core,
 - ``dotp_axi_tb``: the AXI-Stream wrapper, dense, per-channel, pixel lanes,
   tiled and pumped, on DSP48E1, DSP48E2 and DSP58,
-- ``colbuf_window_tb`` (finn-rtllib/window): the column buffers serving the
+- ``colbuf_window_tb`` (rtl/shape): the column buffers serving the
   dense windows of DotProd, against im2col under random gaps and
   backpressure, and their cycles at full rate against
   ``finn.util.window.Window.colbuf_run``,
-- ``pad_tb`` (finn-rtllib/pad): the padding stage in front of DotProd, 2D and
+- ``pad_tb`` (rtl/shape): the padding stage in front of DotProd, 2D and
   1D, eager and lazy, pads beyond the image, under random gaps and
   backpressure.
 """

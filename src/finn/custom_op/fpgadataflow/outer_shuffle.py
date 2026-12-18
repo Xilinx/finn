@@ -36,9 +36,10 @@ class _NestSim:
         else:
             self.N = rest[0]
             self.C = rest[1]
-            # As in finn-hlslib input_gen.hpp: the inner loop may advance the free
-            # pointer in lockstep if its furthest advance, (N-1)*C plus its own
-            # (hypothetical) free-pointer rewind, never carries it beyond W.
+            # As in the kernel library's hls/shape/input_gen.hpp: the inner loop
+            # may advance the free pointer in lockstep if its furthest advance,
+            # (N-1)*C plus its own (hypothetical) free-pointer rewind, never
+            # carries it beyond W.
             self.R_INNER = (
                 R
                 and (self.C > 0)
@@ -178,7 +179,7 @@ class OuterShuffle(HWCustomOp):
 
     def get_buffer_depth(self) -> int:
         """Depth (BUF_SIZE, in words) of the input_gen reorder buffer, as the
-        stall-free sizing of finn-hlslib input_gen() dimensions it."""
+        stall-free sizing of the library's HLS input_gen dimensions it."""
         num_words, extents, coeffs = self.get_input_gen_nest()
         return input_gen_buffer_depth(num_words, extents, coeffs)
 
@@ -187,7 +188,7 @@ class OuterShuffle(HWCustomOp):
 
         Always 1: buffers up to 262144 words read with latency 1, and deeper
         ones, which HLS maps to a latency-pipelined memory cascade (URAM), are
-        read ahead into a small queue by input_gen() (finn-hlslib 5f0aec0+), so
+        read ahead into a small queue by input_gen (finn-hlslib 5f0aec0 onwards), so
         the cascade latency no longer enters the loop recurrence. Before that,
         deep buffers dropped to II=3 (Vivado 2024.2) or 1 + depth/131072
         (2025.1+). Explicit storage (ram_style) does not change the II either.
@@ -199,7 +200,7 @@ class OuterShuffle(HWCustomOp):
 
         Derives the loop nest from transpose_in_shape, perm and SIMD
         (get_input_gen_nest), the buffer depth from the stall-free sizing of
-        finn-hlslib input_gen() (get_buffer_depth) and its pipeline II
+        the library's HLS input_gen (get_buffer_depth) and its pipeline II
         (get_input_gen_ii).
 
         The HLS pipeline has three stall sources:
