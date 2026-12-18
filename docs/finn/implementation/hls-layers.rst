@@ -9,7 +9,7 @@ This guide explains how to implement HLS backend variants for FINN hardware laye
 Overview
 ========
 
-HLS variants generate C++ code that calls finn-hlslib template functions. The generated code is synthesized by Vitis HLS to create RTL IP blocks.
+HLS variants generate C++ code that runs the HLS kernels of the kernel library (``finnlib``), the templated kernel classes in its ``hls/<group>/`` directories. The generated code is synthesized by Vitis HLS to create RTL IP blocks.
 
 **Location**: ``src/finn/custom_op/fpgadataflow/hls/<layer>_hls.py``
 
@@ -41,13 +41,13 @@ Required Methods
      - Purpose
    * - ``global_includes()``
      - ``$GLOBALS$``
-     - Add #include directives for finn-hlslib headers
+     - Add #include directives for the library's headers, by their path below ``hls/`` (``"nonlin/layernorm.hpp"``; shared headers directly, ``"tensor.hpp"``)
    * - ``defines(var)``
      - ``$DEFINES$``
      - Define constants for HLS template parameters (#define statements)
    * - ``docompute()``
      - ``$DOCOMPUTE$``
-     - Generate main function call to finn-hlslib template
+     - Generate the call of the library kernel
    * - ``blackboxfunction()``
      - ``$BLACKBOXFUNCTION$``
      - Generate function signature with stream parameters
@@ -65,7 +65,7 @@ Optional Methods
 Stream Interface
 ================
 
-``HLSBackend`` declares all streams as finn-hlslib tensor streams,
+``HLSBackend`` declares all streams as tensor streams of the library (``hls/tensor.hpp``),
 ``hls::stream<tensor<T, N>>``, one tensor of ``N`` elements (the folding factor) per
 transaction. In cppsim, ``npy2tensorstream`` and ``tensorstream2npy`` convert between
 these streams and the ``.npy`` files of the execution context. The defaults of
@@ -82,7 +82,7 @@ The code generation produces a C++ file with this structure:
 .. code-block:: cpp
 
     // From $GLOBALS$
-    #include "layernorm.hpp"
+    #include "nonlin/layernorm.hpp"
 
     // From $DEFINES$
     #define N 128
@@ -90,7 +90,7 @@ The code generation produces a C++ file with this structure:
     using TI = ap_int<8>;
     using TO = float;
 
-    // From $KERNELOBJECTS$: the finn-hlslib kernel object
+    // From $KERNELOBJECTS$: the library's kernel object
     static finn::LayerNorm<N, TI, TO, SIMD>  ln;
 
     // From $BLACKBOXFUNCTION$ and $PRAGMAS$
@@ -125,5 +125,5 @@ See Also
 - :doc:`customop-pattern` - CustomOp class hierarchy
 - :doc:`rtl-layers` - Implementing RTL variants
 - :doc:`specialization-rules` - HLS vs RTL selection
-- `style_cpp.md <https://github.com/Xilinx/finn/blob/dev/rules/style_cpp.md>`_ and `style_hls.md <https://github.com/Xilinx/finn/blob/dev/rules/style_hls.md>`_ - HLS coding conventions
-- `finn-hlslib <https://github.com/Xilinx/finn-hlslib>`_ - HLS template library
+- `style_cpp.md <https://github.com/Xilinx/finn-hlslib/blob/finnlib/rules/style_cpp.md>`_ and `style_hls.md <https://github.com/Xilinx/finn-hlslib/blob/finnlib/rules/style_hls.md>`_ - HLS coding conventions
+- `The kernel library <https://github.com/Xilinx/finn-hlslib/tree/finnlib>`_ - HLS and RTL kernels (``hls/<group>/``)

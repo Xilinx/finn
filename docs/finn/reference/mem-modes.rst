@@ -65,20 +65,21 @@ Supported Memory Modes
 - **dynamic**
 - **external_mem**
 
-The following diagram illustrates the difference between internal_embedded and internal_decoupled modes (it shows the dot-product layer under its former name):
+The following diagram shows for each memory mode where the weights of the dot-product layer live and how they reach its kernel. Every layer takes its activations on ``in0_V`` and emits on ``out0_V``. In all modes but internal_embedded, the kernel takes its weights as a stream on ``in1_V``, fed by a weight server of the kernel library (``finnlib``; ``memstream``, ``dynamic_load``, ``fetch_weights``) in a block-design hierarchy named after the node, or directly from outside the layer (external).
 
-.. image:: ../img/mem_mode.png
-   :scale: 55%
+.. image:: ../img/mem_mode.*
+   :width: 100%
    :align: center
+   :alt: The five memory modes of the DotProd layer
 
 internal_embedded Mode
 ======================
 
 In *internal_embedded* mode, the weights are "baked in" to the HLS code of the layer (``DotProd_hls``). During IP block generation, the weight values are written into a ``params.h`` file as an array of constant-initialized weight tiles and synthesized together with the code.
 
-**Implementation**: the kernel object ``finn::Dotp`` of `finn-hlslib <https://github.com/Xilinx/finn-hlslib>`_ (dense or depthwise lanes) with the weights as an argument of its ``execute()``.
+**Implementation**: the kernel object ``finn::Dotp`` of the library (``hls/linalg/dotp.hpp``; dense or depthwise lanes) with the weights as an argument of its ``execute()``.
 
-**Architecture**: The resulting IP block has an input and output stream (shown in the diagram on the left). FIFOs in the form of Verilog components are connected to these streams.
+**Architecture**: The resulting IP block has only the data input and output streams. FIFOs inserted between the layers connect to these streams.
 
 **Advantages:**
 
@@ -95,7 +96,7 @@ internal_decoupled Mode
 
 In *internal_decoupled* mode, the dot-product kernel has an additional input on which it receives the weights as a stream. A weight streamer next to the kernel reads the weights from its memory and feeds this input.
 
-**Implementation**: ``finn::Dotp`` of finn-hlslib with streamed weights (``DotProd_hls``) or the ``dotprod`` composition of finn-rtllib (``DotProd_rtl``), combined with the Verilog weight streamer ``memstream`` from finn-rtllib.
+**Implementation**: ``finn::Dotp`` of the library with streamed weights (``DotProd_hls``) or its ``dotprod`` composition (``rtl/linalg/dotprod.sv``, ``DotProd_rtl``), combined with the library's weight streamer ``memstream`` (``rtl/infra/memstream.sv``).
 
 **Architecture**: The layer becomes a block-design hierarchy named after the node, holding the kernel and the weight streamer (wrapper ``<node name>_memstream_wrapper.v``). The weights are stored in a ``memblock.dat`` file in the order of the weight stream (see :py:mod:`finn.util.weight_layout`) and initialize the weight memory. From the outside, the hierarchy has only the data input and output streams, behaving the same as internal_embedded mode. With ``runtime_writeable_weights = 1``, it also has an AXI-lite interface through which the weights can be read and written at runtime.
 
@@ -107,7 +108,7 @@ In *internal_decoupled* mode, the dot-product kernel has an additional input on 
 
 **Disadvantages:**
 
-- Slightly higher resource footprint due to additional weight streamer and weight FIFO
+- Slightly higher resource footprint due to the additional weight streamer
 
 external Mode
 =============
@@ -117,12 +118,12 @@ In *external* mode, the weight stream input of the layer becomes an input of the
 dynamic Mode
 ============
 
-In *dynamic* mode, the weight matrix is computed by the network itself and arrives on the second input of the layer. ``InferDotProd`` uses this mode for the MatMul of two integer activations. The layer takes one matrix per group of ``numInputVectors[-1]`` input vectors, e.g. per batch and attention head, stores it in a loader (``dynamic_load`` from finn-rtllib) and replays it for the dot products.
+In *dynamic* mode, the weight matrix is computed by the network itself and arrives on the second input of the layer. ``InferDotProd`` uses this mode for the MatMul of two integer activations. The layer takes one matrix per group of ``numInputVectors[-1]`` input vectors, e.g. per batch and attention head, stores it in a loader (``dynamic_load`` of the library) and replays it for the dot products.
 
 external_mem Mode
 =================
 
-In *external_mem* mode (``DotProd_rtl`` only), the ``fetch_weights`` unit of finn-rtllib reads the weights from external memory over an AXI-MM interface, which the stitched IP exposes as ``m_axi_weights_id_<i>``. The image of the weights in external memory is written into ``memblock.dat``. Loop rolling for multi-layer offload sets this mode for the dot-product layers of the loop body, which then fetch the weights of the current iteration (see :doc:`/components/mlo`).
+In *external_mem* mode (``DotProd_rtl`` only), the ``fetch_weights`` unit of the library reads the weights from external memory over an AXI-MM interface, which the stitched IP exposes as ``m_axi_weights_id_<i>``. The image of the weights in external memory is written into ``memblock.dat``. Loop rolling for multi-layer offload sets this mode for the dot-product layers of the loop body, which then fetch the weights of the current iteration (see :doc:`/components/mlo`).
 
 ram_style Attribute
 ===================

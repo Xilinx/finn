@@ -71,7 +71,7 @@ finnxsi = xsi
 
 
 def parse_fifo_log(path: str) -> Dict[str, Any]:
-    """Parse one FIFO gauge log, as written by finn-rtllib/fifo/hdl/fifo_gauge.sv.
+    """Parse one FIFO gauge log, as written by infra/fifo_gauge of the kernel library.
 
     The plain and verbose formats are told apart by the log's own header line,
     so callers do not have to know which one the simulation was configured for.

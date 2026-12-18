@@ -11,8 +11,8 @@ The layer is a composition of the libraries underneath it:
   and crop, and the reference executor;
 - ``finn.util.weight_layout`` serves the logical weight matrix of the lowering
   (``get_weight_layout()``): tiles, stream beats, files and server parameters;
-- the backends instantiate the finn-hlslib (``DotProd_hls``) or finn-rtllib
-  (``DotProd_rtl``) kernels for this composition;
+- the backends instantiate the HLS (``DotProd_hls``) or the RTL (``DotProd_rtl``)
+  kernels of the kernel library (``finnlib``) for this composition;
 - with several kernel positions per beat (a SIMD of a dense convolution
   that does not divide its channels, SIMD > 1 of a depthwise one), the
   window core (``finn.util.window``) serves the dot products instead of the
@@ -34,6 +34,7 @@ encoding {0, 1} (the form ConvertBipolarToXnorPopcount produces); every value
 greater than zero counts as +1.
 """
 
+import dataclasses
 import math
 import numpy as np
 import os
@@ -48,11 +49,11 @@ from qonnx.util.basic import (
 )
 from typing import Any, cast
 
-from finn import resources
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 from finn.transformation.fpgadataflow.fifo_sizing.tav import load_tav_npy, save_tav_npy
 from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import model_for
-from finn.util.basic import fifo_rtl_files, is_versal, tcl_list
+from finn.util import finnlib
+from finn.util.basic import is_versal, tcl_list
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 from finn.util.dotp_lowering import (
     ConvLowering,
@@ -64,13 +65,15 @@ from finn.util.dotp_lowering import (
     deconv_lowering,
     execute,
 )
+from finn.util.memstream import memstream_files
 from finn.util.mlo import DMA_DATA_BITS
 from finn.util.resource_models import (
     memory_cost,
     resolve_delay_style,
     resolve_memory_style,
 )
-from finn.util.weight_layout import WeightLayout, to_hex
+from finn.util.rtl_wrapper import file_names
+from finn.util.weight_layout import WeightLayout, to_hex, write_server_wrapper
 from finn.util.window import Window
 
 #: mem_modes with a weight stream into the dot-product kernel (in1)
@@ -85,6 +88,12 @@ SERVER_WRAPPERS = {
     "internal_decoupled": "_memstream_wrapper",
     "dynamic": "_dynamic_load_wrapper",
     "external_mem": "_fetch_weights_wrapper",
+}
+
+#: The kernel library's weight servers, by mem_mode
+SERVER_KERNELS = {
+    "dynamic": "infra/dynamic_load_axi",
+    "external_mem": "infra/fetch_weights_axi",
 }
 
 #: Upper bound on the layers of a multi-layer offload a fetch_weights unit serves
@@ -142,6 +151,10 @@ class DotProd(HWCustomOp):
             # the memstream (internal_decoupled) runs on ap_clk2x and stores
             # a beat as two lines of half the width
             "pumpedMemory": ("i", False, 0, {0, 1}),
+            # cycles per inference the layer may take, its target from
+            # folding (SetFolding): a dense window takes the cheapest plan
+            # within it (get_window_plan); 0, no budget: the fewest cycles
+            "cycleBudget": ("i", False, 0),
         }
         my_attrs.update(super().get_nodeattr_types())
         # the weights are the second stream input, outside or dynamic
@@ -212,7 +225,8 @@ class DotProd(HWCustomOp):
     # Window backend: several kernel positions per beat
 
     def uses_window(self) -> bool:
-        """Whether the window core (finn-rtllib/window, finn-hlslib window())
+        """Whether the window core (shape/window, finn::Window of
+        hls/shape/window.hpp in the kernel library)
         serves the dot products instead of the read nest of input_gen: for a
         dense convolution (G = 1) with a SIMD that does not divide the
         channels C, for a depthwise one with SIMD > 1 kernel taps per beat.
@@ -225,10 +239,39 @@ class DotProd(HWCustomOp):
             return False
         return simd > lw.c // lw.groups or (lw.groups == 1 and lw.c % simd != 0)
 
-    def use_column_buffers(self, win: Window) -> bool:
-        """Whether the column buffers of the backend serve the dense window
-        ``win`` (finn-rtllib colbuf_window, RTL only)."""
-        return False
+    def get_window_servers(self, win: Window) -> list[Window]:
+        """The servers the backend offers for the dense window ``win``
+        (channel folds as columns, without dilation; the window core's
+        geometry), its preferred one first: here the window core only."""
+        return [win]
+
+    def get_colbuf_depth(self, win: Window) -> int:
+        """Entries per column buffer of the dense window ``win``: the least
+        depth rounded up to the 32 entries a LUTRAM column has anyway, at
+        most a band ahead (S + W/G), as more lets the input run no further
+        ahead of a band start."""
+        least = win.colbuf_min_depth
+        return min(32 * -(-least // 32), max(least, win.subbeats + win.w // win.cols))
+
+    def _window_servers(self, win: Window) -> list[Window]:
+        """The window core and the column buffers (colbuf_window, at
+        get_colbuf_depth) of both backends for the dense window ``win``,
+        as restricted by windowImpl. Preferred by the sub-beats per window:
+        the column buffers from S = 4 on, and for S = 3 if no output rotation
+        is needed (G = 1 or G dividing SW), as their LUTRAM and rotation
+        outweigh the registers of short windows (out-of-context place and
+        route on xczu7ev)."""
+        impl = self.get_nodeattr("windowImpl")
+        core = dataclasses.replace(win, colbuf=False, depth=None)
+        if (win.lanes, win.cf, win.dh, win.dw) != (1, 1, 1, 1):
+            return [core] if impl != "colbuf" else []
+        cols = dataclasses.replace(core, colbuf=True)
+        cols = dataclasses.replace(cols, depth=self.get_colbuf_depth(cols))
+        s, g = win.subbeats, win.cols
+        prefer_cols = s >= 4 or (s == 3 and (g == 1 or win.sw % g == 0))
+        servers = {"window": core, "colbuf": cols}
+        order = ["colbuf", "window"] if prefer_cols else ["window", "colbuf"]
+        return [servers[k] for k in order if impl in ("auto", k)]
 
     def get_window(self) -> Window:
         """The window core of the layer (see uses_window and
@@ -243,10 +286,18 @@ class DotProd(HWCustomOp):
         - Dense without dilation (DW = 1): the C/E channel folds of a pixel
           are taken as adjacent columns of E channels, so that the window
           sees a feature map C/E times as wide with KW and SW in columns and
-          keeps the im2col order of the elements. Of the E dividing C and the
-          G dividing KW*C/E whose beat KH*G*E is a multiple of SIMD, the
-          smallest beat is taken, the most channels E on a tie: KH*G*E = SIMD
-          without a width split whenever KH divides SIMD.
+          keeps the im2col order of the elements. The candidates are the E
+          dividing C and the G dividing KW*C/E whose beat KH*G*E is a
+          multiple of SIMD, each with the servers of the backend
+          (get_window_servers). The dot products take the same cycles for
+          all of them, the input does not: wider columns take fewer input
+          beats, deeper column buffers wait less at band starts. Of the
+          candidates whose cycles stay within max(dot-product beats,
+          cycleBudget), the cheapest is taken: the smallest beat, then the
+          backend's preferred server, then the most channels E; if none
+          does, the fewest cycles. Without a budget a layer thus gets its
+          fewest cycles at the least cost, with one (SetFolding's target)
+          the least cost within it.
         - Dense with dilation: E = C, G a divisor of KW.
         - Depthwise: E = 1 channel of PE per tap, G a divisor of KW.
 
@@ -286,24 +337,41 @@ class DotProd(HWCustomOp):
         if kwargs["dw"] != 1:
             g = min(g for g in range(1, kw + 1) if kw % g == 0 and (kh * g * c) % simd == 0)
             return Window(**kwargs, g=g, split=kh * g * c // simd), c
-        # channel folds as columns: the smallest beat, the widest columns
-        best = None
+        # channel folds as columns: every (E, G, server), cheapest first
+        cands = []
         for e in (e for e in range(c, 0, -1) if c % e == 0):
-            cols = kw * c // e
-            # the smallest G dividing the columns of a kernel row with a
-            # multiple of SIMD products: a multiple of g0
+            cf = c // e
+            cols = kw * cf
+            geom = dict(kwargs, w=kwargs["w"] * cf, kw=cols, sw=kwargs["sw"] * cf)
+            # G dividing the columns of a kernel row with a multiple of SIMD
+            # products per beat: the multiples of g0
             g0 = simd // math.gcd(simd, kh * e)
-            ge = next((g for g in range(g0, cols + 1, g0) if cols % g == 0), None)
-            if ge is not None and (best is None or kh * ge * e < best[0]):
-                best = (kh * ge * e, e, ge)
-        assert best is not None  # E = C, G = KW always qualifies
-        beat, e, g = best
-        cf = c // e
-        kwargs.update(w=kwargs["w"] * cf, kw=kw * cf, sw=kwargs["sw"] * cf)
-        win = Window(**kwargs, g=g, split=beat // simd)
-        if self.use_column_buffers(win):
-            win = Window(**{**win.__dict__, "colbuf": True})
-        return win, e
+            for g in (g for g in range(g0, cols + 1, g0) if cols % g == 0):
+                beat = kh * g * e
+                win = Window(**geom, g=g, split=beat // simd)
+                for rank, server in enumerate(self.get_window_servers(win)):
+                    cands.append(((beat, rank, -e), server, e))
+        if not cands:
+            raise ValueError(f"no window server for SIMD ({simd}) by windowImpl")
+        cands.sort(key=lambda cand: cand[0])
+        # the dot-product beats per frame, the same for every candidate
+        first = cands[0][1]
+        compute = first.windows * first.nf * first.subbeats * first.split
+        frames = self.get_frames()
+        limit = max(compute * frames, int(self.get_nodeattr("cycleBudget")))
+        best: tuple[int, Window, int] | None = None
+        for _, win, e in cands:
+            # a frame takes its input beats at least: skip what cannot win
+            floor = win.in_beats * frames
+            if floor > limit and best is not None and floor >= best[0]:
+                continue
+            cycles = win.cycles() * frames
+            if cycles <= limit:
+                return win, e
+            if best is None or cycles < best[0]:
+                best = (cycles, win, e)
+        assert best is not None
+        return best[1], best[2]
 
     def get_window_order(self) -> list[int]:
         """The window's order of the K elements of a dot product, as indices
@@ -316,7 +384,7 @@ class DotProd(HWCustomOp):
         # one channel fold covers the dot product: the channels of a column
         # (dense) or a single channel's taps (depthwise)
         c = 1 if lw.lanes else e
-        return Window(**{**win.__dict__, "cf": 1, "colbuf": False}).weight_order(c)
+        return dataclasses.replace(win, cf=1, colbuf=False, depth=None).weight_order(c)
 
     def get_frames(self) -> int:
         """Frames per inference: the product of numInputVectors."""
@@ -682,8 +750,9 @@ class DotProd(HWCustomOp):
 
     def generate_infra_hdl(self, fpgapart: str, clk: float) -> None:
         """The wrapper of the weight server of the mem_mode, from the weight
-        layout: the memstream (internal_decoupled) or the dynamic loader
-        (dynamic). The kernel itself is generated by each backend."""
+        layout: the memstream (internal_decoupled), the dynamic loader
+        (dynamic) or the weight fetcher (external_mem). The kernel itself is
+        generated by each backend."""
         mem_mode = self.get_nodeattr("mem_mode")
         layout = self.get_weight_layout()
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
@@ -710,17 +779,17 @@ class DotProd(HWCustomOp):
             )
         elif mem_mode == "dynamic":
             passes = self.get_weight_passes() // self.get_weight_matrices()
-            layout.write_dynload_wrapper(name, path, passes)
+            spec = layout.dynload_wrapper_spec(passes)
+            write_server_wrapper(name + SERVER_WRAPPERS[mem_mode], spec, code_gen_dir)
         elif mem_mode == "external_mem":
-            layout.write_fetch_weights_wrapper(
-                name,
-                path,
+            spec = layout.fetch_weights_wrapper_spec(
                 self.get_weight_passes(),
                 n_layers=FETCH_MAX_LAYERS,
                 mlo=self.get_nodeattr("mlo_max_iter") > 0,
                 address_offset=self.get_nodeattr("address_offset"),
                 base_address=get_by_name(self.onnx_node.attribute, "address_offset") is not None,
             )
+            write_server_wrapper(name + SERVER_WRAPPERS[mem_mode], spec, code_gen_dir)
 
     def get_pumped_memory(self) -> int:
         """1 if the memstream runs on ap_clk2x, two lines per weight beat."""
@@ -739,35 +808,20 @@ class DotProd(HWCustomOp):
         raise FileNotFoundError(f"{self.onnx_node.name}: no {suffix} in {code_gen_dir}")
 
     def get_server_files(self) -> list[str]:
-        """The HDL sources of the weight server, its wrapper first."""
+        """The HDL sources of the weight server: the kernel library's sources
+        of a server it holds, then the generated wrapper; otherwise the
+        wrapper first."""
         mem_mode = self.get_nodeattr("mem_mode")
-        rtllib = resources.path("rtllib")
-        wrapper = os.path.join(
-            self.get_nodeattr("code_gen_dir_ipgen"), self.get_server_wrapper() + ".v"
-        )
-        if mem_mode == "internal_decoupled":
-            files = ["axi/hdl/axilite.sv", "memstream/hdl/memstream_axi.sv"]
-            files.append("memstream/hdl/memstream.sv")
-        elif mem_mode == "external_mem":
-            # the wrapper converts the DMA width to the weight width with vpc
-            files = ["skid/skid.sv", "fetch_weights/fetch_weights.sv"]
-            files += ["fetch_weights/local_weight_buffer.sv", "dwc/hdl/vpc.sv"]
-            cdma = os.path.join(rtllib, "cdma")
-            for sub in ("", "cdma_a", "cdma_u", "cdma_x"):
-                d = os.path.join(cdma, sub)
-                files += [
-                    os.path.join("cdma", sub, f)
-                    for f in sorted(os.listdir(d))
-                    if f.endswith((".sv", ".svh"))
-                ]
-            return [wrapper] + [os.path.join(rtllib, f) for f in files] + fifo_rtl_files()
-        else:
-            files = ["dynload/hdl/dynamic_load.sv"]
-            layout = self.get_weight_layout()
-            if layout.wsimd < layout.pe * layout.simd:
-                # the loader takes a tile in several beats
-                files += ["dwc/hdl/vpc.sv", "dwc/hdl/dwc_axi.sv"]
-        return [wrapper] + [os.path.join(rtllib, f) for f in files]
+        code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
+        if mem_mode in SERVER_KERNELS:
+            generated = file_names(self.get_server_wrapper())
+            return finnlib.rtl_files(SERVER_KERNELS[mem_mode]) + [
+                os.path.join(code_gen_dir, f) for f in generated
+            ]
+        wrapper = os.path.join(code_gen_dir, self.get_server_wrapper() + ".v")
+        # the library's memstream_axi_ap, beside the wrapper's core
+        sources = memstream_files(os.path.dirname(wrapper), self.get_server_wrapper())
+        return [wrapper] + [f for f in sources if f != wrapper]
 
     def instantiate_ip(self, cmd: list[str], hier: str | None) -> str:
         """Append the TCL instantiating the kernel, inside the block-design

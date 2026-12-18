@@ -26,7 +26,8 @@ class Requant_hls(Requant, HLSBackend):
 
     Computes: clip(round(x * scale + bias), min, max)
 
-    Runs finn::Requant of finn-hlslib (function-pipelined).
+    Runs finn::Requant of the kernel library (hls/nonlin/requant.hpp,
+    function-pipelined).
     Scale and bias are embedded as RequantParams in a generated header file.
     """
 
@@ -71,7 +72,7 @@ class Requant_hls(Requant, HLSBackend):
         bias_nf_pe = bias.reshape(nf, pe)
 
         with open(os.path.join(code_gen_dir, "params.h"), "w") as f:
-            f.write('#include "requant.hpp"\n\n')
+            f.write('#include "nonlin/requant.hpp"\n\n')
             f.write(f"static finn::RequantParams<{nf}, {pe}> const rq_params = {{\n")
             # scales[PE][NF]
             f.write("    .scales = {\n")
@@ -89,7 +90,7 @@ class Requant_hls(Requant, HLSBackend):
 
     def global_includes(self) -> None:
         self.code_gen_dict["$GLOBALS$"] = [
-            '#include "requant.hpp"',
+            '#include "nonlin/requant.hpp"',
             '#include "params.h"',
         ]
 

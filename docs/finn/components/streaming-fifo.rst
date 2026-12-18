@@ -15,13 +15,14 @@ Because the required depths depend on the folding configuration, FINN can size
 these FIFOs automatically (see ``auto_fifo_depths`` in
 :py:class:`~finn.builder.build_dataflow_config.DataflowBuildConfig`).
 The FIFOs are implemented in
-`fifo.sv <https://github.com/Xilinx/finn/blob/main/finn-rtllib/fifo/hdl/fifo.sv>`_.
+`rtl/infra/fifo.sv <https://github.com/Xilinx/finn-hlslib/blob/finnlib/rtl/infra/fifo.sv>`_
+of the kernel library (``finnlib``).
 
 Debug Logging
 -------------
 Streaming FIFOs can be used to debug designs. In behavioral RTL simulation,
 every FIFO is replaced by
-`fifo_gauge.sv <https://github.com/Xilinx/finn/blob/main/finn-rtllib/fifo/hdl/fifo_gauge.sv>`_,
+`rtl/infra/fifo_gauge.sv <https://github.com/Xilinx/finn-hlslib/blob/finnlib/rtl/infra/fifo_gauge.sv>`_,
 an *unbounded* queue that never applies backpressure. With debug logging
 enabled, each of these queues also *records* the transactions it sees to a log
 file. Since the FIFOs are unbounded in these simulations, the logs show how full

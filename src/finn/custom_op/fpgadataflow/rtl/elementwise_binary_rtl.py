@@ -14,20 +14,21 @@ from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.util.basic import roundup_to_integer_multiple
 from typing import Any
 
-from finn import resources
 from finn.custom_op.fpgadataflow import elementwise_binary
 from finn.custom_op.fpgadataflow.elementwise_binary import ElementwiseBinaryOperation
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
-from finn.util.basic import arith_rtl_files, fifo_rtl_files, tcl_list
+from finn.util.basic import tcl_list
 from finn.util.data_packing import (
     npy_to_rtlsim_input,
     pack_innermost_dim_as_hex_string,
     rtlsim_output_to_npy,
 )
+from finn.util.memstream import memstream_files
+from finn.util.rtl_wrapper import Stream, WrapperSpec
 
 
 class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
-    """Base CustomOp wrapper for the finn-rtllib eltwise component.
+    """Base CustomOp wrapper for the kernel library's elementwise component.
 
     Supports float/float, int/float, float/int, and int/int data paths.
     """
@@ -80,7 +81,7 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
         lhs_float = lhs_dtype == DataType["FLOAT32"]
         rhs_float = rhs_dtype == DataType["FLOAT32"]
         both_int = not lhs_float and not rhs_float
-        op_name = self._get_rtl_op_name()  # e.g. '"ADD"'
+        op_name = self._get_rtl_op_name()
 
         # Validate type constraints mirroring RTL parameter validation
         if lhs_float:
@@ -95,7 +96,7 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
             assert (
                 lhs_dtype.signed() == rhs_dtype.signed()
             ), "Int/int path requires matching signedness"
-            if op_name == '"MUL"':
+            if op_name == "MUL":
                 max_w = 24 if lhs_dtype.signed() else 23
                 assert (
                     lhs_dtype.bitwidth() <= max_w
@@ -103,7 +104,7 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
 
         # Validate output width matches RTL O_WIDTH derivation
         if both_int:
-            if op_name == '"MUL"':
+            if op_name == "MUL":
                 expected_owidth = 2 * lhs_dtype.bitwidth()
             else:
                 expected_owidth = lhs_dtype.bitwidth() + 1
@@ -122,71 +123,67 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
         if has_const:
             self.generate_params(model, code_gen_dir)
 
-        rtlsrc = resources.join("rtllib", "eltwise")
-        template_path = f"{rtlsrc}/eltwise_template.v"
-        pe = self.get_nodeattr("PE")
-
-        a_width = lhs_dtype.bitwidth()
-        b_width = rhs_dtype.bitwidth()
-        rep_dims, rep_coefs, _ = self._const_stream_nest()
-
-        code_gen_dict = {
-            "TOP_MODULE_NAME": self.get_verilog_top_module_name(),
-            "PE": pe,
-            "OP": op_name,
-            "B_SCALE": 1.0,
-            "A_FLOAT": 1 if lhs_float else 0,
-            "B_FLOAT": 1 if rhs_float else 0,
-            "A_WIDTH": a_width,
-            "A_SIGNED": 1 if (not lhs_float and lhs_dtype.signed()) else 0,
-            "B_WIDTH": b_width,
-            "B_SIGNED": 1 if (not rhs_float and rhs_dtype.signed()) else 0,
-            "B_REP_D": len(rep_dims),
-            "B_REP_DIMS": "{%s}" % ", ".join("32'd%d" % d for d in rep_dims or [0]),
-            "B_REP_COEFS": "{%s}" % ", ".join("32'd%d" % c for c in rep_coefs or [0]),
-            "A_STREAM_BITS": pe * a_width,
-            "B_STREAM_BITS": pe * b_width,
-            "O_STREAM_BITS": pe * out_dtype.bitwidth(),
-        }
-
-        with open(template_path, "r") as f:
-            template = f.read()
-        for key_name, value in code_gen_dict.items():
-            template = template.replace(f"${key_name}$", str(value))
-
-        with open(os.path.join(code_gen_dir, f"{self.get_verilog_top_module_name()}.v"), "w") as f:
-            f.write(template)
-
-        self.set_nodeattr("gen_top_module", self.get_verilog_top_module_name())
+        self.generate_wrapper(model, fpgapart, clk)
 
         # Only generate memstream wrapper when there is a const input
         if has_const or mlo:
             self.generate_hdl_memstream(fpgapart, clk)
 
-        self.set_nodeattr("ipgen_path", code_gen_dir)
-        self.set_nodeattr("ip_path", code_gen_dir)
-
-    def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
-        if abspath:
-            code_gen_dir = f"{self.get_nodeattr('code_gen_dir_ipgen')}/"
-            rtllib_dir = resources.join("rtllib", "eltwise/")
-            input_gen_dir = resources.join("rtllib", "input_gen/hdl/")
-        else:
-            code_gen_dir = ""
-            rtllib_dir = ""
-            input_gen_dir = ""
-
-        top_module = self.get_nodeattr("gen_top_module")
-        return (
+    def get_wrapper_spec(
+        self, model: ModelWrapper, fpgapart: str, clk: float | None = None
+    ) -> WrapperSpec:
+        lhs_dtype = self.get_input_datatype(0)
+        rhs_dtype = self.get_input_datatype(1)
+        lhs_float = lhs_dtype == DataType["FLOAT32"]
+        rhs_float = rhs_dtype == DataType["FLOAT32"]
+        rep_dims, rep_coefs, _ = self._const_stream_nest()
+        return WrapperSpec(
+            "arith/eltwise_axi",
+            {
+                "PE": self.get_nodeattr("PE"),
+                "OP": self._get_rtl_op_name(),
+                "B_SCALE": np.float32(1.0),
+                "A_FLOAT": lhs_float,
+                "B_FLOAT": rhs_float,
+                "A_WIDTH": lhs_dtype.bitwidth(),
+                "A_SIGNED": not lhs_float and lhs_dtype.signed(),
+                "B_WIDTH": rhs_dtype.bitwidth(),
+                "B_SIGNED": not rhs_float and rhs_dtype.signed(),
+                "B_REP_D": len(rep_dims),
+                "B_REP_DIMS": rep_dims or [0],
+                "B_REP_COEFS": rep_coefs or [0],
+            },
             [
-                f"{input_gen_dir}input_gen.sv",
-                f"{rtllib_dir}eltwise.sv",
-                f"{rtllib_dir}binopi.sv",
-                f"{code_gen_dir}{top_module}.v",
-            ]
-            + arith_rtl_files(["binopf.sv", "int_to_fp32.sv"], abspath)
-            + fifo_rtl_files(abspath)
+                Stream(
+                    "in0_V",
+                    "s_axis_in0",
+                    self.get_instream_width(0),
+                    pin_width=self.get_instream_width(0),
+                ),
+                Stream(
+                    "in1_V",
+                    "s_axis_in1",
+                    self.get_instream_width(1),
+                    pin_width=self.get_instream_width(1),
+                ),
+                Stream(
+                    "out0_V",
+                    "m_axis_output",
+                    self.get_outstream_width(0),
+                    pin_width=self.get_outstream_width(0),
+                ),
+            ],
+            sim_generics={"FORCE_BEHAVIORAL": True},
         )
+
+    def get_wrapper_intf_names(self) -> dict[str, list[Any]]:
+        intf = self.get_verilog_top_module_intf_names()
+        intf["s_axis"] = [
+            ("in0_V", self.get_instream_width(0)),
+            ("in1_V", self.get_instream_width(1)),
+        ]
+        intf["m_axis"] = [("out0_V", self.get_outstream_width(0))]
+        return intf
 
     def get_verilog_top_module_intf_names(self) -> dict[str, list[Any]]:
         """
@@ -286,8 +283,6 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
             code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
             runtime_writable = self.get_nodeattr("runtime_writeable_weights") == 1
 
-            axi_dir = resources.join("rtllib", "axi/hdl/")
-            ms_rtllib_dir = resources.join("rtllib", "memstream/hdl/")
             file_suffix = "_memstream_wrapper.v"
 
             strm_tmpl = None
@@ -299,13 +294,7 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
                 raise Exception(f"No memstream wrapper found in {code_gen_dir}")
 
             strm_tmpl_name = strm_tmpl[:-2]
-            sourcefiles = [
-                os.path.join(code_gen_dir, strm_tmpl),
-                axi_dir + "axilite.sv",
-                ms_rtllib_dir + "memstream_axi.sv",
-                ms_rtllib_dir + "memstream.sv",
-            ]
-            for f in sourcefiles:
+            for f in memstream_files(code_gen_dir, strm_tmpl_name):
                 cmd.append("add_files -norecurse %s" % tcl_list(f))
             strm_inst = node_name + "_wstrm"
             cmd.append(
@@ -354,8 +343,12 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
         node_name = self.onnx_node.name
         top_module = self.get_nodeattr("gen_top_module")
 
-        for f in self.get_rtl_file_list(abspath=True):
+        files = self.get_rtl_file_list(abspath=True)
+        for f in files:
             cmd.append("add_files -norecurse %s" % tcl_list(f))
+        vhdl = [f for f in files if f.endswith(".vhdl")]
+        if vhdl:
+            cmd.append("set_property FILE_TYPE {VHDL 2019} [get_files %s]" % tcl_list(*vhdl))
 
         # Always create the core inside the hierarchical wrapper
         cmd.append(
@@ -552,18 +545,18 @@ class ElementwiseAdd_rtl(ElementwiseBinary_rtl, elementwise_binary.ElementwiseAd
     """RTL implementation of elementwise addition."""
 
     def _get_rtl_op_name(self) -> str:
-        return '"ADD"'
+        return "ADD"
 
 
 class ElementwiseSub_rtl(ElementwiseBinary_rtl, elementwise_binary.ElementwiseSub):
     """RTL implementation of elementwise subtraction."""
 
     def _get_rtl_op_name(self) -> str:
-        return '"SUB"'
+        return "SUB"
 
 
 class ElementwiseMul_rtl(ElementwiseBinary_rtl, elementwise_binary.ElementwiseMul):
     """RTL implementation of elementwise multiplication."""
 
     def _get_rtl_op_name(self) -> str:
-        return '"MUL"'
+        return "MUL"

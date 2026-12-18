@@ -39,13 +39,13 @@ from typing import Any, Sequence, cast
 
 
 def hls_datatype_str(dtype: BaseDataType) -> str:
-    """Return the finn-hlslib element type name for FINN DataType dtype.
-    BIPOLAR maps to the hlslib Bipolar class, which implements the XNOR
+    """Return the kernel library's HLS element type name for FINN DataType dtype.
+    BIPOLAR maps to the library's Bipolar class (hls/bipolar.hpp), which implements the XNOR
     multiply; all other types use the qonnx HLS datatype name.
 
     Use this instead of calling dtype.get_hls_datatype_str() directly: qonnx
     returns "ap_int<1>" for BIPOLAR, which breaks XNOR-popcount layers. The
-    mapping lives in FINN because Bipolar is a finn-hlslib type and other
+    mapping lives in FINN because Bipolar is a type of the kernel library and other
     qonnx users may rely on the current return value. If qonnx is ever
     changed to return "Bipolar" itself, this helper can be dropped."""
     if dtype == DataType["BIPOLAR"]:

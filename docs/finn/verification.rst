@@ -23,7 +23,7 @@ This simulation can be used right after the :ref:`brevitas_export` or when the n
 Simulation using C++
 ====================
 
-This simulation can be used for a model containing several HLS custom operations. Because they are based on finn-hlslib function, C++ code can be generated from this single nodes and they can be executed by compiling the code and running the resulting executables.
+This simulation can be used for a model containing several HLS custom operations. Because they are based on HLS kernels of the kernel library (``finnlib``), C++ code can be generated from this single nodes and they can be executed by compiling the code and running the resulting executables.
 
 
 Emulation using XSI

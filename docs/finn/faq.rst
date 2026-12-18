@@ -138,6 +138,6 @@ Can I use FINN for models with custom layer types not in the examples?
     1. Creating a base layer class (backend-agnostic) in ``src/finn/custom_op/fpgadataflow/``
     2. Optionally implementing HLS variant in ``src/finn/custom_op/fpgadataflow/hls/``
     3. Optionally implementing RTL variant in ``src/finn/custom_op/fpgadataflow/rtl/``
-    4. Adding corresponding templates to finn-hlslib or finn-rtllib
+    4. Adding the corresponding HLS or RTL kernel to the kernel library (``finnlib``)
 
     See :doc:`/implementation/index` for detailed guidance on extending FINN with new operators.

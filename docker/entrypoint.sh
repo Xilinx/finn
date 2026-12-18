@@ -53,10 +53,10 @@ if [ -n "${FINN_ROOT:-}" ] && [ -z "${FINN_RELEASE:-}" ]; then
     fi
 fi
 # Tools routed outside the container (FINN_TOOL_DIR_OVERRIDE: an LSF farm) cannot see
-# the image's resource cache: copy finn-hlslib, verified, into the host's FINN_HOME,
-# which lookups search first.
+# the image's resource cache: copy the HLS and RTL libraries, verified, into the
+# host's FINN_HOME, which lookups search first.
 if [ -n "${FINN_TOOL_DIR_OVERRIDE:-}" ]; then
-    python -m finn.resources fetch --kind hls-include >/dev/null
+    python -m finn.resources fetch --kind hls-include --kind rtl >/dev/null
 fi
 # execute the provided command(s)
 exec "$@"

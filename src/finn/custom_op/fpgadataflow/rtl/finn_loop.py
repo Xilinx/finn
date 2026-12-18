@@ -32,7 +32,7 @@ import numpy as np
 import numpy.typing as npt
 import os
 import shutil
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from onnx import GraphProto, NodeProto
 from pathlib import Path
 from qonnx.core.datatype import BaseDataType, DataType
@@ -48,12 +48,25 @@ from finn.custom_op.fpgadataflow import templates
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
 from finn.transformation.fpgadataflow.annotate_cycles import AnnotateCycles
-from finn.util.basic import make_build_dir, tcl_list, tcl_string, verilog_sources
+from finn.util import finnlib
+from finn.util.basic import make_build_dir, tcl_list, verilog_sources
 from finn.util.create import adjacency_list
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
 from finn.util.fpgadataflow import get_hw_custom_op
 from finn.util.launcher import run_tool
 from finn.util.mlo import DMA_DATA_BITS, N_OUTSTANDING_DMAS, mlo_set_select_bits
+from finn.util.rtl_wrapper import (
+    AxiLite,
+    AxiMaster,
+    Bits,
+    Signal,
+    Stream,
+    Tie,
+    WrapperSpec,
+    emit_wrapper,
+    file_names,
+    render,
+)
 from finn.util.rtlsim import dat_file_to_numpy_array, mlo_prehook_func_factory
 
 if TYPE_CHECKING:
@@ -67,7 +80,6 @@ finnxsi = xsi
 def collect_ip_dirs(model: ModelWrapper, ipstitch_path: str) -> list[str]:
     # collect list of all IP dirs
     ip_dirs = []
-    need_memstreamer = False
     for node in model.graph.node:
         node_inst = getCustomOp(node)
         ip_dir_value = node_inst.get_nodeattr("ip_path")
@@ -76,13 +88,7 @@ def collect_ip_dirs(model: ModelWrapper, ipstitch_path: str) -> list[str]:
         ), """The directory that should
         contain the generated ip blocks doesn't exist."""
         ip_dirs += [ip_dir_value]
-        if node.op_type.startswith("DotProd"):
-            if node_inst.get_nodeattr("mem_mode") == "internal_decoupled":
-                need_memstreamer = True
     ip_dirs += [ipstitch_path + "/ip"]
-    if need_memstreamer:
-        # add RTL streamer IP
-        ip_dirs.append(tcl_string(resources.join("rtllib", "memstream")))
     return ip_dirs
 
 
@@ -407,45 +413,85 @@ class FINNLoop(HWCustomOp, RTLBackend):
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
         self.generate_hdl_stream_tap()
         self.generate_params(model, code_gen_dir, fpgapart)
-        code_gen_dict: dict[str, Sequence[str]] = {}
-        code_gen_dict["$LOOP_CONTROL_WRAPPER_NAME$"] = [f"{self.onnx_node.name}_loop_cont_wrapper"]
-        code_gen_dict["$N_MAX_LAYERS$"] = (str(self.get_nodeattr("iteration")),)
-        code_gen_dict["$N_LAYERS$"] = [str(self.get_nodeattr("iteration"))]
-        code_gen_dict["$ELEM_BITS$"] = [str(self.get_input_datatype(0).bitwidth())]
-        code_gen_dict["$ILEN_BITS$"] = [str(self.get_instream_width(0))]
-        code_gen_dict["$OLEN_BITS$"] = [str(self.get_outstream_width(0))]
-        code_gen_dict["$DATA_BITS$"] = [str(self.dma_data_bits())]
-        code_gen_dict["$N_OUTSTANDING_DMAS$"] = [str(N_OUTSTANDING_DMAS)]
-        # Intermediate frame address offset
-        code_gen_dict["$ADDRESS_OFFSET$"] = [str(self.get_nodeattr("address_offset"))]
+        self.generate_wrapper(model, fpgapart, clk)
+        # The loop's IP is its block design, built later by ipgen_singlenode_code.
+        self.set_nodeattr("ipgen_path", "")
+        self.set_nodeattr("ip_path", "")
+        self.set_nodeattr("gen_top_module", "")
+        self.set_nodeattr("gen_kernel", "")
 
-        input_elements = int(np.prod(self.get_normal_input_shape(0)))
-        code_gen_dict["$INPUT_ELEMS$"] = [str(input_elements)]
+    def get_verilog_top_module_name(self) -> str:
+        return f"{self.onnx_node.name}_loop_cont_wrapper"
 
-        template_path = resources.join("rtllib", "mlo/loop_control_wrapper.v")
-        with open(template_path, "r") as f:
-            template_wrapper = f.read()
-        for key, value in code_gen_dict.items():
-            # transform list into long string separated by '\n'
-            code_gen_line = "\n".join(value)
-            template_wrapper = template_wrapper.replace(key, code_gen_line)
-        if get_by_name(self.onnx_node.attribute, "address_offset") is not None:
-            template_wrapper = "`define HAS_BASE_ADDRESS\n" + template_wrapper
-        with open(
-            os.path.join(code_gen_dir, self.onnx_node.name + "_wrapper.v"),
-            "w",
-        ) as f:
-            f.write(template_wrapper)
+    def get_wrapper_spec(
+        self, model: ModelWrapper, fpgapart: str, clk: float | None = None
+    ) -> WrapperSpec:
+        ilen = self.get_instream_width(0)
+        olen = self.get_outstream_width(0)
+        has_base_address = get_by_name(self.onnx_node.attribute, "address_offset") is not None
+        return WrapperSpec(
+            "infra/loop_control_axi",
+            {
+                "FM_ELEMS": int(np.prod(self.get_normal_input_shape(0))),
+                "N_LAYERS": self.get_nodeattr("iteration"),
+                "ELEM_BITS": self.get_input_datatype(0).bitwidth(),
+                "ILEN_BITS": ilen,
+                "OLEN_BITS": olen,
+                "DATA_BITS": self.dma_data_bits(),
+                "N_OUTSTANDING_DMAS": N_OUTSTANDING_DMAS,
+                "ADDRESS_OFFSET": Bits(self.get_nodeattr("address_offset"), 64),
+                "HAS_BASE_ADDRESS": has_base_address,
+            },
+            [
+                AxiMaster(
+                    "m_axi_intermediate_frame",
+                    "m_axi_intermediate_frame",
+                    64,
+                    self.dma_data_bits(),
+                    lowercase=True,
+                ),
+                Stream("m_axis_core_in", "m_axis_core_in", ilen, pin_width=ilen, lowercase=True),
+                Stream("m_axis_core_in_fw_idx", "m_axis_core_in_fw_idx", 16, lowercase=True),
+                Stream("s_axis_core_out", "s_axis_core_out", olen, pin_width=olen, lowercase=True),
+                Stream("s_axis_core_out_fw_idx", "s_axis_core_out_fw_idx", 16, lowercase=True),
+                Stream("in0_V", "s_axis_input", ilen, pin_width=ilen, lowercase=True),
+                Stream("out0_V", "m_axis_output", olen, pin_width=olen, lowercase=True),
+                Signal("base_address", "base_address", 64)
+                if has_base_address
+                else Tie("base_address", 64),
+            ],
+        )
+
+    def get_wrapper_intf_names(self) -> dict[str, list[Any]]:
+        return {
+            "s_axis": [
+                ("s_axis_core_out", self.get_outstream_width(0)),
+                ("s_axis_core_out_fw_idx", 16),
+                ("in0_V", self.get_instream_width(0)),
+            ],
+            "m_axis": [
+                ("m_axis_core_in", self.get_instream_width(0)),
+                ("m_axis_core_in_fw_idx", 16),
+                ("out0_V", self.get_outstream_width(0)),
+            ],
+        }
 
     def generate_params(self, model: ModelWrapper, path: str, fpgapart: str | None = None) -> None:
         if get_by_name(self.onnx_node.attribute, "address_offset") is not None:
-            ac_template_path = resources.join("rtllib", "mlo/address_config_wrapper.v")
-            ac_module_name = self.onnx_node.name + "_address_config_wrapper"
-            with open(ac_template_path, "r") as f:
-                ac_wrapper = f.read()
-            ac_wrapper = ac_wrapper.replace("$MODULE_NAME_AXI_WRAPPER$", ac_module_name)
-            with open(os.path.join(path, ac_module_name + ".v"), "w") as f:
-                f.write(ac_wrapper)
+            spec = WrapperSpec(
+                "infra/address_config_axi",
+                {"BASE_ADDR_BITS": 64},
+                [AxiLite(3), Signal("base_address", "base_address", 64, output=True)],
+            )
+            wrapper = emit_wrapper(
+                self.onnx_node.name + "_address_config_wrapper",
+                spec.kernel,
+                spec.generics,
+                spec.ports,
+            )
+            for name, text in wrapper.files.items():
+                with open(os.path.join(path, name), "w") as f:
+                    f.write(text)
 
         iteration = self.get_nodeattr("iteration")
         loop_node = self.onnx_node
@@ -537,14 +583,15 @@ class FINNLoop(HWCustomOp, RTLBackend):
                             for line in infile:
                                 outfile.write(line)
                         os.remove(memblock_file)
-                # Point the ipgen memstream wrapper at the concatenated .dat file.
+                # Point the ipgen memstream wrapper at the concatenated .dat file
+                # (its INIT_FILE generic, in the wrapper's core).
                 # Adapted from transformations.fpgadataflow.replace_verilog_relpaths
                 param_customop = getCustomOp(param_node)
                 ipgen_path = param_customop.get_nodeattr("code_gen_dir_ipgen")
                 if ipgen_path is not None and os.path.isdir(ipgen_path):
                     for dname, dirs, files in os.walk(ipgen_path):
                         for fname in files:
-                            if fname.endswith("_memstream_wrapper.v"):
+                            if fname.endswith("_memstream_wrapper_core.sv"):
                                 fpath = os.path.join(dname, fname)
                                 with open(fpath, "r") as f:
                                     s = f.read()
@@ -554,7 +601,8 @@ class FINNLoop(HWCustomOp, RTLBackend):
                                     param_node.op_type,
                                     i + 1,
                                 )
-                                s = s.replace(old, new)
+                                # Match and replace the complete rendered string literal.
+                                s = s.replace(render(old), render(new))
                                 with open(fpath, "w") as f:
                                     f.write(s)
             elif param_node.op_type.startswith("Thresholding"):
@@ -591,20 +639,22 @@ class FINNLoop(HWCustomOp, RTLBackend):
                                             outfile.write(hex(pad_val)[2:].zfill(hex_len) + "\n")
                                 os.remove(iter_file)
 
-                # Replace the path for the dat files in the ipgen files
+                # Replace the path for the dat files in the ipgen files (the
+                # THRESHOLDS_PATH generic, in the wrapper's core)
                 # Adapted from transformations.fpgadataflow.replace_verilog_relpaths
                 param_customop = getCustomOp(param_node)
                 ipgen_path = param_customop.get_nodeattr("ipgen_path")
                 if ipgen_path is not None and os.path.isdir(ipgen_path):
                     for dname, dirs, files in os.walk(ipgen_path):
                         for fname in files:
-                            if fname.endswith(".v"):
+                            if fname.endswith((".v", ".sv")):
                                 fpath = os.path.join(dname, fname)
                                 with open(fpath, "r") as f:
                                     s = f.read()
-                                old = "./%s" % param_node.name
-                                new = "%s/Thresholding_id_%s" % (path, i + 1)
-                                s = s.replace(old, new)
+                                old = "./%s_" % param_node.name
+                                new = "%s/Thresholding_id_%s_" % (path, i + 1)
+                                # Match and replace the complete rendered string literal.
+                                s = s.replace(render(old), render(new))
                                 with open(fpath, "w") as f:
                                     f.write(s)
 
@@ -628,8 +678,8 @@ class FINNLoop(HWCustomOp, RTLBackend):
         Each iteration emits a single ``params_memblock.dat`` (unified struct
         packing scale+tap+bias per PE lane); these are renamed per iteration,
         then concatenated (set i at offset i*DEPTH) into
-        ``params_memblock_id_{gid}.dat``. The single memstream wrapper's
-        ``$INIT_FILE$`` path is rewritten to point at the concatenated file.
+        ``params_memblock_id_{gid}.dat``. The INIT_FILE path of the single
+        memstream wrapper (in its core) is rewritten to the concatenated file.
         """
         iteration = self.get_nodeattr("iteration")
         inst = get_hw_custom_op(param_node)
@@ -672,23 +722,23 @@ class FINNLoop(HWCustomOp, RTLBackend):
                         outfile.write(line)
                 os.remove(memblock_file)
 
-        # Rewrite the memstream wrapper's $INIT_FILE$ path (Elementwise-style).
+        # Rewrite the INIT_FILE path in the memstream wrapper's core (Elementwise-style).
         ipgen_path = inst.get_nodeattr("code_gen_dir_ipgen")
         if ipgen_path is not None and os.path.isdir(ipgen_path):
             for dname, dirs, files in os.walk(ipgen_path):
                 for fname in files:
-                    if fname.endswith("_params_memstream_wrapper.v"):
+                    if fname.endswith("_params_memstream_wrapper_core.sv"):
                         fpath = os.path.join(dname, fname)
                         with open(fpath, "r") as f:
                             s = f.read()
                         old = os.path.join(ipgen_path, "params_memblock.dat")
-                        s = s.replace(old, concat_file)
+                        # Match and replace the complete rendered string literal.
+                        s = s.replace(render(old), render(concat_file))
                         with open(fpath, "w") as f:
                             f.write(s)
 
     def generate_hdl_stream_tap(self) -> None:
         """Helper function to generate verilog code for stream tap components."""
-        template_path = resources.join("rtllib", "stream_tap/hdl/stream_tap_wrapper_template.v")
         code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
         iteration = self.get_nodeattr("iteration")
         loop_body = self.get_nodeattr("body")
@@ -726,23 +776,24 @@ class FINNLoop(HWCustomOp, RTLBackend):
                     if pinp not in graph_inputs:
                         continue
                     stname = "IN_%s" % graph_inputs.index(pinp)
-                    code_gen_dict = {
-                        "$MODULE_NAME$": [stname],
-                        "$DATA_WIDTH$": [str(data_width)],
-                        "$TAP_REP$": [str(tap_rep)],
-                    }
-                    # apply code generation to template
-                    with open(template_path, "r") as f:
-                        template_wrapper = f.read()
-                    for key, value in code_gen_dict.items():
-                        # transform list into long string separated by '\n'
-                        code_gen_line = "\n".join(value)
-                        template_wrapper = template_wrapper.replace(key, code_gen_line)
-                    with open(
-                        os.path.join(code_gen_dir, stname + "_stream_tap_wrapper.v"),
-                        "w",
-                    ) as f:
-                        f.write(template_wrapper)
+                    spec = WrapperSpec(
+                        "infra/stream_tap_axi",
+                        {"DATA_WIDTH": data_width, "TAP_REP": int(tap_rep)},
+                        [
+                            Stream("s_axis_0", "s_axis_input", data_width),
+                            Stream("m_axis_0", "m_axis_output", data_width),
+                            Stream("m_axis_1", "m_axis_tap", data_width),
+                        ],
+                    )
+                    wrapper = emit_wrapper(
+                        f"{self.onnx_node.name}_{stname}_stream_tap_wrapper",
+                        spec.kernel,
+                        spec.generics,
+                        spec.ports,
+                    )
+                    for name, text in wrapper.files.items():
+                        with open(os.path.join(code_gen_dir, name), "w") as f:
+                            f.write(text)
 
     def ipgen_singlenode_code(self, fpgapart: str | None = None) -> None:
         """Build the FINNLoop IP: loop shell, stream taps and the stitched body."""
@@ -775,8 +826,6 @@ class FINNLoop(HWCustomOp, RTLBackend):
 
         # add all the generated IP dirs to ip_repo_paths
         ip_dirs = ["list"]
-        # add RTL streamer IP
-        ip_dirs.append(tcl_string(resources.join("rtllib", "memstream")))
         loop_model = self.get_nodeattr("body")
         for node in loop_model.graph.node:
             node_inst = getCustomOp(node)
@@ -912,23 +961,18 @@ class FINNLoop(HWCustomOp, RTLBackend):
                 "create_bd_intf_pin -mode Master "
                 "-vlnv xilinx.com:interface:axis_rtl:1.0 /%s/m_axis_%d" % (bd_name, pid)
             )
-        # get stream tap (+ skid)  components
-        skid_file = resources.join("rtllib", "skid/skid.sv")
-        stream_tap_dir = resources.join("rtllib", "stream_tap/hdl/")
+        # Read each generated tap and its core, plus the library's sources.
         file_suffix = "_stream_tap_wrapper.v"
-        # automatically find stream tap verilog components in code generation directory
-        st_tmpl_names = []
         st_verilog_files = []
         for fname in os.listdir(code_gen_dir):
-            if fname.endswith(file_suffix):
-                st_verilog_files.append(os.path.join(code_gen_dir, fname))
-                st_tmpl_names.append(fname[:-2])
-        dwc_rtllib_dir = resources.join("rtllib", "dwc/hdl/")
-        sourcefiles = st_verilog_files + [
-            stream_tap_dir + "stream_tap.sv",
-            skid_file,
-            dwc_rtllib_dir + "vpc.sv",
-        ]
+            if fname.startswith(self.onnx_node.name + "_") and fname.endswith(file_suffix):
+                st_verilog_files.extend(
+                    [
+                        os.path.join(code_gen_dir, fname[:-2] + "_core.sv"),
+                        os.path.join(code_gen_dir, fname),
+                    ]
+                )
+        sourcefiles = st_verilog_files + finnlib.rtl_files("infra/stream_tap_axi")
         for f in sourcefiles:
             cmd += ["add_files -norecurse %s" % tcl_list(f)]
 
@@ -973,7 +1017,8 @@ class FINNLoop(HWCustomOp, RTLBackend):
         # instantiate all stream taps and connect their clk and rst
         for pid, (_gid, tap_name, _consumer) in enumerate(taps, start=1):
             cmd.append(
-                "create_bd_cell -type hier -reference %s /%s/%s" % (tap_name, bd_name, tap_name)
+                "create_bd_cell -type hier -reference %s_%s /%s/%s"
+                % (self.onnx_node.name, tap_name, bd_name, tap_name)
             )
             # connect
             cmd.append(
@@ -1255,7 +1300,10 @@ class FINNLoop(HWCustomOp, RTLBackend):
         if not parallel and get_by_name(self.onnx_node.attribute, "address_offset") is not None:
             ac_module_name = self.onnx_node.name + "_address_config_wrapper"
             ac_inst_name = f"{self.onnx_node.name}/address_config"
-            cmd.append("add_files -norecurse %s/%s.v" % (code_gen_dir, ac_module_name))
+            for f in finnlib.rtl_files("infra/address_config_axi") + [
+                os.path.join(code_gen_dir, name) for name in file_names(ac_module_name)
+            ]:
+                cmd.append("add_files -norecurse %s" % tcl_list(f))
             cmd.append(
                 "create_bd_cell -type module -reference %s %s" % (ac_module_name, ac_inst_name)
             )
@@ -1427,10 +1475,19 @@ class FINNLoop(HWCustomOp, RTLBackend):
         template = template.replace("@PRJNAME@", prjname)
         template = template.replace("@PRJFOLDER@", vivado_stitch_proj_dir)
         template = template.replace("@FPGAPART@", fpgapart)
-        template = template.replace("@RTLLIB@", tcl_string(resources.path("rtllib")))
+        # the library's sources of the loop controller and the address configuration
+        library = finnlib.rtl_files("infra/loop_control_axi", "infra/address_config_axi")
         template = template.replace(
-            "@TOP_VERILOG_FILE@",
-            f"{self.get_nodeattr('code_gen_dir_ipgen')}/{self.onnx_node.name}_wrapper.v",
+            "@LIBRARY_FILES@", "\n".join("add_files -norecurse %s" % tcl_list(f) for f in library)
+        )
+        template = template.replace(
+            "@TOP_VERILOG_FILES@",
+            tcl_list(
+                *[
+                    os.path.join(code_gen_dir, name)
+                    for name in file_names(self.get_verilog_top_module_name())
+                ]
+            ),
         )
         tcl_file = open(os.path.join(vivado_stitch_proj_dir, "make_loop_ip.tcl"), "w")
         tcl_file.write(template)

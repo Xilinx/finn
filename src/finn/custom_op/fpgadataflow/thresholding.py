@@ -255,7 +255,7 @@ class Thresholding(HWCustomOp):
 
     def get_hw_compatible_threshold_tensor(self, orig_thres_matrix: np.ndarray) -> np.ndarray:
         """Convert the original numpy weight matrix orig_weight_matrix into
-        a form suitable for passing to the hlslib call:
+        a form suitable for passing to the HLS kernel:
         * ensure MH % PE == 0
         * for unsigned inputs, ensure thresholds are positive
         * interleave rows between PEs
@@ -373,7 +373,7 @@ class Thresholding(HWCustomOp):
     def get_mem_rows(self) -> int:
         """Return the rows of a stage memory per searched threshold: the channel
         fold, or for MLO the sets stacked over a power-of-two channel fold (as
-        DEPTH in thresholding.sv and ROWS in finn-hlslib thresholding.hpp)."""
+        DEPTH in thresholding.sv and ROWS in the library's hls/nonlin/thresholding.hpp)."""
         cf = self.calc_tmem()
         mlo_sets = self.get_nodeattr("mlo_max_iter")
         if mlo_sets > 1:
