@@ -128,10 +128,10 @@ def test_hls_include_paths_reach_the_compiler_whole(state, tmp_path, monkeypatch
         hls_include_flags,
     )
 
-    includes = [tmp_path / "hlslib", tmp_path / 'custom hls $HOME [x] "q" \\']
-    for variable, include in zip(("FINN_RESOURCES_HLSLIB", "FINN_RESOURCES_CUSTOM_HLS"), includes):
-        include.mkdir()
-        monkeypatch.setenv(variable, str(include))
+    library = tmp_path / 'kernel library $HOME [x] "q" \\'
+    (library / "hls").mkdir(parents=True)
+    monkeypatch.setenv("FINN_RESOURCES_FINNLIB", str(library))
+    includes = [library / "hls"]
     line = next(line for line in templates.ipgentcl_template.splitlines() if "-cflags" in line)
     line = line.replace("$HLSINCLUDES$", hls_include_flags()).replace("$TOPFXN$", "top")
     stub = "set config_hwsrcdir src\nproc add_files {args} {puts -nonewline [lindex $args end]}\n"

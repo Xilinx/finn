@@ -77,7 +77,7 @@ class GlobalAccPool_hls(GlobalAccPool, HLSBackend):
         HLSBackend.execute_node(self, context, graph)
 
     def global_includes(self) -> None:
-        self.code_gen_dict["$GLOBALS$"] = ['#include "pool.hpp"']
+        self.code_gen_dict["$GLOBALS$"] = ['#include "nonlin/pool.hpp"']
 
     def defines(self, var: str) -> None:
         pe = self.get_nodeattr("PE")

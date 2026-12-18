@@ -145,8 +145,8 @@ docker buildx bake release               # finn:release: FINN from its wheel
 
 `docker/run` builds the image it needs when it is missing (`--build` rebuilds,
 `--no-build` refuses; `FINN_IMAGE` names another). The image's stages
-(`docker/Dockerfile`) are `base` (Ubuntu, the locked dependencies, finn-hlslib in
-a read-only resource cache, the entrypoint), `finn` (plus the runtimes in
+(`docker/Dockerfile`) are `base` (Ubuntu, the locked dependencies, the kernel
+library in a read-only resource cache, the entrypoint), `finn` (plus the runtimes in
 `FINN_RUNTIMES`) and `release` (plus FINN's wheel, no source tree). Building needs
 Docker Buildx with Bake (`docker buildx bake --help`; install
 `docker-buildx-plugin` if it is missing); CI's `finn_ci image build` falls back to
@@ -211,22 +211,24 @@ Every directory tree FINN uses that is not Python code is a resource declared in
 `src/finn/resources.toml`, and FINN reaches it by name or kind through
 `finn.resources`, never by a path into a checkout:
 
-- FINN's own trees: `rtllib` (`finn-rtllib/`), `finn-xsi` (`finn_xsi/`),
-  `custom-hls` (`custom_hls/`) and `qnn-data` (`src/finn/qnn-data/`). They are
+- FINN's own trees: `rtllib` (`finn-rtllib/`), `finn-xsi` (`finn_xsi/`) and
+  `qnn-data` (`src/finn/qnn-data/`). They are
   package data under `finn/_sources`: in a checkout symbolic links to the trees,
   in a wheel the files themselves, so an installed FINN needs no checkout.
-- Fetched trees, each at a Git commit with a content digest: finn-hlslib, the
-  five upstream Vivado board repositories, and the PYNQ golden sources.
+- Fetched trees, each at a Git commit with a content digest: the kernel library
+  `finnlib` (finn-hlslib's `finnlib` branch, kept whole: the HLS include root is
+  its `hls/`, its RTL is under `rtl/`), the five upstream Vivado board
+  repositories, and the PYNQ golden sources.
 
 ```bash
 finn resources list
 finn resources fetch --all              # ahead of offline use
-finn resources path hlslib
+finn resources path finnlib
 finn resources clean --unused
 ```
 
 Caches are content-addressed and published atomically under file locks.
-`FINN_RESOURCES_<NAME>` (uppercase, `-` as `_`, e.g. `FINN_RESOURCES_HLSLIB`)
+`FINN_RESOURCES_<NAME>` (uppercase, `-` as `_`, e.g. `FINN_RESOURCES_FINNLIB`)
 replaces a resource with a local directory, unverified. `FINN_RESOURCES_OFFLINE=1`
 forbids downloads; to prepare an offline machine, fetch into a directory with
 `--dest PATH` elsewhere and select it with `FINN_RESOURCES_DIR`. Maintainers move

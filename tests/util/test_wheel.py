@@ -16,7 +16,7 @@ pytestmark = pytest.mark.util
 REPO = Path(__file__).resolve().parents[2]
 # What the wheel is built from: the project files and the trees it ships.
 INPUTS = ("pyproject.toml", "MANIFEST.in", "README.md", "LICENSE.txt", "src")
-TREES = {"rtllib": "finn-rtllib", "finn-xsi": "finn_xsi", "custom-hls": "custom_hls"}
+TREES = {"rtllib": "finn-rtllib", "finn-xsi": "finn_xsi"}
 SKIP = shutil.ignore_patterns("__pycache__", "*.pyc", "*.so", "*.egg-info", "build")
 # What an earlier FINN built into finn_xsi/ in the checkout, which the wheel leaves out.
 LEGACY_XSI = ("xsi.so", "compile_xsi.sh", "compile_xsi.stderr.log")
@@ -81,7 +81,7 @@ def test_an_unpacked_wheel_needs_no_checkout(wheel, tmp_path):
         f"import sys; sys.path.insert(0, {str(site)!r});"
         "import json; from finn import resources as r;"
         "print(json.dumps({n: [r.status(n).state, r.path(n)]"
-        " for n in ('rtllib', 'finn-xsi', 'custom-hls', 'qnn-data')}))"
+        " for n in ('rtllib', 'finn-xsi', 'qnn-data')}))"
     )
     # Isolated and without site-packages: only the unpacked wheel provides finn,
     # and finn.resources needs nothing else.

@@ -25,7 +25,7 @@ class OuterShuffle_hls(OuterShuffle, HLSBackend):
 
     def global_includes(self) -> None:
         self.code_gen_dict["$GLOBALS$"] = [
-            '#include "input_gen.hpp"',
+            '#include "shape/input_gen.hpp"',
             "#include <ap_int.h>",
             "#include <hls_stream.h>",
         ]

@@ -135,7 +135,7 @@ set config_hwsrcdir "$HWSRCDIR$"
 puts "HW source dir: $config_hwsrcdir"
 set config_proj_part "$FPGAPART$"
 set config_bnnlibdir $HLSLIB$
-puts "finn-hlslib dir: $config_bnnlibdir"
+puts "finnlib HLS dir: $config_bnnlibdir"
 set config_toplevelfxn "$TOPFXN$"
 set config_clkperiod $CLKPERIOD$
 

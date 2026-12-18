@@ -82,7 +82,7 @@ The code generation produces a C++ file with this structure:
 .. code-block:: cpp
 
     // From $GLOBALS$
-    #include "layernorm.hpp"
+    #include "nonlin/layernorm.hpp"
 
     // From $DEFINES$
     #define N 128

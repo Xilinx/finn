@@ -18,6 +18,7 @@ import subprocess
 from qonnx.core.datatype import DataType
 
 from finn import resources
+from finn.util import finnlib
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.data_packing import hls_datatype_str
 from finn.util.launcher import hls_root, run_tool
@@ -29,7 +30,7 @@ MAIN = r"""
 #include <iostream>
 #include <ap_int.h>
 #include <hls_stream.h>
-#include "dotp.hpp"
+#include "linalg/dotp.hpp"
 #include "npy2tensorstream.hpp"
 #include "params.h"
 #include "data.h"
@@ -188,8 +189,8 @@ def _run(cfg: tuple) -> str:
 
     hls_inc = os.path.join(hls_root(), "include")
     qnn_cpp = resources.join("qnn-data", "cpp")
-    hlslib = resources.path("hlslib")
-    cmd = ["g++", "--std=c++17", "-O1", "-I", qnn_cpp, "-I", hlslib, "-I", hls_inc]
+    library = finnlib.hls_dir()
+    cmd = ["g++", "--std=c++17", "-O1", "-I", qnn_cpp, "-I", library, "-I", hls_inc]
     cmd += ["main.cpp", os.path.join(qnn_cpp, "cnpy.cpp"), "-lz", "-o", "main"]
     run_tool(cmd, cwd=build_dir, replay=os.path.join(build_dir, "compile.sh"))
     out = subprocess.run(["./main"], cwd=build_dir, capture_output=True, text=True)

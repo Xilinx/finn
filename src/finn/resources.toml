@@ -24,24 +24,11 @@ subdir = "_sources/finn-xsi"
 package = "finn"
 subdir = "qnn-data"
 
-# finn-hlslib HLS C++ library
-[resources.hlslib]
-kind = ["hls-include"]
-redistributable = true
-git = "https://github.com/Xilinx/finn-hlslib.git"
-commit = "7e76d3a2cae57aad69da6350e733fed3309a95cf"
-digest = "sha256:2d5ecee90d1e28b9e1ef6e4a5e9e36e281debbc26fad5dfa666cb1205613266d"
-
-# custom_hls: FINN's own HLS headers
-[resources.custom-hls]
-kind = ["hls-include"]
-package = "finn"
-subdir = "_sources/custom-hls"
-
-# finnlib: FINN's kernel library, its RTL sources in rtl. The whole tree is kept,
-# so the library's licence comes with it.
+# finnlib: FINN's kernel library, its HLS headers in hls (included by their path
+# there, "shape/pad.hpp") and its RTL sources in rtl. The whole tree is kept, so
+# the library's licence comes with it.
 [resources.finnlib]
-kind = { rtl = "rtl" }
+kind = { hls-include = "hls", rtl = "rtl" }
 redistributable = true
 git = "https://github.com/Xilinx/finn-hlslib.git"
 commit = "52707982a4dc5a80ab9660a1bc99b06be33d5f62"
