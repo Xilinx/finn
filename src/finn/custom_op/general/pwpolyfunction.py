@@ -8,7 +8,6 @@ This module provides the ONNX graph execution layer for PWPolyF, analogous to
 how qonnx.custom_op.general provides execution for Brevitas-exported ops.
 """
 
-import math
 import numpy as np
 import numpy.typing as npt
 from onnx import GraphProto, NodeProto, helper
@@ -16,6 +15,8 @@ from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.base import CustomOp
 from typing import Any
+
+from finn.util import finnlib
 
 # Constants matching the SystemVerilog pwpolyf module
 NUM_OCTAVES = 5
@@ -34,70 +35,15 @@ CLAMP_CFG = {
 }
 
 
-def _segment_boundaries(K: int) -> list[tuple[float, float]]:
-    """Return (lo, hi) bounds for every PWPolyF segment.
-
-    Args:
-        K: Number of mantissa subdivision bits.
-
-    Returns:
-        List of (lo, hi) tuples defining segment boundaries.
-    """
-    num_subs = 1 << K
-    bounds = []
-
-    # Segment 0: near-zero
-    bounds.append((-0.25, 0.25))
-
-    # Positive segments
-    for octave in range(NUM_OCTAVES):
-        exp_val = EXP_BASE + octave - EXP_BIAS
-        base = 2.0**exp_val
-        for sub in range(num_subs):
-            lo = base * (1.0 + sub / num_subs)
-            hi = base * (1.0 + (sub + 1) / num_subs)
-            bounds.append((lo, hi))
-
-    # Negative segments (mirror of positive)
-    for octave in range(NUM_OCTAVES):
-        exp_val = EXP_BASE + octave - EXP_BIAS
-        base = 2.0**exp_val
-        for sub in range(num_subs):
-            lo = base * (1.0 + sub / num_subs)
-            hi = base * (1.0 + (sub + 1) / num_subs)
-            bounds.append((-hi, -lo))
-
-    return bounds
-
-
-def _reference_func_numpy(func_name: str, x: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
-    """Evaluate reference activation function using numpy.
-
-    Args:
-        func_name: One of "gelu", "silu", "sigmoid", "tanh".
-        x: Input numpy array.
-
-    Returns:
-        Output numpy array.
-    """
-    if func_name == "gelu":
-        # GELU: x * 0.5 * (1 + erf(x / sqrt(2)))
-        return x * 0.5 * (1.0 + np.vectorize(math.erf)(x / np.sqrt(2.0)))
-    elif func_name == "silu":
-        # SiLU: x * sigmoid(x)
-        return x / (1.0 + np.exp(-x))
-    elif func_name == "sigmoid":
-        return 1.0 / (1.0 + np.exp(-x))
-    elif func_name == "tanh":
-        return np.tanh(x)
-    else:
-        raise ValueError(f"Unknown function: {func_name}")
-
-
 def _fit_coefficients(
     func_name: str, K: int, degree: int = 2, num_samples: int = 1000
 ) -> npt.NDArray[np.float32]:
-    """Fit degree-N polynomials per segment.
+    """The polynomial coefficients per segment, as the hardware uses them.
+
+    The kernel library fits them (``rtl/nonlin/pwpoly_coeffs.py``: exact least
+    squares over ``num_samples`` points per segment, rounded to float32) and caches
+    each table; FINN's execution, its hardware layer and its PyTorch module all take
+    them from there. The library is loaded on the first call, not on import.
 
     Args:
         func_name: Activation function name.
@@ -108,17 +54,10 @@ def _fit_coefficients(
     Returns:
         Numpy array of shape (num_segments, degree+1) with coefficients.
     """
-    bounds = _segment_boundaries(K)
-    num_segs = len(bounds)
-    coeffs = np.zeros((num_segs, degree + 1), dtype=np.float64)
-
-    for seg, (lo, hi) in enumerate(bounds):
-        xs = np.linspace(lo, hi, num_samples, dtype=np.float64)
-        ys = _reference_func_numpy(func_name, xs)
-        c = np.polynomial.polynomial.polyfit(xs, ys, deg=degree)
-        coeffs[seg] = c[: degree + 1]
-
-    return coeffs.astype(np.float32)
+    table = finnlib.load_module("nonlin/pwpoly_coeffs.py").coefficients(
+        func_name, K, degree, num_samples
+    )
+    return np.array(table, dtype=np.float32)
 
 
 def _segment_index_numpy(
@@ -230,7 +169,7 @@ class PWPolyFunction(CustomOp):
 
         cfg = CLAMP_CFG[func]
 
-        # Fit coefficients (could be cached for performance)
+        # The library's table, cached there
         coeffs = _fit_coefficients(func, K, degree=degree)
 
         # Flatten input for processing

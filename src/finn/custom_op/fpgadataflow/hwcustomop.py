@@ -667,6 +667,9 @@ class BackendHost(Protocol):
     def get_verilog_top_module_name(self) -> str:
         ...
 
+    def get_verilog_top_module_intf_names(self) -> dict[str, list[Any]]:
+        ...
+
     def generate_params(self, model: ModelWrapper, path: str, fpgapart: str | None = None) -> None:
         ...
 
