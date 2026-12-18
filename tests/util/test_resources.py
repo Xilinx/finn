@@ -527,3 +527,37 @@ def test_package_declarations_in_a_virtual_environment(tmp_path):
 
     assert ["acme-rtl", "package", "rtl"] in [line.split()[:3] for line in run("list").splitlines()]
     assert run("path", "acme-rtl").strip() == str(site / "acme_finn/rtl")
+
+
+@pytest.mark.parametrize("names", [("a",), ("a", "b")])
+def test_board_files_are_assembled_from_read_only_sources(tmp_path, project, names):
+    # A shared cache another user filled is read-only to us: the assembly copies its
+    # trees but must not carry their permissions into the tree it builds (one source:
+    # the entry's marker; two: the second source's files).
+    declared = []
+    for name in names:
+        files = {f"{name}/board.xml": f"{name}\n"}
+        repo = tmp_path / name
+        revision = repository(repo, files)
+        declared.append(
+            f"""
+            [resources.{name}-boards]
+            kind = ["vivado-boards"]
+            git = "{repo.as_uri()}"
+            commit = "{revision}"
+            digest = "{digest_of(tmp_path, files)}"
+            """
+        )
+    project("".join(declared))
+    sources = [Path(resources.path(f"{name}-boards")) for name in names]
+    for source in sources:
+        for p in [source, *source.rglob("*")]:
+            p.chmod(p.stat().st_mode & ~0o222)
+    try:
+        root = Path(prepare.board_files())
+        for name in names:
+            assert (root / f"{name}/board.xml").read_text() == f"{name}\n"
+    finally:
+        for source in sources:
+            for p in [source, *source.rglob("*")]:
+                p.chmod(p.stat().st_mode | 0o200)
