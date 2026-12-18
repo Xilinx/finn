@@ -197,11 +197,50 @@ def test_one_tree_serves_each_kind_from_its_directory(library, tmp_path, monkeyp
     local = write(tmp_path / "checkout", {"hls/tensor.hpp": "", "rtl/infra/fifo.sv": ""})
     monkeypatch.setenv("FINN_RESOURCES_LIBRARY", str(local))
     assert resources.paths("rtl") == [str(local.resolve() / "rtl")]
+    # A kind's directory must be one: a file or nothing in its place is refused.
     (local / "rtl/infra/fifo.sv").unlink()
     (local / "rtl/infra").rmdir()
     (local / "rtl").rmdir()
-    with fault("resource-file-missing", message="in resource library"):
+    (local / "rtl").write_text("not a directory\n")
+    with fault("kind-not-directory", message="resource library .* serves rtl from rtl"):
         resources.paths("rtl")
+    (local / "rtl").unlink()
+    with fault("kind-not-directory", message="is not a directory"):
+        resources.paths("rtl")
+
+
+def test_a_resource_names_the_directory_that_serves_one_of_its_kinds(library):
+    root = resources.path("library")
+    assert resources.path("library", "hls-include") == os.path.join(root, "hls")
+    with fault("kind-not-served", message="does not serve vivado-boards"):
+        resources.path("library", "vivado-boards")
+
+
+def test_board_files_are_assembled_from_the_directory_that_serves_them(tmp_path, project):
+    files = {"boards/card/board.xml": "c\n", "other/card2/board.xml": "d\n", "rtl/x.sv": "x\n"}
+    repo = tmp_path / "bsp"
+    revision = repository(repo, files)
+    digest = digest_of(tmp_path, files)
+
+    def assembled(directory):
+        project(
+            f"""
+            [resources.bsp]
+            kind = {{ vivado-boards = "{directory}", rtl = "rtl" }}
+            git = "{repo.as_uri()}"
+            commit = "{revision}"
+            digest = "{digest}"
+            """
+        )
+        root = Path(prepare.board_files())
+        return root, sorted(p.relative_to(root).as_posix() for p in root.rglob("*"))
+
+    root, tree = assembled("boards")
+    assert tree == [".finn-resource", "card", "card/board.xml"]
+    # Another directory of the same pinned tree is another source.
+    other, tree = assembled("other")
+    assert other != root
+    assert tree == [".finn-resource", "card2", "card2/board.xml"]
 
 
 def test_digest_mismatch_publishes_nothing(boards):

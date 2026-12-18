@@ -56,19 +56,24 @@ def board_files() -> str:
 
 
 def _board_sources(fetch: bool = True) -> list[tuple[str, Optional[str]]]:
-    """(directory, identity) of each board source. A cached copy was verified
-    against its pinned digest; an override or a local source is identified by
-    its content, since users may edit it in place."""
-    sources = []
+    """(directory, identity) of each board source: the directory that serves the
+    board files. A cached copy was verified against its pinned digest, which with
+    the directory inside it identifies the source; an override or a local source is
+    identified by its content, since users may edit it in place."""
+    sources: list[tuple[str, Optional[str]]] = []
     for resource in resources.declarations().values():
         if "vivado-boards" not in resource.kind:
             continue
         current = resources.status(resource.name)
         if not (current.path or fetch):
             raise resources.ResourceError("resource-not-cached", f"{resource.name} is not cached")
-        path = current.path or resources.path(resource.name)
-        local = current.state in ("override", "package")
-        identity = _store.tree_digest(path) if local else resource.digest
+        path = resources.path(resource.name, "vivado-boards")
+        served = resource.root("vivado-boards")
+        identity: Optional[str]
+        if current.state in ("override", "package"):
+            identity = _store.tree_digest(path)
+        else:
+            identity = f"{resource.digest}:{served}" if served else resource.digest
         sources.append((path, identity))
     return sources
 
