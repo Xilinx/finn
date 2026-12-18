@@ -944,6 +944,25 @@ def test_requant_rtl_python_model_is_exact(part, idt, mem_mode):
 
 
 @pytest.mark.fpgadataflow
+def test_requant_falls_back_to_hls_for_unrepresentable_params():
+    """A bias requant.sv cannot hold selects Requant_hls instead of failing later."""
+    part = "xczu7ev-ffvc1156-2-e"
+    idt, odt = DataType["INT4"], DataType["INT8"]
+    for bias, impl_style in [(0.0, "rtl"), (20.0, "hls")]:
+        model = make_requant_modelwrapper((1, 4, 8), 8, 2, idt, odt, "")
+        model.set_initializer("scale", np.full((8,), 16.0, dtype=np.float32))
+        model.set_initializer("bias", np.full((8,), bias, dtype=np.float32))
+        model = model.transform(SpecializeLayers(part))
+        assert model.graph.node[0].op_type == "Requant_" + impl_style
+    # a scale that is not an initializer (streamed per loop iteration) is not checked
+    model = make_requant_modelwrapper((1, 4, 8), 8, 2, idt, odt, "")
+    model.del_initializer("scale")
+    model.graph.input.append(helper.make_tensor_value_info("scale", TensorProto.FLOAT, [8]))
+    model = model.transform(SpecializeLayers(part))
+    assert model.graph.node[0].op_type == "Requant_rtl"
+
+
+@pytest.mark.fpgadataflow
 def test_requant_rtl_dsp_block_must_match_the_part():
     """Code generation for another DSP generation than the node was specialized
     for is refused: its Python model would no longer describe the hardware."""
