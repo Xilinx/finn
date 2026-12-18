@@ -1001,3 +1001,78 @@ def test_stream_backend_specs_match_the_canonical_headers(kind, attrs):
         clocked=spec.clocked,
     )
     _check(wrapper)
+
+
+def _node_model(op_type: str, attrs: dict, params: dict[str, np.ndarray] | None = None):
+    """A model of one RTL backend node, its parameters as initializers."""
+    inputs = ["inp"] + list(params or {})
+    node = helper.make_node(
+        op_type, inputs, ["outp"], domain="finn.custom_op.fpgadataflow.rtl", name="n0", **attrs
+    )
+    graph = helper.make_graph(
+        [node],
+        "g",
+        [helper.make_tensor_value_info("inp", TensorProto.FLOAT, [1, 4])],
+        [helper.make_tensor_value_info("outp", TensorProto.FLOAT, [1, 4])],
+    )
+    model = ModelWrapper(qonnx_make_model(graph))
+    for name, value in (params or {}).items():
+        model.set_initializer(name, value)
+    return model, getCustomOp(model.graph.node[0])
+
+
+_VERSAL = "xcvc1902-vsva2197-2MP-e-S"
+_SCALE = np.array([0.05, 0.04, 0.06, 0.03], dtype=np.float32)
+_BIAS = np.array([0.5, 1.0, 0.0, 2.0], dtype=np.float32)
+_REQUANT = {"NumChannels": 4, "PE": 2, "outputDataType": "UINT4"}
+
+
+@pytest.mark.parametrize(
+    "op_type, attrs, params, part, stream",
+    [
+        (
+            "HWSoftmax_rtl",
+            {"ifm_dim": [1, 4], "SIMD": 2, "input_data_type": "INT9", "NumChannels": 4},
+            None,
+            _VERSAL,
+            Port("in0_V", "s_axis", "s_axis_input", 18, 18),
+        ),
+        (
+            "PWPolyF_rtl",
+            {"func": "gelu", "PE": 2, "NumChannels": 4, "inputDataType": "FLOAT32"}
+            | {"outputDataType": "FLOAT32"},
+            None,
+            _VERSAL,
+            Port("out0_V", "m_axis", "m_axis_output", 64, 64),
+        ),
+        (
+            "Requant_rtl",
+            _REQUANT | {"inputDataType": "FLOAT32", "mem_mode": "internal_embedded"},
+            {"scale": _SCALE, "bias": _BIAS},
+            _VERSAL,
+            Port("out0_V", "m_axis", "m_axis", 8, 8),
+        ),
+        (
+            "Requant_rtl",
+            _REQUANT | {"inputDataType": "FLOAT32", "mem_mode": "internal_decoupled"},
+            {"scale": _SCALE, "bias": _BIAS},
+            _VERSAL,
+            Port("s_params_V", "s_axis", "s_params", 128, 128),
+        ),
+        (
+            "Requant_rtl",
+            _REQUANT | {"inputDataType": "INT8", "mem_mode": "internal_decoupled"},
+            {"scale": _SCALE, "bias": _BIAS},
+            "xczu7ev-ffvc1156-2-e",
+            Port("in0_V", "s_axis", "s_axis", 16, 16),
+        ),
+    ],
+)
+def test_the_float_and_decoupled_nonlinear_backends_instantiate_their_tops(
+    op_type, attrs, params, part, stream, tmp_path
+):
+    model, op = _node_model(op_type, attrs, params)
+    op.set_nodeattr("code_gen_dir_ipgen", str(tmp_path))
+    w = op.generate_wrapper(model, part)
+    _check(w)
+    assert stream in w.ports
