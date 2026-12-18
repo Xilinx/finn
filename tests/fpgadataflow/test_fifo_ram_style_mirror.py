@@ -1,14 +1,14 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
-# Guards finn.util.resource_models._resolve() against drift from the RAM_STYLE_EFF
-# selection in the kernel library's fifo.sv. _resolve() is a hand-written Python mirror of
-# that selection, used for resource estimation and the build report; if someone edits
-# fifo.sv without updating _resolve(), this test fails.
+# Guards finn.util.resource_models against drift from the kernel library's fifo.sv: _resolve()
+# mirrors its RAM_STYLE_EFF selection and _depth_req() its memory request (DEPTH_REQ), both
+# used for resource estimation and the build report. If someone edits fifo.sv without
+# updating them, these tests fail.
 #
-# It does not restate the selection logic: it parses fifo.sv, turns each condition into a
-# callable, and uses that as the oracle. So a threshold change in fifo.sv moves the oracle
-# too, and the mismatch surfaces against the unchanged _resolve().
+# They do not restate the logic: they parse fifo.sv, turn its expressions into callables,
+# and use those as the oracle. So a threshold change in fifo.sv moves the oracle too, and
+# the mismatch surfaces against the unchanged mirror.
 
 import pytest
 
@@ -16,7 +16,7 @@ import os
 import re
 
 from finn.util import finnlib
-from finn.util.resource_models import _resolve
+from finn.util.resource_models import _depth_req, _resolve
 
 # fifo.sv spells the SRL backing "shift"; FINN's vocabulary calls it "srl" (translated
 # back at the codegen boundary in streamingfifo_rtl.py).
@@ -112,3 +112,43 @@ def test_resolve_mirrors_fifo_sv():
                     "resource_models._resolve() has drifted from fifo.sv's RAM_STYLE_EFF."
                     % (depth, width, requested, actual, expected)
                 )
+
+
+def _read_localparam(sv_text, name):
+    m = re.search(r"localparam\s+int\s+unsigned\s+%s\s*=\s*(.*?);" % name, sv_text, re.S)
+    if m is None:
+        pytest.fail(
+            "Could not find localparam %s in fifo.sv. If its memory sizing was restructured, "
+            "update resource_models._depth_req() and this test." % name
+        )
+    return re.sub(r"//[^\n]*", "", m.group(1)).strip()
+
+
+def _sv_ternary_to_py(expr):
+    """`c? a : b` as a Python conditional (one level, as fifo.sv writes these)."""
+    m = re.fullmatch(r"\(?\s*([\w\s=!<>]+?)\s*\?\s*(\w+)\s*:\s*(\w+)\s*\)?", expr)
+    return "(%s if %s else %s)" % (m.group(2), m.group(1), m.group(3)) if m else expr
+
+
+@pytest.mark.fpgadataflow
+def test_depth_req_mirrors_fifo_sv():
+    """_depth_req() requests the memory fifo.sv requests: DEPTH_REQ from CAPACITY and
+    QDEPTH, as fifo.sv states them."""
+    sv_path = os.path.join(finnlib.rtl_root(), "infra", "fifo.sv")
+    with open(sv_path, "r") as f:
+        sv_text = f.read()
+    qdepth = _sv_ternary_to_py(_read_localparam(sv_text, "QDEPTH"))
+    depth_req = _read_localparam(sv_text, "DEPTH_REQ")
+    depth_req = re.sub(
+        r"\(([^()]*\?[^()]*)\)", lambda m: "(" + _sv_ternary_to_py(m.group(1)) + ")", depth_req
+    )
+    for depth in [2, 257, 512, 513, 2028, 2029, 2064, 4113, 4114, 65536, 98320]:
+        for is_uram in (False, True):
+            env = {"IS_URAM": is_uram, "CAPACITY": depth + 1}
+            env["QDEPTH"] = eval(qdepth, {"__builtins__": {}}, env)  # noqa: S307
+            expected = max(eval(depth_req, {"__builtins__": {}}, env), 1)  # noqa: S307
+            assert _depth_req(depth, is_uram) == expected, (
+                "_depth_req(%d, %s) = %d but fifo.sv requests %d words: "
+                "resource_models._depth_req() has drifted from fifo.sv's DEPTH_REQ."
+                % (depth, is_uram, _depth_req(depth, is_uram), expected)
+            )
