@@ -25,7 +25,7 @@ Conventions (the one place they are stated):
   accumulates the SF beats of one dot product until ``last`` before it starts
   the next. There are ``WMEM = P*NF*SF`` tiles per pass over the matrix.
 - **Elements within a tile.** PE-major: element ``(pe, s)`` is at flat index
-  ``pe*SIMD + s``. This is ``tensor<TW, PE, SIMD>`` of finn-hlslib and
+  ``pe*SIMD + s``. This is ``tensor<TW, PE, SIMD>`` of the kernel library's HLS kernels and
   ``logic [PE-1:0][SIMD-1:0][W-1:0]`` of the RTL.
 - **Element stream.** The flattened tiles in tile order. Every server stores a
   reshaping of this one sequence: memstream lines and stream beats are WSIMD
@@ -48,14 +48,35 @@ from __future__ import annotations
 
 import math
 import numpy as np
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from qonnx.core.datatype import BaseDataType, DataType
 
-from finn import resources
 from finn.util.basic import least_divisor_at_most
 from finn.util.data_packing import hls_datatype_str
+from finn.util.memstream import SUFFIX as MEMSTREAM_SUFFIX
+from finn.util.memstream import memstream_wrapper
 from finn.util.mlo import DMA_DATA_BITS
+from finn.util.rtl_wrapper import (
+    AxiMaster,
+    Bits,
+    Open,
+    PortSpec,
+    Signal,
+    Stream,
+    Tie,
+    Wrapper,
+    WrapperSpec,
+    emit_wrapper,
+    file_names,
+)
+
+#: Address width of the weight fetcher's AXI master and base address (ADDR_BITS)
+FETCH_ADDR_BITS = 64
+
+#: Width of the weight fetcher's layer index stream (IDX_BITS)
+FETCH_IDX_BITS = 16
 
 
 def byte_aligned(bits: int) -> int:
@@ -70,15 +91,23 @@ def to_hex(words: Sequence[int], bits: int) -> list[str]:
     return [format(word, "0%dx" % digits) for word in words]
 
 
-def _fill_template(template: str, values: dict[str, int | str], path: str) -> None:
-    """Write the finn-rtllib template (path relative to finn-rtllib) to path
-    with every $KEY$ replaced by its value."""
-    with open(resources.join("rtllib", template)) as f:
-        text = f.read()
-    for key, value in values.items():
-        text = text.replace("$%s$" % key, str(value))
-    with open(path, "w") as f:
-        f.write(text)
+def write_server_wrapper(top: str, spec: WrapperSpec, directory: str) -> Wrapper:
+    """Render a weight server's wrapper (a spec of finn.util.rtl_wrapper) as the
+    Verilog top ``top`` and its core, write both into directory and return what
+    was written."""
+    wrapper = emit_wrapper(
+        top,
+        spec.kernel,
+        spec.generics,
+        spec.ports,
+        spec.sim_generics,
+        ifdef_generics=spec.ifdef_generics,
+        clocked=spec.clocked,
+    )
+    for name, text in wrapper.files.items():
+        with open(os.path.join(directory, name), "w") as f:
+            f.write(text)
+    return wrapper
 
 
 def pack_words(images: np.ndarray, elem_bits: int) -> list[int]:
@@ -324,7 +353,7 @@ class WeightLayout:
         return -(-self.simd * self.elem_bits // 64)
 
     def hls_header(self, w: np.ndarray, name: str = "weights") -> str:
-        """C++ definition of the embedded weights of finn-hlslib finn::Dotp:
+        """C++ definition of the embedded weights of finn::Dotp (kernel library):
         ``name``, indexable as ``name[tile][pe][simd]``, one ROM per PE with
         the SIMD weights of a tile in one word, as the legacy HLS layer stored
         them, so that no ap_uint is wider than SIMD weights.
@@ -402,8 +431,8 @@ class WeightLayout:
         return pack_words(self.bit_images(self.dynload_stream(w)), self.elem_bits)
 
     def dynload_params(self, n_reps: int) -> dict[str, int]:
-        """Parameters of the dynamic_load wrapper replaying the matrix n_reps
-        times (one pass per TH vectors)."""
+        """Parameters of the dynamic loader replaying the matrix n_reps times
+        (one pass per TH vectors)."""
         self._check_dynload()
         return {
             "PE": self.pe,
@@ -445,8 +474,8 @@ class WeightLayout:
         return words
 
     def fetch_weights_params(self, n_reps: int, data_bits: int = DMA_DATA_BITS) -> dict[str, int]:
-        """Parameters of the fetch_weights wrapper replaying the matrix n_reps
-        times. Its MH x MW is the whole tile set, all phases included."""
+        """Parameters of the weight fetcher replaying the matrix n_reps times.
+        Its MH x MW is the whole tile set, all phases included."""
         return {
             "MW": self.k,
             "MH": self.phases * self.rows,
@@ -471,50 +500,83 @@ class WeightLayout:
         pumped: bool = False,
         high_performance: bool = False,
         sets: int = 1,
-    ) -> None:
-        """Write the memstream wrapper ``<name>_memstream_wrapper`` to path."""
-        values: dict[str, int | str] = {
-            "MODULE_NAME": name,
-            "SETS": sets,
-            "INIT_FILE": init_file,
-            "RAM_STYLE": ram_style,
-            "PUMPED_MEMORY": int(pumped),
-            "HIGH_PERFORMANCE": int(high_performance),
-            **self.memstream_params(),
-        }
-        _fill_template("memstream/hdl/memstream_wrapper_template.v", values, path)
+    ) -> list[str]:
+        """Write the memstream wrapper ``<name>_memstream_wrapper`` to path and its
+        core beside it (finn.util.memstream); return both files, the core first."""
+        params = self.memstream_params()
+        wrapper = memstream_wrapper(
+            name + MEMSTREAM_SUFFIX,
+            sets,
+            params["DEPTH"],
+            params["WIDTH"],
+            init_file,
+            ram_style,
+            pumped=pumped,
+            high_performance=high_performance,
+        )
+        core, top = file_names(wrapper.top)
+        written = [os.path.join(os.path.dirname(path), core), path]
+        for fname, text in zip(written, (wrapper.files[core], wrapper.files[top])):
+            with open(fname, "w") as f:
+                f.write(text)
+        return written
 
-    def write_dynload_wrapper(self, name: str, path: str, n_reps: int) -> None:
-        """Write the dynamic_load wrapper ``<name>_dynamic_load_wrapper`` to
-        path, replaying the matrix n_reps times."""
-        values: dict[str, int | str] = {"MODULE_NAME": name, **self.dynload_params(n_reps)}
-        _fill_template("dynload/hdl/dynamic_load_wrapper_template.v", values, path)
+    def dynload_wrapper_spec(self, n_reps: int) -> WrapperSpec:
+        """The dynamic loader (the kernel library's infra/dynamic_load_axi)
+        replaying the matrix n_reps times: PE weights per beat in on s_axis_0,
+        WSIMD weights per beat out on m_axis_0, both padded to whole bytes at
+        the pins."""
+        return WrapperSpec(
+            "infra/dynamic_load_axi",
+            self.dynload_params(n_reps),
+            [
+                Stream("s_axis_0", "s_axis_input", self.dynload_bits),
+                Stream("m_axis_0", "m_axis_output", self.beat_bits),
+            ],
+        )
 
-    def write_fetch_weights_wrapper(
+    def fetch_weights_wrapper_spec(
         self,
-        name: str,
-        path: str,
         n_reps: int,
         n_layers: int = 1,
         mlo: bool = False,
         address_offset: int = 0,
         base_address: bool = False,
         data_bits: int = DMA_DATA_BITS,
-    ) -> None:
-        """Write the fetch_weights wrapper ``<name>_fetch_weights_wrapper`` to
-        path, replaying the matrix n_reps times. With mlo, the layer index
-        comes from the in_idx0_V stream; with base_address, the external
-        memory base from a port (DDR) rather than 0 (HBM)."""
-        values: dict[str, int | str] = {
-            "MODULE_NAME_AXI_WRAPPER": name + "_fetch_weights_wrapper",
-            "N_LAYERS": n_layers,
-            "EN_MLO": "EN_MLO" if mlo else "NO_MLO",
-            "ADDRESS_OFFSET": address_offset,
-            **self.fetch_weights_params(n_reps, data_bits),
-        }
-        _fill_template("fetch_weights/fetch_weights_wrapper.v", values, path)
+        idx_bits: int = FETCH_IDX_BITS,
+    ) -> WrapperSpec:
+        """The weight fetcher (the kernel library's infra/fetch_weights_axi)
+        replaying the matrix n_reps times from external memory over the AXI
+        master axi_mm, as the stream out0_V; out_done pulses per completed
+        transfer. With mlo, the layer index comes from the in_idx0_V stream of
+        idx_bits (in a FINNLoop body the width of the loop's index stream),
+        otherwise layer 0 is fetched and the wrapper has no index pins; with
+        base_address, the external memory base comes from the base_address
+        input (DDR), otherwise it is 0 (HBM) and the wrapper has no such pin.
+        The weights sit at address_offset from the base."""
+        ports: list[PortSpec] = [
+            Signal("out_done", "done", 1, output=True),
+            AxiMaster("axi_mm", "m_axi_weights", FETCH_ADDR_BITS, data_bits, lowercase=True),
+        ]
         if base_address:
-            with open(path) as f:
-                text = f.read()
-            with open(path, "w") as f:
-                f.write("`define HAS_BASE_ADDRESS\n" + text)
+            ports.append(Signal("base_address", "base_address", FETCH_ADDR_BITS))
+        else:
+            ports.append(Tie("base_address", FETCH_ADDR_BITS))
+        if mlo:
+            ports.append(Stream("in_idx0_V", "s_axis_idx", idx_bits, lowercase=True))
+        else:
+            ports += [
+                Tie("s_axis_idx_tvalid", 1, 1),
+                Open("s_axis_idx_tready", 1),
+                Tie("s_axis_idx_tdata", idx_bits),
+            ]
+        ports.append(Stream("out0_V", "m_axis_output", self.beat_bits, lowercase=True))
+        generics: dict[str, int | bool | Bits] = {
+            **self.fetch_weights_params(n_reps, data_bits),
+            "N_LAYERS": n_layers,
+            "ADDRESS_OFFSET": Bits(address_offset, FETCH_ADDR_BITS),
+            "IDX_BITS": idx_bits,
+            "EN_MLO": mlo,
+            "HAS_BASE_ADDRESS": base_address,
+        }
+        return WrapperSpec("infra/fetch_weights_axi", generics, ports)

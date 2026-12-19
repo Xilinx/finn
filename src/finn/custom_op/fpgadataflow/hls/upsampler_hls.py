@@ -37,7 +37,7 @@ from finn.util.data_packing import hls_datatype_str
 
 class UpsampleNearestNeighbour_hls(UpsampleNearestNeighbour, HLSBackend):
     """
-    Corresponds to finn-hlslib UpsampleNearestNeighbour function.
+    Runs finn::UpsampleNN of the kernel library (hls/shape/upsample.hpp).
     Upsampling is done with the Nearest Neighbour algorithm.
     The layer expects square feature maps for the in and output.
     """
@@ -52,7 +52,7 @@ class UpsampleNearestNeighbour_hls(UpsampleNearestNeighbour, HLSBackend):
         return my_attrs
 
     def global_includes(self) -> None:
-        self.code_gen_dict["$GLOBALS$"] = ['#include "upsample.hpp"']
+        self.code_gen_dict["$GLOBALS$"] = ['#include "shape/upsample.hpp"']
 
     def defines(self, var: str) -> None:
         CF = self.get_nodeattr("NumChannels") // self.get_nodeattr("SIMD")

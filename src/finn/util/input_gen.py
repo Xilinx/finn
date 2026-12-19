@@ -1,8 +1,8 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 """Elaboration-time quantities and schedules of the loop-nest-driven sliding
-window generator ``input_gen`` (finn-hlslib ``input_gen.hpp``,
-``finn-rtllib/input_gen/hdl/input_gen.sv``), mirrored in Python for resource
+window generator ``input_gen`` of the kernel library (``hls/shape/input_gen.hpp``,
+``shape/input_gen``), mirrored in Python for resource
 estimation and FIFO sizing."""
 
 import numpy as np
@@ -28,7 +28,7 @@ def input_gen_r_flags(fm_size: int, dims: Sequence[int], coefs: Sequence[int]) -
 
 
 def input_gen_buffer_depth(fm_size: int, dims: Sequence[int], coefs: Sequence[int]) -> int:
-    """Buffer depth finn-rtllib/input_gen/hdl/input_gen.sv derives at
+    """Buffer depth shape/input_gen derives at
     elaboration for the loop nest (dims, coefs) over a feature map of fm_size
     elements. Mirrors the
     SystemVerilog functions R_FLAG, TERMINAL_RP_INC, TERMINAL_FP_INC,

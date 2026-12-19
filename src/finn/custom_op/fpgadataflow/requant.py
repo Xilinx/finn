@@ -113,7 +113,7 @@ class Requant(HWCustomOp):
 
     @staticmethod
     def _derive_mul_widths(version: int, k: int) -> tuple[int, int]:
-        """Python port of ``derive_MUL_WIDTHS`` in finn-rtllib/requant/hdl/requant.sv.
+        """Python port of ``derive_MUL_WIDTHS`` in nonlin/requant of the kernel library.
 
         Returns (s, x): the multiplier operand widths implied by the DSP
         ``version`` and the input precision ``k``."""
@@ -138,7 +138,7 @@ class Requant(HWCustomOp):
         return idt.bitwidth() + (0 if idt.signed() else 1)
 
     def decompose_params(self, scale: np.ndarray, bias: np.ndarray, version: int) -> dict[str, Any]:
-        """Port of ``derive_PARAMS`` in finn-rtllib/requant/hdl/requant.sv.
+        """Port of ``derive_PARAMS`` in nonlin/requant of the kernel library.
 
         Decomposes the float32 scale/bias per channel into the fixed-point
         parameters the RTL datapath consumes: an integer ``scale`` mantissa, an

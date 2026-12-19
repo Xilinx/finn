@@ -32,8 +32,8 @@ Hardware operators use four levels:
 
 1. `HWCustomOp`: infrastructure common to all hardware layers.
 2. Backend mixins `HLSBackend` and `RTLBackend`: code generation interfaces
-   (shared finn-hlslib templates for HLS, per-layer finn-rtllib wrappers for
-   RTL).
+   (the kernel library's kernels: HLS tops calling them, generated wrappers
+   around their canonical RTL tops).
 3. The base layer, `src/finn/custom_op/fpgadataflow/<layer>.py`, PascalCase
    (`Pool`, `LayerNorm`): backend-agnostic semantics, node attributes
    (`get_nodeattr_types()`), shapes, stream widths and the Python reference

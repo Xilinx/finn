@@ -1266,7 +1266,7 @@ def test_shuffle_tree_model(tav_param, simd, monkeypatch):
 @pytest.mark.parametrize(
     "declining_param",
     [
-        # a 64-word buffer for a 96-word frame (finn-hlslib stall-free sizing)
+        # a 64-word buffer for a 96-word frame (the library's stall-free sizing)
         {"in_shape": (4, 6, 2, 4), "perm": (0, 2, 1, 3)},
         {"in_shape": (8, 16, 12, 32), "perm": (0, 2, 1, 3)},
     ],

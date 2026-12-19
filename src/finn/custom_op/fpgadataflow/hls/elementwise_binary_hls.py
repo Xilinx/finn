@@ -36,7 +36,6 @@ from qonnx.util.basic import roundup_to_integer_multiple
 from typing import Any
 
 import finn.custom_op.fpgadataflow.elementwise_binary as elementwise_binary
-from finn import resources
 from finn.custom_op.fpgadataflow.elementwise_binary import ElementwiseBinaryOperation
 from finn.custom_op.fpgadataflow.hls import register_custom_op
 from finn.custom_op.fpgadataflow.hlsbackend import HLSBackend
@@ -49,6 +48,7 @@ from finn.util.data_packing import (
     pack_innermost_dim_as_hex_string,
     rtlsim_output_to_npy,
 )
+from finn.util.memstream import memstream_files
 from finn.util.mlo import mlo_set_select_bits
 
 # Mapping of memory resource attributes to the corresponding C++ HLS
@@ -693,21 +693,13 @@ out0_V.write(out_t);
             )
             # instantiate a streamer and connect it to the IP
             code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-            axi_dir = resources.join("rtllib", "axi/hdl/")
-            ms_rtllib_dir = resources.join("rtllib", "memstream/hdl/")
             file_suffix = "_memstream_wrapper.v"
             # automatically find memstream verilog component in code generation directory
             for fname in os.listdir(code_gen_dir):
                 if fname.endswith(file_suffix):
                     strm_tmpl = fname
             strm_tmpl_name = strm_tmpl[:-2]
-            sourcefiles = [
-                os.path.join(code_gen_dir, strm_tmpl),
-                axi_dir + "axilite.sv",
-                ms_rtllib_dir + "memstream_axi.sv",
-                ms_rtllib_dir + "memstream.sv",
-            ]
-            for f in sourcefiles:
+            for f in memstream_files(code_gen_dir, strm_tmpl_name):
                 cmd += ["add_files -norecurse %s" % tcl_list(f)]
             strm_inst = node_name + "_wstrm"
             cmd.append(

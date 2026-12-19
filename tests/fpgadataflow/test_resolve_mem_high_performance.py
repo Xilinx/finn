@@ -108,12 +108,13 @@ def test_mem_high_performance_wrapper_parameter(attr, clk_ns):
     try:
         inst.set_nodeattr("code_gen_dir_ipgen", code_gen_dir)
         inst.generate_infra_hdl("xczu7ev-ffvc1156-2-e", clk_ns)
-        with open(os.path.join(code_gen_dir, "DotProd_hls_0_memstream_wrapper.v")) as f:
-            wrapper = f.read()
-        m = re.search(r"parameter\s+HIGH_PERFORMANCE\s*=\s*(\d+)", wrapper)
+        # the wrapper's core sets the generic of the library's memstream_axi_ap
+        with open(os.path.join(code_gen_dir, "DotProd_hls_0_memstream_wrapper_core.sv")) as f:
+            core = f.read()
+        m = re.search(r"\.HIGH_PERFORMANCE\(1'b([01])\)", core)
         assert m is not None, "HIGH_PERFORMANCE missing from memstream wrapper"
         expected = {"on": 1, "off": 0, "auto": int(clk_ns <= 2.5)}[attr]
         assert int(m.group(1)) == expected
-        assert ".HIGH_PERFORMANCE(HIGH_PERFORMANCE)" in wrapper
+        assert core.count(".HIGH_PERFORMANCE(") == 1
     finally:
         robust_rmtree(code_gen_dir)

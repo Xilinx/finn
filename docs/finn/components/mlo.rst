@@ -170,7 +170,7 @@ and the per operator parameter streaming, which turns an index into the actual p
 Loop Controller
 ---------------------
 
-The loop controller (``loop_control``, ``finn-rtllib/mlo/loop_control.sv``) is
+The loop controller (``loop_control``, ``rtl/infra/loop_control.sv`` of the kernel library (``finnlib``)) is
 the loop shell around the body. It manages both the data path and the index path, and
 contains three sub-blocks:
 
@@ -381,4 +381,4 @@ See Also
 ========
 
 - :ref:`dotprod` - The DotProd layer and its ``external_mem`` weights
-- `finn-rtllib/mlo <https://github.com/Xilinx/finn/tree/dev/finn-rtllib/mlo>`_ - RTL implementation source code
+- `rtl/infra <https://github.com/Xilinx/finn-hlslib/tree/finnlib/rtl/infra>`_ of the kernel library - RTL implementation source code (``loop_control``, ``address_config``, ``fetch_weights``)

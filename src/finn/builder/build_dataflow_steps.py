@@ -859,6 +859,7 @@ def step_target_fps_parallelization(model: ModelWrapper, cfg: DataflowBuildConfi
             "SIMD",
             "TH",
             "Lanes",
+            "cycleBudget",
             "ram_style",
             "resType",
             "mem_mode",
@@ -1332,6 +1333,7 @@ def step_set_fifo_depths(model: ModelWrapper, cfg: DataflowBuildConfig) -> Model
         "SIMD",
         "TH",
         "Lanes",
+        "cycleBudget",
         "ram_style",
         "depth",
         "resType",
@@ -1770,6 +1772,7 @@ def step_loop_body_set_fifo_depths(model: ModelWrapper, cfg: DataflowBuildConfig
         Loop body ModelWrapper with FIFOs sized
     """
     loop_context = model.get_metadata_prop("loop_context")
+    loop_prefix = (loop_context + "_") if loop_context else ""
     # Prepare and synthesize IP for FIFO characterization
     model = model.transform(PrepareIP(cfg._resolve_fpga_part(), cfg._resolve_hls_clk_period()))
     model = model.transform(HLSSynthIP(cfg._resolve_fpga_part()))
@@ -1790,21 +1793,22 @@ def step_loop_body_set_fifo_depths(model: ModelWrapper, cfg: DataflowBuildConfig
             fifosim_input_throttle=cfg.fifosim_input_throttle,
             cfg_n_inferences=_fifosim_n_inferences(cfg),
             debug_log_dir=(_fifo_debug_live_dir(cfg) if cfg.debug_fifo else None),
-            debug_log_prefix=(loop_context + "_") if loop_context else "",
+            debug_log_prefix=loop_prefix,
             fifo_log_verbose=_fifo_log_settings(cfg)[0],
             fifo_log_flush_cycles=_fifo_log_settings(cfg)[1],
+            node_name_prefix=loop_prefix,
         )
     )
     # snapshot per-FIFO debug logs for this loop body before the live dir is reused
     snapshot_fifo_logs(cfg, "fifo_sizing", loop_context=loop_context)
     model = model.transform(RemoveShallowFIFOs())
-    # Re-apply the enclosing FINNLoop name as a prefix so loop-body node (and
-    # hence IP/module) names stay unique across the whole design. Without this
-    # the loop body's stitched IP uses generic names that collide with the main
-    # graph's nodes at top-level stitching, elaborating as a black box (X output).
-    model = model.transform(
-        GiveUniqueNodeNames(prefix=(loop_context + "_") if loop_context else "")
-    )
+    # Renumber with the enclosing FINNLoop name as prefix, as InsertAndSetFIFODepths
+    # named the nodes it generated code for, so loop-body node (and hence IP/module)
+    # names stay unique across the whole design. Without the prefix the loop body's
+    # stitched IP uses generic names that collide with the main graph's nodes at
+    # top-level stitching, elaborating as a black box (X output) or mixing the
+    # modules of different nodes.
+    model = model.transform(GiveUniqueNodeNames(prefix=loop_prefix))
     model = model.transform(GiveReadableTensorNames())
     # The renaming above renumbered the FIFOs, so point the surviving ones at logs
     # named after their final node names (which already carry the loop prefix).

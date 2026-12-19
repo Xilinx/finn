@@ -51,7 +51,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, Union, cast
 import finn.util
 from finn import resources
 from finn.util.basic import get_driver_shapes, make_build_dir
-from finn.util.data_packing import to_external_tensor, weight_stream_to_memory_image
+from finn.util.data_packing import weight_stream_to_memory_image
 from finn.util.fpgadataflow import get_hw_custom_op
 from finn.util.launcher import ToolFailed, run_tool
 from finn.util.rtlsim import dat_file_to_numpy_array
@@ -562,27 +562,14 @@ class MakePYNQDriver(Transformation):
 
                     init_tensor = df_model.get_initializer(iodma_node.onnx_node.input[0])
                     ext_weight_dma_cnt += 1
-                    w_dtype = df_model.get_tensor_datatype(iodma_node.onnx_node.input[0])
-                    if hasattr(consumer_inst, "get_iodma_weight_image"):
-                        # beats of the consumer's weight stream, lane 0 first
-                        # (InsertIODMA): lane 0 at the least significant bits,
-                        # the least significant byte first; packed in the datatype
-                        # of the stream, which differs from the tensor's for an
-                        # XNOR popcount (BIPOLAR values, BINARY tensor)
-                        w_dtype = consumer_inst.get_input_datatype(1)
-                        beat_bits = init_tensor.shape[-1] * w_dtype.bitwidth()
-                        if beat_bits % 8 != 0:
-                            # the image pads each beat to whole bytes, while
-                            # InsertIODMA sizes the IODMA's transfer in the
-                            # weights' logical bits: it would replay a short pass
-                            raise ValueError(
-                                f"{dma_consumer.name}: weight beats of {beat_bits} bits are "
-                                "not a whole number of bytes; the weight IODMA is sized in "
-                                "logical bits and would not replay the padded image"
-                            )
-                        init_external_tensor = weight_stream_to_memory_image(init_tensor, w_dtype)
-                    else:
-                        init_external_tensor = to_external_tensor(init_tensor, w_dtype)
+                    # beats of the consumer's weight stream, lane 0 first
+                    # (InsertIODMA): lane 0 at the least significant bits, each
+                    # beat padded to whole bytes, the least significant byte
+                    # first, as the IODMA moves them; packed in the datatype of
+                    # the stream, which differs from the tensor's for an XNOR
+                    # popcount (BIPOLAR values, BINARY tensor)
+                    w_dtype = consumer_inst.get_input_datatype(1)
+                    init_external_tensor = weight_stream_to_memory_image(init_tensor, w_dtype)
                     # generate external weights npy files
                     os.makedirs(runtime_weights_dir, exist_ok=True)
                     np.save(runtime_weights_dir + "/" + idma_name + ".npy", init_external_tensor)

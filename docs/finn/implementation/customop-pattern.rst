@@ -136,7 +136,7 @@ HLS Backend Variant
 
 **Responsibilities**:
 
-- Generate HLS C++ code that calls finn-hlslib templates
+- Generate HLS C++ code that runs HLS kernels of the kernel library (``finnlib``, ``hls/<group>/``)
 - Define include directives, template parameters, function calls
 - Add HLS pragmas
 - Generate weight/threshold parameters if needed
@@ -154,8 +154,7 @@ RTL Backend Variant
 
 **Responsibilities**:
 
-- Generate SystemVerilog/Verilog HDL code
-- Instantiate finn-rtllib modules or generate custom HDL
+- State the kernel of the library (a canonical top in ``rtl/<group>/``), its generics and port map, from which FINN generates the Verilog wrapper; or generate custom HDL
 - Define HDL file lists and Vivado IPI TCL commands
 - Provide rtlsim execution if applicable
 
@@ -219,7 +218,7 @@ Adding a New CustomOp
 1. Create ``src/finn/custom_op/fpgadataflow/hls/<layer>_hls.py``
 2. Inherit from base layer + ``HLSBackend``
 3. Implement code generation methods
-4. Ensure finn-hlslib has the required C++ template (or add it)
+4. Ensure the kernel library has the required HLS kernel in ``hls/<group>/`` (or add it there)
 5. Add import to ``src/finn/custom_op/fpgadataflow/hls/__init__.py``
 
 **Step 3: Add RTL Variant (Optional)**
@@ -227,7 +226,7 @@ Adding a New CustomOp
 1. Create ``src/finn/custom_op/fpgadataflow/rtl/<layer>_rtl.py``
 2. Inherit from base layer + ``RTLBackend``
 3. Implement HDL generation methods
-4. Ensure finn-rtllib has the required SystemVerilog module (or add it)
+4. Ensure the kernel library has the required canonical AXI top in ``rtl/<group>/`` (or add it there)
 5. Add import to ``src/finn/custom_op/fpgadataflow/rtl/__init__.py``
 
 **Step 4: Add Specialization Rules**

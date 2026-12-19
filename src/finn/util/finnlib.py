@@ -17,6 +17,7 @@ A kernel is named as the library names it, ``<group>/<module>`` below ``rtl/``.
 import importlib.util
 import os
 import sys
+from collections.abc import Iterable
 from types import ModuleType
 from typing import Literal, cast
 
@@ -52,7 +53,8 @@ def load_module(relpath: str) -> ModuleType:
     (another root), the script loaded before is returned only if every script of
     the library loaded so far is, byte for byte, the file at its path below the new
     root as it was when imported; otherwise the import is refused, as is a module of
-    the same name from elsewhere.
+    the same name from elsewhere. A script that cannot be read below the root raises
+    the library lookup's ``ResourceError``, which names the library's override.
     """
     root = os.path.realpath(rtl_root())
     path = os.path.realpath(os.path.join(root, relpath))
@@ -75,6 +77,16 @@ def load_module(relpath: str) -> ModuleType:
                     f"loaded from in {', '.join(sorted(stale))}"
                 )
         return loaded
+    try:
+        with open(path, "rb"):
+            pass
+    except OSError as e:
+        override = resources.declarations()["finnlib"].env
+        raise resources.ResourceError(
+            "resource-file-unreadable",
+            f"Cannot read the kernel library's script {relpath} below {root} "
+            f"({e.strerror}); set {override}=DIR to use a library that has it",
+        ) from e
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
         raise ImportError(f"Cannot load {path} from the kernel library")
@@ -108,6 +120,28 @@ def _read(path: str) -> bytes | None:
         return None
 
 
+def lazy_module(relpath: str) -> ModuleType:
+    """A script of the library (``load_module``) that is imported when first used.
+
+    A FINN module that uses a script of the library binds it with this at import,
+    so that importing FINN neither needs nor fetches the library. The first
+    attribute looked up imports the script, and raises the error of the library's
+    lookup or of ``load_module`` where the library cannot be read or the script is
+    refused."""
+    return cast(ModuleType, _LazyModule(relpath))
+
+
+class _LazyModule:
+    def __init__(self, relpath: str) -> None:
+        self._relpath = relpath
+        self._module: ModuleType | None = None
+
+    def __getattr__(self, name: str) -> object:
+        if self._module is None:
+            self._module = load_module(self._relpath)
+        return getattr(self._module, name)
+
+
 # The reader of each library root, by its path: it lists paths below its own root.
 _readers: dict[str, ModuleType] = {}
 
@@ -135,13 +169,35 @@ def _reader() -> ModuleType:
     return reader
 
 
+def kernel_dir(kernel: str) -> str:
+    """The directory of a kernel's build configuration, where the library also keeps
+    what belongs to the kernel but is no source its reader lists: a Tcl generator,
+    a packaged IP's directory."""
+    return os.path.dirname(os.path.join(rtl_root(), kernel))
+
+
 def sources(kernel: str) -> list[tuple[str, SourceKind]]:
     """The sources of a kernel and how each is read, dependencies first, as the
     library's reader lists them. Paths are absolute, below the current root."""
     return [(str(s.path), cast(SourceKind, s.kind)) for s in _reader().sources(kernel)]
 
 
-def rtl_files(kernel: str) -> list[str]:
-    """The HDL sources of a kernel (SystemVerilog and VHDL), dependencies first;
-    without its constraint files, which a caller adds where it needs them."""
-    return [path for path, kind in sources(kernel) if kind != "xdc"]
+def rtl_files(*kernels: str) -> list[str]:
+    """The HDL sources of the kernels (SystemVerilog and VHDL), dependencies first
+    and each file once; without their constraint files (xdc_files)."""
+    return _once(path for kernel in kernels for path, kind in sources(kernel) if kind != "xdc")
+
+
+def vhdl_files(*kernels: str) -> list[str]:
+    """Those of rtl_files that the library reads as VHDL-2019."""
+    return _once(path for kernel in kernels for path, kind in sources(kernel) if kind == "vhdl2019")
+
+
+def xdc_files(*kernels: str) -> list[str]:
+    """The constraint files of the kernels, each once. The library's reader does not
+    say in which step or scope a constraint applies; the caller chooses."""
+    return _once(path for kernel in kernels for path, kind in sources(kernel) if kind == "xdc")
+
+
+def _once(paths: Iterable[str]) -> list[str]:
+    return list(dict.fromkeys(paths))

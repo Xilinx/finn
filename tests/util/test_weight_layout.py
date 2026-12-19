@@ -10,7 +10,7 @@ the modelled engine must equal the reference product of the logical matrix.
 - dotp_axi (RTL): weight beat [PE][SIMD] (TH = 1) or NW beats of WSIMD weights
   collected by dotp_weights_tile and replayed TH times (TH > 1); per channel
   with LANES pixels sharing a beat.
-- finn::Dotp (finn-hlslib): a tensor<TW, PE, SIMD> per beat, or the
+- finn::Dotp (kernel library, HLS): a tensor<TW, PE, SIMD> per beat, or the
   embedded array wgt[tile][pe][simd] with the tile advancing every beat.
 - memstream: one line per beat, two half lines per beat when pumped, AXI-lite
   words of 32 bits.
@@ -28,7 +28,7 @@ import numpy as np
 import re
 from qonnx.core.datatype import DataType
 
-from finn.util.weight_layout import WeightLayout
+from finn.util.weight_layout import WeightLayout, write_server_wrapper
 
 N_VECTORS = 4
 
@@ -366,17 +366,61 @@ def test_weight_layout_hls_words():
 
 @pytest.mark.util
 def test_weight_layout_wrappers(tmp_path):
-    """The server wrappers take every template parameter from the layout."""
+    """The memstream wrapper takes every template parameter from the layout."""
     layout = WeightLayout((8, 12), 2, 3, DataType["INT4"], th=3)
-    paths = [str(tmp_path / n) for n in ("m.v", "d.v", "f.v")]
-    layout.write_memstream_wrapper("x", paths[0], "init.dat", pumped=True)
-    layout.write_dynload_wrapper("x", paths[1], 5)
-    layout.write_fetch_weights_wrapper("x", paths[2], 5, 4, mlo=True, base_address=True)
-    for path in paths:
-        with open(path) as f:
-            text = f.read()
-        assert re.search(r"\$[A-Z_]+\$", text) is None, path
-    assert "parameter  WIDTH = %d," % layout.beat_bits in open(paths[0]).read()
-    assert "parameter	WSIMD = %d," % layout.wsimd in open(paths[1]).read()
-    fetch = open(paths[2]).read()
-    assert fetch.startswith("`define HAS_BASE_ADDRESS\n") and "`define EN_MLO" in fetch
+    path = str(tmp_path / "m.v")
+    memstream_core, _ = layout.write_memstream_wrapper("x", path, "init.dat", pumped=True)
+    with open(path) as f:
+        text = f.read()
+    assert re.search(r"\$[A-Z_]+\$", text) is None
+    # the memstream's generics are in the core of its wrapper
+    assert ".WIDTH(%d)," % layout.beat_bits in open(memstream_core).read()
+
+
+@pytest.mark.util
+def test_weight_layout_dynload_wrapper(tmp_path):
+    """The dynamic loader's wrapper takes its generics from the layout: PE
+    weights per input beat, WSIMD per output beat, both padded to bytes."""
+    layout = WeightLayout((8, 12), 2, 3, DataType["INT3"])
+    spec = layout.dynload_wrapper_spec(5)
+    wrapper = write_server_wrapper("x_dynamic_load_wrapper", spec, str(tmp_path))
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "x_dynamic_load_wrapper.v",
+        "x_dynamic_load_wrapper_core.sv",
+    ]
+    assert spec.kernel == "infra/dynamic_load_axi"
+    assert wrapper.generics == {k: str(v) for k, v in layout.dynload_params(5).items()}
+    assert wrapper.generics["WSIMD"] == str(layout.wsimd) and wrapper.generics["N_REPS"] == "5"
+    widths = {(p.pin, p.width, p.pin_width) for p in wrapper.ports}
+    # 2 weights of 3 bits in, a tile of 6 out
+    assert widths == {("s_axis_0", 6, 8), ("m_axis_0", 18, 24)}
+
+
+@pytest.mark.util
+@pytest.mark.parametrize("mlo", [False, True])
+@pytest.mark.parametrize("base_address", [False, True])
+def test_weight_layout_fetch_weights_wrapper(tmp_path, mlo, base_address):
+    """The weight fetcher's wrapper takes its generics from the layout; the
+    index stream is a pin with MLO and the base address one where it is
+    given, each otherwise tied inside the wrapper, its top ignoring it."""
+    layout = WeightLayout((8, 12), 2, 3, DataType["INT4"], th=3)
+    spec = layout.fetch_weights_wrapper_spec(
+        5, 4, mlo=mlo, address_offset=1 << 40, base_address=base_address
+    )
+    wrapper = write_server_wrapper("x_fetch_weights_wrapper", spec, str(tmp_path))
+    assert spec.kernel == "infra/fetch_weights_axi"
+    params = {k: str(v) for k, v in layout.fetch_weights_params(5).items()}
+    assert params.items() <= wrapper.generics.items()
+    assert wrapper.generics["N_LAYERS"] == "4"
+    assert wrapper.generics["ADDRESS_OFFSET"] == "64'h10000000000"
+    assert wrapper.generics["EN_MLO"] == ("1'b1" if mlo else "1'b0")
+    assert wrapper.generics["HAS_BASE_ADDRESS"] == ("1'b1" if base_address else "1'b0")
+    pins = {p.pin: p for p in wrapper.pins}
+    assert ("in_idx0_V_tdata" in pins) == mlo and ("base_address" in pins) == base_address
+    assert pins["out0_V_tdata"].pin_width == 8 and pins["axi_mm_araddr"].pin_width == 64
+    tied = {t.port: t.value for t in wrapper.ties}
+    expected = {} if base_address else {"base_address": "64'h0"}
+    if not mlo:
+        expected |= {"s_axis_idx_tvalid": "1'h1", "s_axis_idx_tready": None}
+        expected |= {"s_axis_idx_tdata": "16'h0"}
+    assert tied == expected

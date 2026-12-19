@@ -1,0 +1,211 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Memory modes (mem_mode) of the DotProd layer: where the weights live and how
+  they reach the dot-product kernel. Referenced by docs/finn/reference/mem-modes.rst.
+
+  Hand-written; edit freely. Layout: five panels of 280 x 285 (two rows of
+  three, the sixth cell holds the legend). Each panel is a <g> translated to its
+  cell; inside a panel, in0_V enters on the left and out0_V leaves on the right
+  at y = 195, the kernel sits at x 70..210, y 170..220, and the weight source
+  is drawn above it. Styles are the CSS classes below.
+
+  The PDF build of the docs takes mem_mode.pdf beside it; regenerate that after
+  editing, e.g. python -c "import cairosvg; cairosvg.svg2pdf(url='mem_mode.svg',
+  write_to='mem_mode.pdf')" (or rsvg-convert -f pdf -o mem_mode.pdf mem_mode.svg).
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="615" viewBox="0 0 900 615">
+  <title>FINN memory modes of the DotProd layer</title>
+  <style>
+    text { font-family: "DejaVu Sans", Helvetica, Arial, sans-serif; font-size: 11px; fill: #2b2b2b; }
+    .id { font-family: "DejaVu Sans Mono", Menlo, Consolas, monospace; }
+    .title { font-family: "DejaVu Sans Mono", Menlo, Consolas, monospace; font-size: 14px; font-weight: bold; }
+    .sub { font-size: 11px; fill: #555; }
+    .b { font-weight: bold; }
+    .note { font-size: 10.5px; fill: #444; }
+    .mid { text-anchor: middle; }
+    .frame { fill: #ffffff; stroke: #c8c8c8; stroke-width: 1; }
+    .kernel { fill: #fde8b0; stroke: #b8891f; stroke-width: 1.2; }
+    .server { fill: #d3ead0; stroke: #4f8f45; stroke-width: 1.2; }
+    .hier { fill: #e6effa; stroke: #6b93c0; stroke-width: 1.2; stroke-dasharray: 6 3; }
+    .outside { fill: #eeeeee; stroke: #8a8a8a; stroke-width: 1.2; }
+    .inner { fill: #ffffff; stroke: #b8891f; stroke-width: 1; }
+    .stream { fill: none; stroke: #2b2b2b; stroke-width: 1.6; marker-end: url(#arrow); }
+    .aximm { fill: none; stroke: #2b2b2b; stroke-width: 1.6; stroke-dasharray: 6 3; marker-end: url(#arrow); }
+    .axilite { fill: none; stroke: #2b2b2b; stroke-width: 1.6; stroke-dasharray: 1.5 2.5; marker-end: url(#arrow); }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2b2b2b"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="900" height="615" fill="#ffffff"/>
+
+  <!-- ===================== internal_embedded ===================== -->
+  <g id="internal_embedded" transform="translate(15,15)">
+    <rect class="frame" x="0" y="0" width="280" height="285" rx="6"/>
+    <text class="title" x="12" y="22">internal_embedded</text>
+    <text class="sub" x="12" y="38">DotProd_hls only</text>
+    <!-- kernel with the weights compiled in -->
+    <rect class="kernel" x="60" y="62" width="160" height="158" rx="4"/>
+    <text class="id b mid" x="140" y="80">DotProd_hls</text>
+    <rect class="inner" x="75" y="92" width="130" height="52" rx="3"/>
+    <text class="mid b" x="140" y="112">weight tiles</text>
+    <text class="id mid" x="140" y="130">params.h</text>
+    <path class="stream" d="M140,144 L140,168"/>
+    <text class="mid" x="140" y="190">dot products</text>
+    <text class="id mid note" x="140" y="206">finn::Dotp</text>
+    <!-- activations -->
+    <path class="stream" d="M2,195 L58,195"/>
+    <text class="id" x="8" y="188">in0_V</text>
+    <path class="stream" d="M220,195 L277,195"/>
+    <text class="id" x="226" y="188">out0_V</text>
+    <text class="note" x="12" y="246">Weights are synthesized with the HLS top</text>
+    <text class="note" x="12" y="261">and fixed in the bitstream; no weight</text>
+    <text class="note" x="12" y="276">stream, no extra component.</text>
+  </g>
+
+  <!-- ===================== internal_decoupled ===================== -->
+  <g id="internal_decoupled" transform="translate(310,15)">
+    <rect class="frame" x="0" y="0" width="280" height="285" rx="6"/>
+    <text class="title" x="12" y="22">internal_decoupled</text>
+    <text class="sub" x="12" y="38">HLS and RTL, the default</text>
+    <!-- block-design hierarchy named after the node -->
+    <rect class="hier" x="50" y="56" width="180" height="174" rx="8"/>
+    <text class="note" x="58" y="70">hierarchy &lt;node&gt;</text>
+    <!-- weight server -->
+    <rect class="server" x="70" y="78" width="140" height="62" rx="4"/>
+    <text class="id b mid" x="140" y="96">memstream</text>
+    <text class="mid" x="140" y="113">weight memory</text>
+    <text class="id mid note" x="140" y="129">memblock.dat</text>
+    <path class="stream" d="M140,140 L140,168"/>
+    <text class="id" x="146" y="158">in1_V</text>
+    <!-- runtime-writeable weights -->
+    <path class="axilite" d="M262,42 L262,109 L212,109"/>
+    <text class="id" x="196" y="38">s_axilite</text>
+    <!-- kernel -->
+    <rect class="kernel" x="70" y="170" width="140" height="50" rx="4"/>
+    <text class="mid b" x="140" y="191">dot-product kernel</text>
+    <text class="id mid note" x="140" y="207">DotProd_hls / _rtl</text>
+    <path class="stream" d="M2,195 L68,195"/>
+    <text class="id" x="4" y="188">in0_V</text>
+    <path class="stream" d="M210,195 L277,195"/>
+    <text class="id" x="236" y="188">out0_V</text>
+    <text class="note" x="12" y="246">Weights in a memory beside the kernel,</text>
+    <text class="note" x="12" y="261">streamed in. AXI-Lite access with</text>
+    <text class="note" x="12" y="276"><tspan class="id">runtime_writeable_weights=1</tspan>.</text>
+  </g>
+
+  <!-- ===================== external ===================== -->
+  <g id="external" transform="translate(605,15)">
+    <rect class="frame" x="0" y="0" width="280" height="285" rx="6"/>
+    <text class="title" x="12" y="22">external</text>
+    <text class="sub" x="12" y="38">HLS and RTL</text>
+    <!-- outside the layer: weights in DDR, read by an IODMA -->
+    <rect class="outside" x="95" y="50" width="90" height="26" rx="3"/>
+    <text class="mid b" x="140" y="67">DDR</text>
+    <path class="aximm" d="M140,76 L140,98"/>
+    <text class="id" x="146" y="92">AXI-MM</text>
+    <rect class="outside" x="70" y="100" width="140" height="40" rx="4"/>
+    <text class="id b mid" x="140" y="117">IODMA_hls</text>
+    <text class="mid note" x="140" y="132">added by InsertIODMA</text>
+    <path class="stream" d="M140,140 L140,168"/>
+    <text class="id" x="146" y="158">in1_V</text>
+    <!-- kernel alone, the weight stream is a layer input -->
+    <rect class="kernel" x="70" y="170" width="140" height="50" rx="4"/>
+    <text class="mid b" x="140" y="191">dot-product kernel</text>
+    <text class="id mid note" x="140" y="207">DotProd_hls / _rtl</text>
+    <path class="stream" d="M2,195 L68,195"/>
+    <text class="id" x="4" y="188">in0_V</text>
+    <path class="stream" d="M210,195 L277,195"/>
+    <text class="id" x="236" y="188">out0_V</text>
+    <text class="note" x="12" y="246">The weight stream is an input of the</text>
+    <text class="note" x="12" y="261">layer, fed from outside for every</text>
+    <text class="note" x="12" y="276">inference; the driver fills the buffer.</text>
+  </g>
+
+  <!-- ===================== dynamic ===================== -->
+  <g id="dynamic" transform="translate(15,315)">
+    <rect class="frame" x="0" y="0" width="280" height="285" rx="6"/>
+    <text class="title" x="12" y="22">dynamic</text>
+    <text class="sub" x="12" y="38">HLS and RTL, Kind fc</text>
+    <!-- the second activation input -->
+    <rect class="outside" x="70" y="48" width="140" height="30" rx="4"/>
+    <text class="mid" x="140" y="67">producer (activations)</text>
+    <path class="stream" d="M140,78 L140,110"/>
+    <text class="id" x="146" y="94">in1_V</text>
+    <rect class="hier" x="50" y="100" width="180" height="130" rx="8"/>
+    <!-- weight server: loader -->
+    <rect class="server" x="70" y="112" width="140" height="40" rx="4"/>
+    <text class="id b mid" x="140" y="129">dynamic_load</text>
+    <text class="mid note" x="140" y="144">replays one matrix</text>
+    <path class="stream" d="M140,152 L140,168"/>
+    <!-- kernel -->
+    <rect class="kernel" x="70" y="170" width="140" height="50" rx="4"/>
+    <text class="mid b" x="140" y="191">dot-product kernel</text>
+    <text class="id mid note" x="140" y="207">DotProd_hls / _rtl</text>
+    <path class="stream" d="M2,195 L68,195"/>
+    <text class="id" x="4" y="188">in0_V</text>
+    <path class="stream" d="M210,195 L277,195"/>
+    <text class="id" x="236" y="188">out0_V</text>
+    <text class="note" x="12" y="246">The weights are a second activation,</text>
+    <text class="note" x="12" y="261">e.g. MatMul of two activations; one</text>
+    <text class="note" x="12" y="276">matrix per <tspan class="id">numInputVectors[-1]</tspan> vectors.</text>
+  </g>
+
+  <!-- ===================== external_mem ===================== -->
+  <g id="external_mem" transform="translate(310,315)">
+    <rect class="frame" x="0" y="0" width="280" height="285" rx="6"/>
+    <text class="title" x="12" y="22">external_mem</text>
+    <text class="sub" x="12" y="38">DotProd_rtl only, MLO loop body</text>
+    <!-- outside: external memory and the MLO layer index -->
+    <rect class="outside" x="40" y="48" width="110" height="30" rx="4"/>
+    <text class="mid b" x="95" y="67">DDR / HBM</text>
+    <path class="aximm" d="M95,78 L95,110"/>
+    <text class="id" x="101" y="94">axi_mm</text>
+    <rect class="outside" x="160" y="48" width="100" height="30" rx="4"/>
+    <text class="mid" x="210" y="67">MLO layer index</text>
+    <path class="stream" d="M195,78 L195,110"/>
+    <text class="id" x="201" y="94">in_idx0_V</text>
+    <rect class="hier" x="50" y="100" width="180" height="130" rx="8"/>
+    <!-- weight server: fetch unit -->
+    <rect class="server" x="70" y="112" width="140" height="40" rx="4"/>
+    <text class="id b mid" x="140" y="129">fetch_weights</text>
+    <text class="mid note" x="140" y="144">DMA + weight buffer</text>
+    <path class="stream" d="M140,152 L140,168"/>
+    <!-- kernel -->
+    <rect class="kernel" x="70" y="170" width="140" height="50" rx="4"/>
+    <text class="mid b" x="140" y="191">dot-product kernel</text>
+    <text class="id mid note" x="140" y="207">DotProd_rtl</text>
+    <path class="stream" d="M2,195 L68,195"/>
+    <text class="id" x="4" y="188">in0_V</text>
+    <path class="stream" d="M210,195 L277,195"/>
+    <text class="id" x="236" y="188">out0_V</text>
+    <text class="note" x="12" y="246">Fetches the weights of the current loop</text>
+    <text class="note" x="12" y="261">iteration; stitched-IP port</text>
+    <text class="note" x="12" y="276"><tspan class="id">m_axi_weights_id_&lt;i&gt;</tspan>.</text>
+  </g>
+
+  <!-- ===================== legend ===================== -->
+  <g id="legend" transform="translate(605,315)">
+    <rect class="frame" x="0" y="0" width="280" height="285" rx="6"/>
+    <text class="b" x="12" y="22" style="font-size:13px">Legend</text>
+    <rect class="kernel" x="14" y="38" width="26" height="16" rx="2"/>
+    <text x="50" y="50">dot-product kernel (HLS or RTL)</text>
+    <rect class="server" x="14" y="64" width="26" height="16" rx="2"/>
+    <text x="50" y="76">weight server (kernel library)</text>
+    <rect class="hier" x="14" y="90" width="26" height="16" rx="3"/>
+    <text x="50" y="102">layer hierarchy (block design)</text>
+    <rect class="outside" x="14" y="116" width="26" height="16" rx="2"/>
+    <text x="50" y="128">outside the layer</text>
+    <path class="stream" d="M14,154 L40,154"/>
+    <text x="50" y="158">AXI-Stream</text>
+    <path class="aximm" d="M14,178 L40,178"/>
+    <text x="50" y="182">AXI-MM</text>
+    <path class="axilite" d="M14,202 L40,202"/>
+    <text x="50" y="206">AXI-Lite</text>
+    <text class="note" x="12" y="236"><tspan class="id">in0_V</tspan>: activations in,</text>
+    <text class="note" x="12" y="251"><tspan class="id">in1_V</tspan>: weight stream of the kernel,</text>
+    <text class="note" x="12" y="266"><tspan class="id">out0_V</tspan>: dot products out.</text>
+  </g>
+</svg>

@@ -1,16 +1,17 @@
 # Copyright (C) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 """HLS implementation of the DotProd layer: a dataflow composition of the
-finn-hlslib kernels
+HLS kernels of the kernel library (``finnlib``)
 
     [finn::Crop] -> [finn::Pad] -> finn::InputGen -> finn::Dotp -> [finn::InputGen -> finn::Crop]
 
 configured by the layer's lowering: the input crop and pad stage, the read
 nest, the dot products with embedded or streamed weights, and the output
 reorder and crop of a transposed convolution. With several kernel positions
-per beat (DotProd.uses_window), finn::Window serves the dot products instead
-of the read nest, and FrameWindow cuts its beats into dot-product beats
-(the width split) and marks the last beat of each dot product."""
+per beat (DotProd.uses_window), finn::Window or the column buffers of
+ColbufWindow serve the dot products instead of the read nest, and FrameWindow
+cuts their beats into dot-product beats (the width split) and marks the last
+beat of each dot product."""
 
 import math
 import numpy as np
@@ -64,30 +65,41 @@ public:
 
 
 _COLBUF_WINDOW = """
-// Dense window server by column buffers, the HLS counterpart of
-// finn-rtllib/window/hdl/colbuf_window.sv: columns of KH taps written once
-// into G LUTRAM buffers (column mod G), each window read NF times in S = KW/G
-// sub-beats of G columns, (g*KH + kh)*SIMD + s as by window(). A column is
-// written into a free entry only; the end of a window frees the entries
-// before the next window, the end of a band the rest of the band. An II = 1
-// pipeline that stalls as a whole with the consumer, as finn::Window. The
-// buffers, the row buffers and the output register need no reset; the
-// sampling and serving state does (rst), and the entry pointers of the
-// buffers restart from rst.Init.
+// Dense window server by column buffers, the HLS counterpart of the kernel
+// library's shape/colbuf_window: columns of KH taps written once into G
+// LUTRAM buffers (column mod G), each window read NF times in S = KW/G
+// window beats of G columns, (g*KH + kh)*SIMD + s as by window(), for
+// FrameWindow to split and frame. A column is written into a free entry
+// only; the end of a window frees the entries before the next window, the
+// end of a band the rest of the band. DEPTH entries per buffer (0: the least,
+// S + ceil(SW/G)) let the input run ahead into the next bands; the read
+// compares its band with the write's modulo 2**BAND_BITS, wide enough for
+// every band the depth lets the write run ahead (a parity would take a write
+// two bands ahead for the read's band and wait forever). An II = 1 pipeline
+// that stalls as a whole with the consumer, as finn::Window. The buffers,
+// the row buffers and the output register need no reset; the sampling and
+// serving state does (rst), and the entry pointers of the buffers restart
+// from rst.Init.
 template<
 	unsigned  H, unsigned  W, unsigned  KH, unsigned  KW, unsigned  SH, unsigned  SW,
-	unsigned  G, unsigned  NF, typename  TO, typename  TI
+	unsigned  G, unsigned  NF, unsigned  DEPTH, typename  TO, typename  TI
 >
 class ColbufWindow {
 	static constexpr unsigned  S = KW / G;
 	static constexpr unsigned  OW = (W - KW)/SW + 1;
-	static constexpr unsigned  D = S + (SW+G-1)/G;
+	static constexpr unsigned  D_MIN = S + (SW+G-1)/G;
+	static constexpr unsigned  D = DEPTH? DEPTH : D_MIN;
 	static constexpr unsigned  PIX = TI::width;
 	static constexpr unsigned  COL = KH * PIX;
-	static_assert(TO::width == G*COL, "A sub-beat must be a dot-product beat.");
+	static_assert(TO::width == G*COL, "A window beat holds G columns.");
 	static_assert((KW % G == 0) && (W >= KW) && (H >= KH), "Unsupported geometry.");
+	static_assert(D >= D_MIN, "Column buffers below the least depth.");
 	using  ptr_t = ap_uint<clog2(D+1)+1>;
 	using  wide_t = ap_uint<clog2(W+KW+G)+1>;
+	// bands the write may be ahead of the read: the read holds at least the
+	// S entries of its window in every buffer, a band takes at least W/G
+	static constexpr unsigned  AHEAD = (D - S)/(W/G) + 1;
+	using  band_t = ap_uint<clog2(AHEAD+1)>;
 
 	// band columns of buffer r (W/G + (r < W%G)): as distances and ring steps
 	static constexpr unsigned  band_cols(unsigned  r) { return  W/G + (r < W%G); }
@@ -110,8 +122,7 @@ class ColbufWindow {
 	ptr_t  Ptr[G];
 	ptr_t  Cur[G];
 
-	ap_uint<TO::width>  ODat;
-	bool  OLast;	// with ODat, valid by rst.OVld
+	ap_uint<TO::width>  ODat;	// valid by rst.OVld
 
 public:
 	struct {
@@ -122,11 +133,11 @@ public:
 		ap_uint<clog2(W)>  RowPtr = 0;	// ring pointer of the row buffers
 		bool  Init = true;
 		wide_t  WCnt = 0;	// columns written of the write band
-		bool  WPar = false;
+		band_t  WBand = 0;	// write band, modulo 2**BAND_BITS
 		// ... as of the iteration before: a column is read no earlier than
 		// two iterations after its write, which the pipeline may complete late
 		wide_t  WCntD = 0;
-		bool  WParD = false;
+		band_t  WBandD = 0;
 		//=== Serving
 		ap_uint<clog2(OW)+1>  Ow = 0;
 		wide_t  W0 = 0;
@@ -134,11 +145,11 @@ public:
 		ap_uint<clog2(G)+1>  M = 0;
 		ap_uint<clog2(NF)+1>  N = 0;
 		ap_uint<clog2(S)+1>  J = 0;
-		bool  RPar = false;
+		band_t  RBand = 0;	// read band, modulo 2**BAND_BITS
 		bool  OVld = false;
 	}  rst;
 
-	void execute(hls::stream<TI> &src, hls::stream<flit_t<TO>> &dst) {
+	void execute(hls::stream<TI> &src, hls::stream<TO> &dst) {
 #pragma HLS pipeline II=1 style=flp
 		// a column written in one cycle is read in the next: no pipeline registers
 #pragma HLS latency max=1
@@ -161,15 +172,16 @@ public:
 		}
 
 		// Blocking: the pipeline stalls with the consumer.
-		if(rst.OVld)  dst.write(flit_t<TO>(OLast, TO(ODat)));
+		if(rst.OVld)  dst.write(TO(ODat));
 
-		// Load the next sub-beat once its G columns are written.
+		// Load the next window beat once its G columns are written: all of
+		// them once the write has left the read's band.
 		bool const  last_j = rst.J == S-1;
 		bool const  last_n = rst.N == NF-1;
 		bool const  last_w = rst.Ow == OW-1;
-		bool const  load = (rst.WParD != rst.RPar) || (rst.W0 + (rst.J+1)*G <= rst.WCntD);
+		bool const  load = (rst.WBandD != rst.RBand) || (rst.W0 + (rst.J+1)*G <= rst.WCntD);
 		rst.WCntD = rst.WCnt;
-		rst.WParD = rst.WPar;
+		rst.WBandD = rst.WBand;
 		ap_uint<clog2(G)+2> const  m_sum = rst.M + SW%G;
 		bool const  m_carry = m_sum >= G;
 		using  res_t = ap_uint<clog2(G)+1>;	// a column mod G
@@ -207,7 +219,6 @@ public:
 				unsigned const  sel = sum >= G? sum - G : sum;
 				ODat(g*COL + COL-1, g*COL) = rd[sel];
 			}
-			OLast = last_j;
 			if(!last_j)  rst.J++;
 			else {
 				rst.J = 0;
@@ -225,7 +236,7 @@ public:
 						rst.W0 = 0;
 						rst.Q = 0;
 						rst.M = 0;
-						rst.RPar = !rst.RPar;
+						rst.RBand++;
 					}
 				}
 			}
@@ -258,7 +269,7 @@ public:
 				}
 				take = true;
 				rst.WCnt = last_x? wide_t(0) : wide_t(rst.WCnt + 1);
-				if(last_x)  rst.WPar = !rst.WPar;
+				if(last_x)  rst.WBand++;
 			}
 			rst.X += last_x? int(W)-1 : -1;
 			using  r_t = ap_uint<clog2(G)+1>;
@@ -316,33 +327,25 @@ def ap_int_max_w_streamed() -> int:
 
 
 class DotProd_hls(DotProd, HLSBackend):
-    """DotProd composed of finn-hlslib dataflow kernels."""
+    """DotProd composed of dataflow kernels of the kernel library."""
 
     def get_nodeattr_types(self) -> dict[str, Any]:
         my_attrs = {
             # MAC resource of finn::Dotp: let HLS decide, LUTs or DSPs
             "resType": ("s", False, "auto", {"auto", "lut", "dsp"}),
-            # server of a dense window (use_column_buffers): "auto" by the
-            # sub-beats per window, window() of finn-hlslib, or the column
-            # buffers of the generated top
+            # servers of a dense window (get_window_servers): "auto", the
+            # window plan's choice, finn::Window, or the column buffers of
+            # the generated top
             "windowImpl": ("s", False, "auto", {"auto", "window", "colbuf"}),
         }
         my_attrs.update(DotProd.get_nodeattr_types(self))
         my_attrs.update(HLSBackend.get_nodeattr_types(self))
         return my_attrs
 
-    def use_column_buffers(self, win: Window) -> bool:
-        """The column buffers of the generated top (colbuf_window) serve a
-        dense window without dilation and width split from memory, window()
-        from tap registers; "auto" decides by the sub-beats per window as
-        DotProd_rtl does."""
-        impl = self.get_nodeattr("windowImpl")
-        if impl == "window" or win.split > 1 or (win.lanes, win.cf, win.dh, win.dw) != (1, 1, 1, 1):
-            return False
-        if impl == "colbuf":
-            return True
-        s, g = win.subbeats, win.cols
-        return s >= 4 or (s == 3 and (g == 1 or win.sw % g == 0))
+    def get_window_servers(self, win: Window) -> list[Window]:
+        """finn::Window and the column buffers of the generated top
+        (ColbufWindow), both followed by the width split of FrameWindow."""
+        return self._window_servers(win)
 
     def get_config_errors(self) -> list[str]:
         errs = super().get_config_errors()
@@ -355,9 +358,7 @@ class DotProd_hls(DotProd, HLSBackend):
                 except ValueError:
                     pass
             if win is None or not win.colbuf:
-                errs.append(
-                    "column buffers serve dense windows without dilation and width split only"
-                )
+                errs.append("column buffers serve dense windows without dilation only")
         if self.get_tile_height() > 1 or self.get_pixel_lanes() > 1:
             errs.append("the HLS backend has neither tiling nor pixel lanes")
         if self.get_nodeattr("mem_mode") == "external_mem":
@@ -423,14 +424,16 @@ class DotProd_hls(DotProd, HLSBackend):
 
     def global_includes(self) -> None:
         lw = self.get_lowering()
-        includes = ['#include "dotp.hpp"', '#include "input_gen.hpp"']
+        includes = ['#include "linalg/dotp.hpp"', '#include "shape/input_gen.hpp"']
         if self.uses_window():
-            includes += ['#include "window.hpp"']
-            includes.append(_COLBUF_WINDOW if self.get_window().colbuf else _FRAME_WINDOW)
+            includes += ['#include "shape/window.hpp"']
+            if self.get_window().colbuf:
+                includes.append(_COLBUF_WINDOW)
+            includes.append(_FRAME_WINDOW)
         if lw.pad.any():
-            includes += ['#include "pad.hpp"', '#include "crop.hpp"']
+            includes += ['#include "shape/pad.hpp"', '#include "shape/crop.hpp"']
         if lw.crop.any():
-            includes.append('#include "crop.hpp"')
+            includes.append('#include "shape/crop.hpp"')
         if self.get_nodeattr("mem_mode") == "internal_embedded":
             includes.append('#include "params.h"')
         if self._wide_weights():
@@ -506,22 +509,7 @@ class DotProd_hls(DotProd, HLSBackend):
 
         # read nest, or window and framing
         feed = stream("flit_t<%s>" % t["feed"], "feed")
-        if self.uses_window() and self.get_window().colbuf:
-            win = self.get_window()
-            cls = "ColbufWindow<%d, %d, %d, %d, %d, %d, %d, %d, %s, %s>" % (
-                win.h,
-                win.w,
-                win.kh,
-                win.kw,
-                win.sh,
-                win.sw,
-                win.cols,
-                win.nf,
-                t["feed"],
-                t["in"],
-            )
-            lines += self.kernel_object(cls, "colbuf", [src, feed])
-        elif self.uses_window():
+        if self.uses_window():
             win = self.get_window()
             beat = "tensor<%s, %d, %d, %d, %d>" % (
                 t["TI"],
@@ -531,23 +519,40 @@ class DotProd_hls(DotProd, HLSBackend):
                 self.get_elem_channels(),
             )
             dst = stream(beat, "windows")
-            cls = "finn::Window<%s, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d>" % (
-                t["TI"],
-                self.get_elem_channels(),
-                win.h,
-                win.w,
-                win.cf,
-                win.kh,
-                win.kw,
-                win.sh,
-                win.sw,
-                win.dh,
-                win.dw,
-                win.lanes,
-                win.cols,
-                win.nf,
-            )
-            lines += self.kernel_object(cls, "win", [src, dst])
+            if win.colbuf:
+                cls = "ColbufWindow<%d, %d, %d, %d, %d, %d, %d, %d, %d, %s, %s>" % (
+                    win.h,
+                    win.w,
+                    win.kh,
+                    win.kw,
+                    win.sh,
+                    win.sw,
+                    win.cols,
+                    win.nf,
+                    win.colbuf_depth,
+                    beat,
+                    t["in"],
+                )
+                lines += self.kernel_object(cls, "colbuf", [src, dst])
+            else:
+                cls = "finn::Window<%s, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d>" % (
+                    t["TI"],
+                    self.get_elem_channels(),
+                    win.h,
+                    win.w,
+                    win.cf,
+                    win.kh,
+                    win.kw,
+                    win.sh,
+                    win.sw,
+                    win.dh,
+                    win.dw,
+                    win.lanes,
+                    win.cols,
+                    win.nf,
+                )
+                lines += self.kernel_object(cls, "win", [src, dst])
+            # the width split and the last flag of each dot product
             cls = "FrameWindow<%d, %d, %s, %s>" % (win.subbeats, win.split, t["feed"], beat)
             lines += self.kernel_object(cls, "framing", [dst, feed])
         else:
@@ -749,7 +754,7 @@ class DotProd_hls(DotProd, HLSBackend):
             # the rotation of the G column buffers onto the slots of a beat
             win = self.get_window()
             if win.cols > 1 and win.sw % win.cols:
-                control += q * a
+                control += win.split * q * a
         return int(control + 0.8 * pe * (mult + adder_tree + acc))
 
     # -----------------------------------------------------------------------

@@ -53,7 +53,7 @@ class StreamingConcat_hls(StreamingConcat, HLSBackend):
         HLSBackend.execute_node(self, context, graph)
 
     def global_includes(self) -> None:
-        self.code_gen_dict["$GLOBALS$"] = ['#include "concat.hpp"']
+        self.code_gen_dict["$GLOBALS$"] = ['#include "shape/concat.hpp"']
 
     def defines(self, var: str) -> None:
         self.code_gen_dict["$DEFINES$"] = []

@@ -35,6 +35,7 @@ from qonnx.core.datatype import DataType
 from qonnx.util.basic import gen_finn_dt_tensor
 
 from finn import resources
+from finn.util import finnlib
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.data_packing import (
     finnpy_to_packed_bytearray,
@@ -88,7 +89,7 @@ def test_npy2tensorstream(test_shape, dtype):
     run_tool(
         ["g++", "-o", "test_npy2tensorstream", "test.cpp", os.path.join(cpp, "cnpy.cpp")]
         + ["-I", os.path.join(hls_root(), "include"), "-I", cpp]
-        + ["-I", resources.path("hlslib"), "--std=c++17"],
+        + ["-I", finnlib.hls_dir(), "--std=c++17"],
         cwd=test_dir,
         replay=os.path.join(test_dir, "compile.sh"),
     )

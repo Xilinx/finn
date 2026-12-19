@@ -1,9 +1,10 @@
 # Copyright (C) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Tests of finn.util.window, the model of the finn-rtllib window core."""
+"""Tests of finn.util.window, the model of the window core of the kernel library."""
 
 import pytest
 
+import dataclasses
 import itertools
 import numpy as np
 
@@ -143,32 +144,48 @@ def test_window_rejects_invalid_geometry(kwargs):
         Window(**kwargs)
 
 
-# (H, W, KH, KW, SH, SW, G, NF) of the colbuf_window_tb configurations with the
-# cycles per frame its full-rate runs measure (xsim 2026.1)
+# (H, W, KH, KW, SH, SW, G, NF), depth D (0: the least) and split R of the
+# colbuf_window_tb configurations with the cycles per frame its full-rate
+# runs measure (xsim 2026.1 and 2024.2, finnlib 35395e0)
 COLBUF_TB = [
-    ((5, 6, 3, 3, 1, 1, 3, 1), 30),
-    ((6, 12, 3, 6, 1, 2, 3, 4), 152),
-    ((5, 20, 3, 12, 1, 4, 1, 5), 540),
-    ((5, 24, 3, 24, 1, 8, 3, 3), 138),
-    ((3, 48, 3, 48, 1, 16, 1, 2), 144),
-    ((4, 36, 3, 24, 1, 8, 3, 2), 154),
-    ((7, 15, 3, 9, 2, 3, 3, 2), 111),
-    ((9, 14, 2, 4, 2, 2, 4, 1), 126),
-    ((3, 17, 1, 6, 1, 2, 2, 3), 177),
-    ((6, 10, 3, 6, 3, 4, 2, 1), 60),
-    ((4, 9, 4, 9, 1, 3, 1, 2), 36),
-    ((5, 16, 3, 8, 1, 2, 4, 3), 122),
+    ((5, 6, 3, 3, 1, 1, 3, 1), 0, 1, 30),
+    ((6, 12, 3, 6, 1, 2, 3, 4), 0, 1, 152),
+    ((5, 20, 3, 12, 1, 4, 1, 5), 0, 1, 540),
+    ((5, 24, 3, 24, 1, 8, 3, 3), 0, 1, 138),
+    ((3, 48, 3, 48, 1, 16, 1, 2), 0, 1, 144),
+    ((4, 36, 3, 24, 1, 8, 3, 2), 0, 1, 154),
+    ((7, 15, 3, 9, 2, 3, 3, 2), 0, 1, 111),
+    ((9, 14, 2, 4, 2, 2, 4, 1), 0, 1, 126),
+    ((3, 17, 1, 6, 1, 2, 2, 3), 0, 1, 177),
+    ((6, 10, 3, 6, 3, 4, 2, 1), 0, 1, 60),
+    ((4, 9, 4, 9, 1, 3, 1, 2), 0, 1, 36),
+    ((5, 16, 3, 8, 1, 2, 4, 3), 0, 1, 122),
+    # CNV W2A2 at SIMD = 36: columns of E channels, split into R beats
+    ((32, 32, 3, 3, 1, 1, 3, 8), 11, 1, 7200),
+    ((30, 120, 3, 12, 1, 4, 3, 1), 0, 4, 12755),
+    ((30, 120, 3, 12, 1, 4, 3, 1), 32, 4, 12544),
+    ((14, 112, 3, 24, 1, 8, 3, 4), 32, 2, 9216),
+    ((12, 192, 3, 48, 1, 16, 3, 4), 32, 2, 12800),
+    ((3, 96, 3, 96, 1, 32, 3, 128), 64, 2, 8192),
+    # the input one and three bands ahead, SH = 2, G not dividing W
+    ((5, 12, 3, 6, 1, 2, 3, 3), 6, 2, 144),
+    ((5, 12, 3, 6, 1, 2, 3, 3), 14, 2, 144),
+    ((7, 13, 3, 6, 2, 3, 2, 2), 10, 3, 162),
+    ((9, 7, 2, 4, 1, 1, 2, 3), 13, 3, 576),
+    # W = KW = SW: the least depth already a band ahead (the deadlock of
+    # band parity under backpressure)
+    ((4, 6, 3, 6, 1, 6, 3, 2), 0, 1, 24),
 ]
 
 
-def colbuf(cfg: tuple[int, ...], split: int = 1) -> Window:
+def colbuf(cfg: tuple[int, ...], split: int = 1, depth: int | None = None) -> Window:
     h, w, kh, kw, sh, sw, g, nf = cfg
-    return Window(h, w, 1, kh, kw, sh, sw, 1, 1, 1, g, nf, split=split, colbuf=True)
+    return Window(h, w, 1, kh, kw, sh, sw, 1, 1, 1, g, nf, split=split, colbuf=True, depth=depth)
 
 
-@pytest.mark.parametrize("cfg,cycles", COLBUF_TB)
-def test_colbuf_cycles_match_colbuf_window_tb(cfg, cycles):
-    assert colbuf(cfg).cycles() == cycles
+@pytest.mark.parametrize("cfg,depth,split,cycles", COLBUF_TB)
+def test_colbuf_cycles_match_colbuf_window_tb(cfg, depth, split, cycles):
+    assert colbuf(cfg, split, depth or None).cycles() == cycles
 
 
 def colbuf_geometries() -> list[Window]:
@@ -188,10 +205,13 @@ def colbuf_geometries() -> list[Window]:
 def test_colbuf_serves_every_window_at_its_bounds():
     """Every sub-beat is loaded after the last word it reads and at least
     ``split`` cycles after the one before; a frame takes at least its input
-    words and its sub-beats, and at most both in turn."""
+    words and its sub-beats, and at most both in turn. From the least depth
+    up to a band ahead and beyond, deeper buffers never take longer."""
     for win in colbuf_geometries():
-        for split in (1, 2):
-            w = Window(**{**win.__dict__, "split": split})
+        least, band = win.colbuf_min_depth, win.w // win.cols
+        depths = sorted({least, least + 1, win.subbeats + band, least + 2 * band})
+        for split, (d0, d1) in itertools.product((1, 2), zip(depths, depths[1:] + [None])):
+            w = dataclasses.replace(win, split=split, depth=d0)
             frames = 3
             avail = np.zeros(frames * w.h * w.w, dtype=np.int64)
             load, accept, need = w.colbuf_run(avail)
@@ -201,6 +221,8 @@ def test_colbuf_serves_every_window_at_its_bounds():
             assert (load >= accept[need] + 2).all(), w
             busy = per_frame * split
             assert max(busy, w.h * w.w) <= w.cycles() <= busy + w.h * w.w, w
+            if d1 is not None:
+                assert dataclasses.replace(w, depth=d1).cycles() <= w.cycles(), w
 
 
 def test_colbuf_keeps_im2col_order_of_folded_channels():
@@ -242,3 +264,16 @@ def test_colbuf_rejects_lanes_folds_and_dilation():
     for kwargs in (dict(lanes=2), dict(cf=2), dict(dh=2), dict(dw=2)):
         with pytest.raises(ValueError):
             Window(**{**dict(h=8, w=12, cf=1, kh=3, kw=3, g=3, colbuf=True), **kwargs})
+
+
+def test_colbuf_depth():
+    """The depth defaults to the least, S + ceil(SW/G); it may be deeper,
+    not shallower, and applies to column buffers only."""
+    geom = dict(h=8, w=12, cf=1, kh=3, kw=6, sw=4, g=3)
+    win = Window(**geom, colbuf=True)
+    assert win.colbuf_depth == win.colbuf_min_depth == 2 + 2
+    assert Window(**geom, colbuf=True, depth=32).colbuf_depth == 32
+    assert Window(**geom, colbuf=True, depth=32).storage(4, 2)["colbuf_depth"] == 32
+    for kwargs in (dict(colbuf=True, depth=3), dict(depth=8)):
+        with pytest.raises(ValueError):
+            Window(**geom, **kwargs)
