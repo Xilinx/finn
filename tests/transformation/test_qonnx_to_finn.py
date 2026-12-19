@@ -53,6 +53,8 @@ from finn.transformation.qonnx.convert_qonnx_to_finn import (
     QONNX_QUANT_OP_TYPES,
     ConvertQONNXtoFINN,
 )
+from finn.transformation.streamline import Streamline
+from finn.transformation.streamline.round_thresholds import RoundAndClipThresholds
 from finn.util.test import get_test_model_trained
 
 
@@ -251,6 +253,32 @@ def test_QONNX_to_FINN_rounding_mode(rounding, signed):
     assert np.array_equal(conv, np.clip(np.floor(z - offset + 1), lo, hi) * scale)
     special = {"FLOOR": z != z, "CEIL": z == np.round(z)}.get(rounding, z - np.floor(z) == 0.5)
     assert np.array_equal(conv[~special], ref[~special])
+
+
+# scale unit, input and output scale in units: commensurate, with ratios not powers of two
+@pytest.mark.parametrize("unit,a,b", [(0.7, 1, 1), (1 / 3, 1, 2), (0.1, 1, 3), (0.3, 1, 5)])
+@pytest.mark.parametrize("rounding", ["FLOOR", "ROUND"])
+@pytest.mark.transform
+def test_QONNX_to_FINN_rounding_mode_streamlined(rounding, unit, a, b):
+    """With commensurate scales, FLOOR's thresholds and ROUND's ties sit on integer
+    inputs. Absorbing the input scale leaves them a few ulps off the integers, which
+    RoundAndClipThresholds must not round up a whole step."""
+    x = np.arange(-128, 128, dtype=np.float32).reshape(1, 1, -1)
+    s_in, s_out = np.float32(unit * a), np.float32(unit * b)
+    model = _make_single_quant_model(x, [s_out], [0.0], [4.0], 1, 0, rounding)
+    mul = helper.make_node("Mul", ["global_in", "s_in"], ["scaled_in"])
+    model.graph.node[0].input[0] = "scaled_in"
+    model.graph.node.insert(0, mul)
+    model.set_initializer("s_in", np.asarray(s_in))
+    model = model.transform(InferShapes())
+    model.set_tensor_datatype("global_in", DataType["INT8"])
+    model = model.transform(ConvertQONNXtoFINN()).transform(Streamline())
+    model = model.transform(RoundAndClipThresholds())
+    assert model.graph.node[0].op_type == "MultiThreshold"
+    y = oxe.execute_onnx(model, {"global_in": x})["global_out"].flatten()
+    num = x.flatten().astype(np.int64) * a
+    level = num // b if rounding == "FLOOR" else (2 * num + b) // (2 * b)  # ties up
+    assert np.allclose(y, np.clip(level, -8, 7) * s_out, rtol=0, atol=1e-6)
 
 
 @pytest.mark.parametrize("rounding", ["FLOOR", "CEIL", "ROUND"])

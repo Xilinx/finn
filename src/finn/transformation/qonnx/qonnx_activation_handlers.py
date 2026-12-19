@@ -25,7 +25,6 @@
 # CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-import functools
 import logging
 import numpy as np
 import warnings
@@ -40,11 +39,6 @@ from typing import Any, cast
 np_default_dtype = np.float32
 
 log = logging.getLogger(__name__)
-
-
-@functools.cache
-def _log_once(message: str) -> None:
-    log.warning(message)
 
 
 class QuantActBaseHandler(ABC):
@@ -115,7 +109,12 @@ class QuantActBaseHandler(ABC):
         """Position of the thresholds within a quantization step for the rounding
         mode of the Quant node. MultiThreshold counts x >= threshold: FLOOR is
         exact at 1, CEIL at 0 except for inputs exactly on a step, and the other
-        modes round ties up at 0.5."""
+        modes round ties up at 0.5.
+
+        FLOOR's thresholds lie on step multiples, where inputs land whenever the
+        scales of input and output are commensurate. Absorbing the input scale then
+        leaves them a few ulps off the integer grid, which RoundAndClipThresholds
+        tolerates."""
         if self._q_node.op_type != "Quant":
             return 0.5
         q_inst: Any = getCustomOp(self._q_node)  # qonnx Quant op, no type stub
@@ -127,8 +126,8 @@ class QuantActBaseHandler(ABC):
             warnings.warn(f"{name}: CEIL rounding, an input exactly on a step ends one step up.")
             return 0.0
         if mode in ("ROUND", "HALF_EVEN"):
-            # nearly every model has ROUND: logged once, not a Python warning
-            _log_once("Quant with ROUND rounding: the MultiThreshold rounds ties up, not to even.")
+            # nearly every model has ROUND, and ties are rare: debug level only
+            log.debug("%s: ROUND rounding, the MultiThreshold rounds ties up, not to even.", name)
         elif mode == "HALF_UP":
             if q_inst.get_nodeattr("signed"):
                 warnings.warn(
