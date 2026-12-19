@@ -28,7 +28,10 @@
 
 import pytest
 
+import json
+import logging
 import numpy as np
+import os
 from onnx import TensorProto
 from onnx import helper as oh
 from qonnx.core.datatype import DataType
@@ -40,7 +43,10 @@ from qonnx.transformation.infer_shapes import InferShapes
 from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
 
 from finn.builder.build_dataflow_config import DataflowBuildConfig
-from finn.builder.build_dataflow_steps import step_convert_to_hw
+from finn.builder.build_dataflow_steps import (
+    step_convert_to_hw,
+    step_create_dataflow_partition,
+)
 from finn.core.onnx_exec import execute_onnx
 from finn.transformation.fpgadataflow.compile_cppsim import CompileCppSim
 from finn.transformation.fpgadataflow.convert_to_hw_layers import (
@@ -61,7 +67,7 @@ from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.set_fifo_depths import InsertAndSetFIFODepths
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.util import releases
-from finn.util.basic import get_vivado_version
+from finn.util.basic import get_vivado_version, make_build_dir, robust_rmtree
 from finn.util.mlo import mlo_set_select_bits
 from finn_test_helpers import tree_model_test
 
@@ -694,7 +700,10 @@ def test_fpgadataflow_analytical_characterization_elementwise_binary_rtl(
 
 
 @pytest.mark.fpgadataflow
-def test_convert_to_hw_keeps_output_dequant_off_chip(tmp_path):
+def test_convert_to_hw_keeps_output_dequant_off_chip(caplog):
+    """The float Mul that dequantizes the network output stays an ONNX node on the
+    host, and partitioning tells the user so: a warning and report/host_nodes.json
+    name it as the tail after the accelerator."""
     shape = [1, 4, 4, 8]
     inp = oh.make_tensor_value_info("inp", TensorProto.FLOAT, shape)
     outp = oh.make_tensor_value_info("outp", TensorProto.FLOAT, shape)
@@ -711,8 +720,19 @@ def test_convert_to_hw_keeps_output_dequant_off_chip(tmp_path):
     model = model.transform(InferShapes())
     model = model.transform(InferDataTypes())
 
-    cfg = DataflowBuildConfig(output_dir=str(tmp_path), synth_clk_period_ns=5, generate_outputs=[])
+    out_dir = make_build_dir("test_output_dequant_")
+    os.makedirs(out_dir + "/intermediate_models", exist_ok=True)
+    cfg = DataflowBuildConfig(output_dir=out_dir, synth_clk_period_ns=5, generate_outputs=[])
     model = step_convert_to_hw(model, cfg)
     op_types = [n.op_type for n in model.graph.node]
     assert "ElementwiseAdd" in op_types
     assert op_types[-1] == "Mul"
+
+    with caplog.at_level(logging.WARNING, logger="finn.builder.build_dataflow_steps"):
+        step_create_dataflow_partition(model, cfg)
+    with open(out_dir + "/report/host_nodes.json") as f:
+        host = json.load(f)
+    mul = model.graph.node[-1].name
+    assert host == {"head": [], "tail": [{"name": mul, "op_type": "Mul"}]}
+    assert "%s (Mul)" % mul in caplog.text and "after it" in caplog.text
+    robust_rmtree(out_dir)

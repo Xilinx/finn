@@ -51,6 +51,7 @@ import os
 import shutil
 from copy import deepcopy
 from functools import partial
+from onnx import NodeProto
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
@@ -749,6 +750,33 @@ def step_convert_to_hw(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWr
     return model
 
 
+def _report_host_nodes(
+    parent_model: ModelWrapper, sdp_node: NodeProto, cfg: DataflowBuildConfig
+) -> None:
+    """Tell the user which nodes stay outside the accelerator: the nodes of the parent
+    model before (head) and after (tail) its dataflow partition, which the host has to
+    execute around the accelerator (the generated driver runs the accelerator only).
+    Logged as a warning and written to report/host_nodes.json."""
+    nodes = list(parent_model.graph.node)
+    at = nodes.index(sdp_node)
+    host = {
+        part: [{"name": n.name, "op_type": n.op_type} for n in sel]
+        for part, sel in (("head", nodes[:at]), ("tail", nodes[at + 1 :]))
+    }
+    report_dir = cfg.output_dir + "/report"
+    os.makedirs(report_dir, exist_ok=True)
+    with open(report_dir + "/host_nodes.json", "w") as f:
+        json.dump(host, f, indent=2)
+    for part, where in (("head", "before"), ("tail", "after")):
+        if host[part]:
+            log.warning(
+                "%d node(s) stay outside the accelerator and must run on the host %s it: %s",
+                len(host[part]),
+                where,
+                ", ".join("%s (%s)" % (n["name"], n["op_type"]) for n in host[part]),
+            )
+
+
 def step_create_dataflow_partition(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapper:
     """Separate consecutive groups of HWCustomOp nodes into StreamingDataflowPartition
     nodes, which point to a separate ONNX file. Dataflow accelerator synthesis
@@ -761,6 +789,7 @@ def step_create_dataflow_partition(model: ModelWrapper, cfg: DataflowBuildConfig
     )
     sdp_nodes = parent_model.get_nodes_by_op_type("StreamingDataflowPartition")
     assert len(sdp_nodes) == 1, "Only a single StreamingDataflowPartition supported."
+    _report_host_nodes(parent_model, sdp_nodes[0], cfg)
     sdp_node = sdp_nodes[0]
     sdp_node = getCustomOp(sdp_node)
     dataflow_model_filename = sdp_node.get_nodeattr("model")
