@@ -58,6 +58,14 @@ if TYPE_CHECKING:
     from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
 
 
+# Every block in hierarchical utilization reports, also those below Vivado's default
+# of 10 primitives: -hierarchical_min_primitive_count exists from Vivado 2025.1 on, so
+# the Tcl adds it only there (earlier releases reject it as an unknown option).
+_HIER_ALL_BLOCKS = (
+    "{*}[expr {[version -short] >= 2025.1 ? {-hierarchical_min_primitive_count 0} : {}}] "
+)
+
+
 def is_external_input(model: ModelWrapper, node: NodeProto, i: int) -> bool:
     # indicate whether input i of node should be made external
     # True only if input is unconnected and has no initializer
@@ -707,7 +715,7 @@ class CreateStitchedIP(Transformation):
             # every block, also those below Vivado's default of 10 primitives
             tcl.append(
                 "report_utilization -hierarchical -hierarchical_depth 5 "
-                "-hierarchical_min_primitive_count 0 -file %s_partition_util.rpt" % block_name
+                "%s-file %s_partition_util.rpt" % (_HIER_ALL_BLOCKS, block_name)
             )
         # optionally run place & route and extract OOC metrics
         if self.run_pnr:
@@ -735,8 +743,7 @@ class CreateStitchedIP(Transformation):
             tcl.append('report_utilization -file "%s"' % util_rpt_file)
             tcl.append(
                 "report_utilization -hierarchical -hierarchical_depth 5 "
-                '-hierarchical_min_primitive_count 0 -file "%s/ooc_utilization_hier.rpt"'
-                % vivado_stitch_proj_dir
+                '%s-file "%s/ooc_utilization_hier.rpt"' % (_HIER_ALL_BLOCKS, vivado_stitch_proj_dir)
             )
             tcl.append('report_timing_summary -file "%s"' % timing_rpt_file)
             tcl.append('report_power -file "%s"' % power_rpt_file)

@@ -54,6 +54,7 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.util.basic import (
     make_build_dir,
     pynq_part_map,
+    require_vivado_version,
     robust_rmtree,
     vitis_default_platform,
     vitis_part_map,
@@ -252,11 +253,15 @@ def test_fpgadataflow_ipstitch_do_stitch(mem_mode):
     assert ret.get("BRAM_18K", 0) == 0
     assert ret.get("BRAM_36K", 0) == 0
     assert ret["fmax_mhz"] > 100
-    # the per-block reports after synthesis and after routing list every layer
+    # the per-block reports after synthesis and after routing list every layer; Vivado
+    # before 2025.1 has no -hierarchical_min_primitive_count and omits blocks below 10
+    # primitives
+    every_block = require_vivado_version() >= (2025, 1)
     for rpt in ("finn_design_partition_util.rpt", "ooc_utilization_hier.rpt"):
         with open(os.path.join(vivado_stitch_proj_dir, rpt)) as f:
             text = f.read()
-        assert all(node.name in text for node in model.graph.node), rpt
+        if every_block:
+            assert all(node.name in text for node in model.graph.node), rpt
 
     model.save(ip_stitch_model_dir + "/test_fpgadataflow_ip_stitch_%s.onnx" % mem_mode)
 
