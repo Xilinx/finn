@@ -234,29 +234,50 @@ def test_set_folding_unset_options_take_defaults():
     assert tr.two_pass_relaxation is True
 
 
-@pytest.mark.parametrize("part", ["xcvc1902-vsva2197-2MP-e-S", "xczu7ev-ffvc1156-2-e"])
-@pytest.mark.fpgadataflow
-def test_set_folding_crop(part):
-    """A Crop takes the smallest SIMD that meets the target."""
-    ishape = [1, 16, 16, 32]
+def _crop_or_selecttoken(op):
+    """A Gather on the token axis of a [1, 16, 16, 32] (crop) or [1, 16, 32]
+    (scalar index: selecttoken) INT8 tensor, converted to its HW layer."""
+    scalar = op == "selecttoken"
+    ishape = [1, 16, 32] if scalar else [1, 16, 16, 32]
+    indices = np.asarray(5 if scalar else np.arange(1, 15), dtype=np.int64)
     inp = helper.make_tensor_value_info("inp", TensorProto.FLOAT, ishape)
     outp = helper.make_tensor_value_info("outp", TensorProto.FLOAT, None)
-    indices = numpy_helper.from_array(np.arange(1, 15, dtype=np.int64), name="indices")
     gather = helper.make_node("Gather", ["inp", "indices"], ["outp"], axis=1)
-    graph = helper.make_graph([gather], "crop", [inp], [outp], [indices])
+    graph = helper.make_graph(
+        [gather], op, [inp], [outp], [numpy_helper.from_array(indices, name="indices")]
+    )
     model = ModelWrapper(qonnx_make_model(graph), fix_missing_initializer_valueinfo=True)
     model = model.transform(InferShapes())
     model.set_tensor_datatype("inp", DataType["INT8"])
     model.set_tensor_datatype("outp", DataType["INT8"])
+    if scalar:
+        return model.transform(to_hw.InferSelectTokenLayer())
     model = model.transform(to_hw.InferCrop())
-    model = model.transform(SpecializeLayers(part))
+    getCustomOp(model.graph.node[0]).set_nodeattr("preferred_impl_style", op.split("-")[1])
+    return model
+
+
+# the layers SetFolding folds over SIMD that gather tokens: Crop in both
+# implementations and SelectToken (RTL only)
+@pytest.mark.parametrize("op", ["crop-hls", "crop-rtl", "selecttoken"])
+@pytest.mark.fpgadataflow
+def test_set_folding_crop_and_selecttoken(op):
+    """Crop and SelectToken take the smallest SIMD dividing NumChannels that meets
+    the target; an unfolded one would set the second pass's target otherwise."""
+    model = _crop_or_selecttoken(op)
+    model = model.transform(SpecializeLayers("xczu7ev-ffvc1156-2-e"))
     model = model.transform(GiveUniqueNodeNames())
-    assert model.graph.node[0].op_type.startswith("Crop_")
+    expected = {"crop-hls": "Crop_hls", "crop-rtl": "Crop_rtl", "selecttoken": "SelectToken_rtl"}
+    assert model.graph.node[0].op_type == expected[op]
 
     inst = getCustomOp(model.graph.node[0])
     target_cycles = inst.get_exp_cycles() // 4
     model = model.transform(SetFolding(target_cycles_per_frame=target_cycles))
     inst = getCustomOp(model.graph.node[0])
     simd = inst.get_nodeattr("SIMD")
-    assert simd > 1 and ishape[-1] % simd == 0
-    assert inst.get_exp_cycles() < target_cycles
+    channels = inst.get_nodeattr("NumChannels")
+    assert channels % simd == 0 and inst.get_exp_cycles() < target_cycles
+    # the next smaller divisor misses the target
+    smaller = [d for d in range(1, simd) if channels % d == 0]
+    inst.set_nodeattr("SIMD", smaller[-1])
+    assert inst.get_exp_cycles() >= target_cycles

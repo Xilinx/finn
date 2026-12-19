@@ -213,6 +213,7 @@ class SetFolding(Transformation):
         simd_ops = [
             "Crop_hls",
             "Crop_rtl",
+            "SelectToken_rtl",
             "StreamingSplit_hls",
             "StreamingConcat_hls",
             "LayerNorm_rtl",
