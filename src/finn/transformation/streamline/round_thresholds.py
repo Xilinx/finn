@@ -106,6 +106,8 @@ def shift_output_bias(node: NodeProto, num_always: int) -> None:
 class RoundAndClipThresholds(Transformation):
     """For MultiThreshold and Thresholding nodes operating on integer inputs/accumulators,
     round up (ceil) threshold values to the nearest integer and clip to valid range.
+    Thresholds within 4 float32 ulps of an input value are taken as that value, the
+    float rounding error of absorbed scales.
     Type-casts thresholds (back) to the float32 container type (this is separate from the
     quantization annotation). Runs InferDataTypes() afterward to propagate any changes to the
     quantization data types."""
@@ -146,7 +148,16 @@ class RoundAndClipThresholds(Transformation):
                 #   See for example: np.ceil(np.float32(16777217)) == 16777216
                 step = dtype.scale_factor() if isinstance(dtype, FixedPointType) else 1
                 never = dtype.max() + step
-                new_thresholds = np.clip(np.ceil(thresholds / step) * step, dtype.min(), never)
+                # A threshold within a few float32 ulps of a value of the type is
+                # that value: absorbing a scale computes, e.g., 7 * 0.7 / 0.7 as
+                # 7.0000005, which ceil would move a whole step up.
+                scaled = thresholds / step
+                nearest = np.round(scaled)
+                on_grid = np.abs(scaled - nearest) <= 4 * np.spacing(
+                    np.abs(scaled).astype(np.float32)
+                )
+                new_thresholds = np.where(on_grid, nearest, np.ceil(scaled))
+                new_thresholds = np.clip(new_thresholds * step, dtype.min(), never)
                 runtime = op_type.startswith("Thresholding") and (
                     getCustomOp(node).get_nodeattr("runtime_writeable_weights")
                     or getCustomOp(node).get_nodeattr("mlo_max_iter")
