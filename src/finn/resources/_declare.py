@@ -51,6 +51,13 @@ class Resource:
     package: Optional[str] = None
     subdir: Optional[str] = None
     into: Optional[str] = None
+    # The directory inside the resource that serves a kind, where it is not the
+    # resource's own: (kind, relative path) pairs, from a kind table.
+    roots: tuple[tuple[str, str], ...] = ()
+
+    def root(self, kind: str) -> str:
+        """The directory inside the resource that serves a kind ('' for its own)."""
+        return dict(self.roots).get(kind, "")
 
     @property
     def env(self) -> str:
@@ -95,15 +102,22 @@ def _resource(name: str, fields: object, origin: Union[str, Path]) -> Resource:
     if unknown:
         fail("field-unknown", f"unknown field(s) {', '.join(sorted(unknown))}")
     for key, value in fields.items():
-        expected = bool if key == "redistributable" else list if key == "kind" else str
-        items = value if key == "kind" and isinstance(value, list) else []
-        if not isinstance(value, expected) or not all(isinstance(i, str) and i for i in items):
+        if key == "kind":
+            # A list of kinds, or a table of kinds and the directories that serve them.
+            items = [*value, *value.values()] if isinstance(value, dict) else value
+            if not isinstance(value, (list, dict)) or not all(
+                isinstance(i, str) and i for i in items
+            ):
+                fail("field-type-invalid", "kind must be a list, or a table of directories")
+            continue
+        expected = bool if key == "redistributable" else str
+        if not isinstance(value, expected):
             fail("field-type-invalid", f"{key} must be a {expected.__name__}")
-    for key in ("subdir", "into"):
-        if key in fields:
-            path = PurePosixPath(fields[key])
-            if not fields[key] or path.is_absolute() or ".." in path.parts:
-                fail("path-not-relative", f"{key} must be a relative path inside the source")
+    roots = fields["kind"] if isinstance(fields.get("kind"), dict) else {}
+    paths = {key: fields[key] for key in ("subdir", "into") if key in fields}
+    for key, path in [*paths.items(), *((f"kind {k}", v) for k, v in roots.items())]:
+        if not path or PurePosixPath(path).is_absolute() or ".." in PurePosixPath(path).parts:
+            fail("path-not-relative", f"{key} must be a relative path inside the source")
     if "package" in fields:
         if not _MODULE.fullmatch(fields["package"]):
             fail("package-invalid", "package is an importable module; a directory in it is subdir")
@@ -124,6 +138,7 @@ def _resource(name: str, fields: object, origin: Union[str, Path]) -> Resource:
     return Resource(
         name=name,
         origin=str(origin),
+        roots=tuple(roots.items()),
         # the field types were checked above
         **{  # type: ignore[arg-type]
             key: tuple(value) if key == "kind" else value for key, value in fields.items()
