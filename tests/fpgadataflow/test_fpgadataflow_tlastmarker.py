@@ -11,10 +11,12 @@ from qonnx.transformation.general import GiveUniqueNodeNames
 from qonnx.util.basic import qonnx_make_model
 
 from finn import xsi as finnxsi
+from finn.transformation.fpgadataflow.create_stitched_ip import CreateStitchedIP
 from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.util.basic import pynq_part_map
+from finn.util.vivado import parse_ooc_synth_results
 
 test_fpga_part = pynq_part_map["AUP-ZU3_8GB"]
 test_synth_clk_period_ns = 10
@@ -129,3 +131,46 @@ def test_fpgadataflow_tlastmarker_rtl_execute_passthrough(exec_mode):
     context = {"inp": x}
     inst.execute_node(context, model.graph)
     assert np.array_equal(context["outp"], x)
+
+
+@pytest.mark.fpgadataflow
+def test_fpgadataflow_tlastmarker_rtl_lut_estimate():
+    """Inserting TLAST costs a counter growing with NumIters; a constant TLAST
+    and stripping it cost nothing (HWCustomOp's default is 0 for all)."""
+    luts = {
+        (n, d): getCustomOp(make_tlastmarker_modelwrapper(n, d, 32).graph.node[0]).lut_estimation(
+            test_fpga_part
+        )
+        for n, d in [(1, "out"), (64, "out"), (1000, "out"), (64, "in")]
+    }
+    assert luts[(1, "out")] == luts[(64, "in")] == 0
+    assert 0 < luts[(64, "out")] < luts[(1000, "out")]
+
+
+#: NumIters, StreamWidth, Direction; the counter is read off the RTL, its LUT
+#: per bit checked on the first three, the last two are unseen
+TLASTMARKER_RES_CASES = {
+    "n64": (64, 32, "out"),
+    "n5": (5, 64, "out"),
+    "n1000": (1000, 8, "out"),
+    "n300": (300, 16, "out"),
+    "n100000": (100000, 24, "out"),
+}
+
+
+@pytest.mark.parametrize("name", TLASTMARKER_RES_CASES)
+@pytest.mark.fpgadataflow
+@pytest.mark.vivado
+@pytest.mark.slow
+def test_fpgadataflow_tlastmarker_rtl_lut_estimate_against_synthesis(name):
+    """The LUT estimate within 30 % or, for these counters of a few LUTs, 3 LUTs
+    of out-of-context place and route of the layer alone."""
+    num_iters, stream_width, direction = TLASTMARKER_RES_CASES[name]
+    model = make_tlastmarker_modelwrapper(num_iters, direction, stream_width)
+    est = getCustomOp(model.graph.node[0]).lut_estimation(test_fpga_part)
+    model = model.transform(PrepareIP(test_fpga_part, test_synth_clk_period_ns))
+    model = model.transform(
+        CreateStitchedIP(test_fpga_part, test_synth_clk_period_ns, run_pnr=True)
+    )
+    syn = parse_ooc_synth_results(model.get_metadata_prop("vivado_stitch_proj"))["LUT"]
+    assert abs(est - syn) <= max(3, 0.3 * syn), (est, syn)
