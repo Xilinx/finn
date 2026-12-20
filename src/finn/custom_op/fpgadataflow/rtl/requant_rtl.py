@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from onnx import GraphProto, NodeProto
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.util.basic import roundup_to_integer_multiple
-from typing import TYPE_CHECKING, Any, SupportsInt
+from typing import TYPE_CHECKING, Any, SupportsInt, cast
 
 from finn.custom_op.fpgadataflow.requant import Requant
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
@@ -111,6 +111,14 @@ class Requant_rtl(Requant, RTLBackend):
         intf_names["axilite"] = []
         intf_names["ap_none"] = []
         return intf_names
+
+    def dsp_estimation(self, fpgapart: str) -> int:
+        """A DSP slice per PE lane, in every mem_mode: the multiply-add of
+        requant.sv on the part's DSP48/DSP58 for integer input, the DSPFP32 of
+        fmaf for FLOAT32 input. The estimate sees no parameters: Vivado may
+        build the product in the fabric for a scale it can shift by (a
+        per-tensor power of two)."""
+        return cast(int, self.get_nodeattr("PE"))
 
     def _dsp_version(self, fpgapart: str | None = None) -> int:
         """The DSP version (requant.sv's VERSION) of this node's DSP block,

@@ -51,6 +51,7 @@ from finn.transformation.general import ApplyConfig
 from finn.util.basic import get_watchdog_timeout_cycles, make_build_dir, robust_rmtree
 from finn.util.config import extract_model_config_consolidate_shuffles
 from finn.util.data_packing import npy_to_rtlsim_input, rtlsim_output_to_npy
+from finn.util.vivado import parse_ooc_synth_results
 from finn_test_helpers import (
     assert_hls_ii,
     assert_midstream_reset,
@@ -1407,3 +1408,88 @@ def test_shuffle_set_folding_simd():
     stages = [getCustomOp(n) for n in model.graph.node]
     assert [s.get_nodeattr("SIMD") for s in stages] == [2, 2, 2]
     assert exp_cycles == max(s.get_exp_cycles() for s in stages)
+
+
+def make_inner_shuffle_rtl_modelwrapper(rows: int, cols: int, simd: int, dt: str) -> ModelWrapper:
+    """A graph holding one InnerShuffle_rtl node transposing [1, rows, cols]."""
+    node = helper.make_node(
+        "InnerShuffle_rtl",
+        ["inp"],
+        ["outp"],
+        domain="finn.custom_op.fpgadataflow.rtl",
+        backend="fpgadataflow",
+        data_type=dt,
+        in_shape=[1, rows, cols],
+        transpose_in_shape=[1, rows, cols],
+        SIMD=simd,
+    )
+    graph = helper.make_graph(
+        [node],
+        "inner_shuffle_graph",
+        [helper.make_tensor_value_info("inp", TensorProto.FLOAT, [1, rows, cols])],
+        [helper.make_tensor_value_info("outp", TensorProto.FLOAT, [1, cols, rows])],
+    )
+    model = ModelWrapper(qonnx_make_model(graph, producer_name="inner-shuffle-model"))
+    model.set_tensor_datatype("inp", DataType[dt])
+    model.set_tensor_datatype("outp", DataType[dt])
+    return model.transform(GiveUniqueNodeNames())
+
+
+@pytest.mark.fpgadataflow
+def test_inner_shuffle_rtl_res_estimate():
+    """InnerShuffle_rtl estimates its buffer (one memory, or a bank per SIMD
+    lane) and LUTs growing with SIMD (HWCustomOp's defaults are 0)."""
+    est = []
+    for simd in (1, 4, 16):
+        inst = getCustomOp(make_inner_shuffle_rtl_modelwrapper(64, 64, simd, "INT8").graph.node[0])
+        est.append((inst.lut_estimation(test_fpga_part), inst.bram_estimation(test_fpga_part)))
+    assert all(bram > 0 for _, bram in est)
+    assert 0 < est[0][0] < est[1][0] < est[2][0]
+
+
+#: rows, cols, SIMD, data type, part; the estimate's LUT constants were fitted
+#: on the first nine, the last four are unseen
+INNER_SHUFFLE_RES_CASES = {
+    "64x64_simd4": (64, 64, 4, "INT8", test_fpga_part),
+    "32x128_simd1": (32, 128, 1, "INT8", test_fpga_part),
+    "128x128_simd8": (128, 128, 8, "INT8", test_fpga_part),
+    "16x384_simd16": (16, 384, 16, "INT4", test_fpga_part),
+    "64x256_simd32": (64, 256, 32, "INT8", test_fpga_part),
+    "48x96_simd4": (48, 96, 4, "INT8", test_fpga_part),
+    "256x32_simd8": (256, 32, 8, "INT4", test_fpga_part),
+    "32x64_simd16": (32, 64, 16, "INT8", test_fpga_part),
+    "64x64_simd4_zynqmp": (64, 64, 4, "INT8", "xczu7ev-ffvc1156-2-e"),
+    "64x32_simd2": (64, 32, 2, "INT8", test_fpga_part),
+    "128x64_simd4": (128, 64, 4, "INT4", test_fpga_part),
+    "64x64_simd8": (64, 64, 8, "INT16", test_fpga_part),
+    "128x32_simd16_zynqmp": (128, 32, 16, "INT8", "xczu7ev-ffvc1156-2-e"),
+}
+
+
+@pytest.mark.parametrize("name", INNER_SHUFFLE_RES_CASES)
+@pytest.mark.fpgadataflow
+@pytest.mark.vivado
+@pytest.mark.slow
+def test_inner_shuffle_rtl_res_estimate_against_synthesis(name):
+    """The estimates against out-of-context place and route of the layer alone:
+    BRAM within one block or 10 %, URAM exact, LUTs within 30 %, the tolerances
+    test_dotprod_res_estimate applies to DotProd."""
+    rows, cols, simd, dt, part = INNER_SHUFFLE_RES_CASES[name]
+    model = make_inner_shuffle_rtl_modelwrapper(rows, cols, simd, dt)
+    inst = getCustomOp(model.graph.node[0])
+    est = {
+        "LUT": inst.lut_estimation(part),
+        "BRAM_18K": inst.bram_estimation(part),
+        "URAM": inst.uram_estimation(part),
+    }
+    model = model.transform(PrepareIP(part, test_synth_clk_period_ns))
+    model = model.transform(CreateStitchedIP(part, test_synth_clk_period_ns, run_pnr=True))
+    ret = parse_ooc_synth_results(model.get_metadata_prop("vivado_stitch_proj"))
+    syn = {
+        "LUT": ret["LUT"],
+        "BRAM_18K": ret.get("BRAM_18K", 0) + 2 * ret.get("BRAM_36K", 0),
+        "URAM": ret.get("URAM", 0),
+    }
+    assert abs(est["BRAM_18K"] - syn["BRAM_18K"]) <= max(1, 0.1 * syn["BRAM_18K"]), (est, syn)
+    assert est["URAM"] == syn["URAM"], (est, syn)
+    assert abs(est["LUT"] - syn["LUT"]) <= 0.3 * syn["LUT"], (est, syn)

@@ -19,6 +19,9 @@ import numpy as np
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+from finn.util.input_gen import input_gen_buffer_depth
+from finn.util.resource_models import resolve_memory_style
+
 DIGITS = ("r", "ml", "qr", "hs")  # PHASE bits 0..3 of the RTL
 
 
@@ -413,3 +416,18 @@ def generics(spec: Spec, addr_reg: bool | None = None) -> dict[str, int]:
         "ADDR_REG": int(addr_reg),
         "CAP": stall_free_cap(spec, addr_reg),
     }
+
+
+def input_gen_memories(spec: Spec, width: int) -> list[tuple[int, int, str]]:
+    """(depth, width) of the memories of an input_gen over atoms of width
+    bits: one buffer of the stall-free depth, or with several taps or input
+    atoms per beat NB banks holding the capacity CAP."""
+    if spec.b == 1 and spec.i == 1:
+        dims = [n for n, _ in spec.seq]
+        coefs = [c for _, c in spec.seq]
+        depth = input_gen_buffer_depth(spec.fm, dims, coefs)
+        return [(depth, width, resolve_memory_style(depth, width, "auto"))]
+    g = generics(spec)
+    rows = (-(-g["CAP"] // (g["K"] * g["NB"])) + 1) * g["K"]
+    depth = 1 << max(rows - 1, 0).bit_length()
+    return [(depth, width, resolve_memory_style(depth, width, "auto"))] * g["NB"]

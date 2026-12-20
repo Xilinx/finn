@@ -36,6 +36,7 @@ from finn.transformation.fpgadataflow.set_fifo_depths import InsertAndSetFIFODep
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import expected_release
+from finn.util.vivado import parse_ooc_synth_results
 from finn_test_helpers import assert_midstream_reset, tree_model_test
 
 test_fpga_part: str = "xcvc1902-vsva2197-2MP-e-S"
@@ -297,3 +298,70 @@ def test_fpgadataflow_analytical_characterization_softmax(config):
         volume_const,
         length_const,
     ), "characterized TAV does not match RTLsim'd one!"
+
+
+def make_softmax_rtl_modelwrapper(n, simd, idt):
+    """A graph holding one HWSoftmax_rtl node over vectors of n elements."""
+    model = make_softmax_modelwrapper([1, 16, n], simd, DataType[idt])
+    getCustomOp(model.graph.node[0]).set_nodeattr("preferred_impl_style", "rtl")
+    model = model.transform(SpecializeLayers(test_fpga_part))
+    assert model.graph.node[0].op_type == "HWSoftmax_rtl"
+    return model.transform(GiveUniqueNodeNames())
+
+
+@pytest.mark.fpgadataflow
+def test_fpgadataflow_hwsoftmax_rtl_res_estimate():
+    """HWSoftmax_rtl estimates its DSPFP32 slices and LUTs, more for a higher
+    SIMD (HWCustomOp's defaults are 0)."""
+    est = []
+    for simd in (1, 4):
+        inst = getCustomOp(make_softmax_rtl_modelwrapper(64, simd, "INT8").graph.node[0])
+        est.append((inst.dsp_estimation(test_fpga_part), inst.lut_estimation(test_fpga_part)))
+    assert [dsp for dsp, _ in est] == [10, 22]
+    assert 0 < est[0][1] < est[1][1]
+
+
+#: N, SIMD, input type; the LUT constants were fitted on the first five, the
+#: last four are unseen
+SOFTMAX_RES_CASES = {
+    "64_1_int8": (64, 1, "INT8"),
+    "64_4_int8": (64, 4, "INT8"),
+    "384_8_float": (384, 8, "FLOAT32"),
+    "128_2_uint4": (128, 2, "UINT4"),
+    "1024_16_float": (1024, 16, "FLOAT32"),
+    "256_4_int8": (256, 4, "INT8"),
+    "768_12_float": (768, 12, "FLOAT32"),
+    "32_1_uint8": (32, 1, "UINT8"),
+    "4096_8_float": (4096, 8, "FLOAT32"),
+}
+
+
+@pytest.mark.parametrize("name", SOFTMAX_RES_CASES)
+@pytest.mark.fpgadataflow
+@pytest.mark.vivado
+@pytest.mark.slow
+def test_fpgadataflow_hwsoftmax_rtl_res_estimate_against_synthesis(name):
+    """The estimates against out-of-context place and route of the layer alone:
+    DSPs exact, BRAM within one block or 10 %, URAM exact, LUTs within 30 %, the
+    tolerances test_dotprod_res_estimate applies to DotProd."""
+    model = make_softmax_rtl_modelwrapper(*SOFTMAX_RES_CASES[name])
+    inst = getCustomOp(model.graph.node[0])
+    est = {
+        "DSP": inst.dsp_estimation(test_fpga_part),
+        "BRAM_18K": inst.bram_estimation(test_fpga_part),
+        "URAM": inst.uram_estimation(test_fpga_part),
+        "LUT": inst.lut_estimation(test_fpga_part),
+    }
+    model = model.transform(PrepareIP(test_fpga_part, target_clk_ns))
+    model = model.transform(CreateStitchedIP(test_fpga_part, target_clk_ns, run_pnr=True))
+    ret = parse_ooc_synth_results(model.get_metadata_prop("vivado_stitch_proj"))
+    syn = {
+        "DSP": ret.get("DSP", 0),
+        "BRAM_18K": ret.get("BRAM_18K", 0) + 2 * ret.get("BRAM_36K", 0),
+        "URAM": ret.get("URAM", 0),
+        "LUT": ret["LUT"],
+    }
+    assert est["DSP"] == syn["DSP"], (est, syn)
+    assert abs(est["BRAM_18K"] - syn["BRAM_18K"]) <= max(1, 0.1 * syn["BRAM_18K"]), (est, syn)
+    assert est["URAM"] == syn["URAM"], (est, syn)
+    assert abs(est["LUT"] - syn["LUT"]) <= 0.3 * syn["LUT"], (est, syn)

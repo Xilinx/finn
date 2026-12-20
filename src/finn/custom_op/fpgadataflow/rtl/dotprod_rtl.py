@@ -42,10 +42,8 @@ from finn.util.basic import (
     tcl_list,
 )
 from finn.util.dotp_lowering import Border, FcLowering, Nest, make_nest
-from finn.util.input_gen import input_gen_buffer_depth
-from finn.util.resource_models import resolve_memory_style
 from finn.util.rtl_wrapper import Bits, Clk2x, Stream, Value, WrapperSpec, byte_width
-from finn.util.taps import Spec, generics
+from finn.util.taps import Spec, generics, input_gen_memories
 from finn.util.window import Window
 
 if TYPE_CHECKING:
@@ -174,21 +172,6 @@ def _split_mux_luts(r: int, bits: int) -> int:
     if r == 2:
         return (bits + 1) // 2
     return bits * -(-r // 4)
-
-
-def _input_gen_memories(spec: Spec, width: int) -> list[tuple[int, int, str]]:
-    """(depth, width) of the memories of an input_gen over atoms of width
-    bits: one buffer of the stall-free depth, or with several taps or input
-    atoms per beat NB banks holding the capacity CAP."""
-    if spec.b == 1 and spec.i == 1:
-        dims = [n for n, _ in spec.seq]
-        coefs = [c for _, c in spec.seq]
-        depth = input_gen_buffer_depth(spec.fm, dims, coefs)
-        return [(depth, width, resolve_memory_style(depth, width, "auto"))]
-    g = generics(spec)
-    rows = (-(-g["CAP"] // (g["K"] * g["NB"])) + 1) * g["K"]
-    depth = 1 << max(rows - 1, 0).bit_length()
-    return [(depth, width, resolve_memory_style(depth, width, "auto"))] * g["NB"]
 
 
 def _strip(levels: list[tuple[int, int]]) -> tuple[list[int], list[int]]:
@@ -636,11 +619,11 @@ class DotProd_rtl(DotProd, RTLBackend):
         else:
             nest, _, par = self._read_nest()
             spec = Spec(nest.fm_size, 1, nest.seq(), tuple(par))
-            mems = _input_gen_memories(spec, e)
+            mems = input_gen_memories(spec, e)
         reorder, ri = self._reorder()
         if reorder is not None:
             out = self.get_nodeattr("PE") * self.get_output_datatype().bitwidth()
-            mems += _input_gen_memories(Spec(reorder.fm_size, ri, reorder.seq()), out)
+            mems += input_gen_memories(Spec(reorder.fm_size, ri, reorder.seq()), out)
         return mems
 
     def get_compute_luts(self, fpgapart: str) -> int:

@@ -30,6 +30,7 @@ from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.set_fifo_depths import InsertAndSetFIFODepths
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
+from finn.util.vivado import parse_ooc_synth_results
 from finn_test_helpers import tree_model_test
 
 # Versal part for RTL elementwise support
@@ -332,3 +333,89 @@ def test_elementwise_rtl_backend_selection(
     assert (
         model.graph.node[0].op_type == f"{op_type}_{expected_backend}"
     ), f"Scenario '{scenario}': expected {expected_backend}, got {model.graph.node[0].op_type}"
+
+
+def make_elementwise_rtl_modelwrapper(op_type, lhs_dtype, rhs_dtype, lhs_shape, rhs_shape, pe):
+    """A graph holding one ElementwiseBinary_rtl node; an rhs of another shape
+    than lhs is a constant, broadcast to it."""
+    model = create_elementwise_model(op_type, lhs_dtype, rhs_dtype, lhs_shape, rhs_shape)
+    if lhs_shape != rhs_shape:
+        model.set_initializer("in_y", gen_finn_dt_tensor(DataType[rhs_dtype], rhs_shape))
+    model = model.transform(InferElementwiseBinaryOperation())
+    model = model.transform(MinimizeAccumulatorWidth())
+    getCustomOp(model.graph.node[0]).set_nodeattr("PE", pe)
+    model = model.transform(SpecializeLayers(VERSAL_PART))
+    assert model.graph.node[0].op_type == op_type + "_rtl"
+    return model.transform(GiveUniqueNodeNames())
+
+
+@pytest.mark.fpgadataflow
+def test_elementwise_rtl_res_estimate():
+    """ElementwiseBinary_rtl estimates a DSP and LUTs per PE (HWCustomOp's
+    defaults are 0), and its constant in LUTRAM where Vivado leaves it there."""
+    est = []
+    for pe in (2, 8):
+        model = make_elementwise_rtl_modelwrapper(
+            "ElementwiseAdd", "FLOAT32", "FLOAT32", [16, 64], [64], pe
+        )
+        inst = getCustomOp(model.graph.node[0])
+        est.append((inst.dsp_estimation(VERSAL_PART), inst.lut_estimation(VERSAL_PART)))
+        assert inst.bram_estimation(VERSAL_PART) == 0
+    assert [dsp for dsp, _ in est] == [2, 8]
+    assert 0 < est[0][1] < est[1][1]
+
+
+#: operation, lhs and rhs type, lhs and rhs shape (a constant rhs where they
+#: differ), PE; the LUT constants were fitted on the first thirteen, the last
+#: five are unseen
+ELEMENTWISE_RTL_RES_CASES = {
+    "add_ff_const_pe4": ("ElementwiseAdd", "FLOAT32", "FLOAT32", [128, 384], [384], 4),
+    "mul_if_const_pe8": ("ElementwiseMul", "INT8", "FLOAT32", [128, 384], [384], 8),
+    "add_ff_pe2": ("ElementwiseAdd", "FLOAT32", "FLOAT32", [16, 64], [16, 64], 2),
+    "mul_ff_pe16": ("ElementwiseMul", "FLOAT32", "FLOAT32", [16, 64], [16, 64], 16),
+    "sub_if_const_pe1": ("ElementwiseSub", "INT16", "FLOAT32", [64, 32], [1, 32], 1),
+    "mul_ff_const_pe8": ("ElementwiseMul", "FLOAT32", "FLOAT32", [64, 1024], [1024], 8),
+    "add_if_pe4": ("ElementwiseAdd", "INT4", "FLOAT32", [32, 64], [32, 64], 4),
+    "sub_ff_replay_pe4": ("ElementwiseSub", "FLOAT32", "FLOAT32", [8, 16, 64], [8, 1, 64], 4),
+    "add_ff_const_pe32": ("ElementwiseAdd", "FLOAT32", "FLOAT32", [64, 256], [256], 32),
+    "mul_if_const_pe2": ("ElementwiseMul", "INT16", "FLOAT32", [32, 128], [128], 2),
+    "add_ff_const_pe2": ("ElementwiseAdd", "FLOAT32", "FLOAT32", [16, 512], [512], 2),
+    "sub_if_pe8": ("ElementwiseSub", "INT6", "FLOAT32", [16, 64], [16, 64], 8),
+    "add_ff_replay_pe2": ("ElementwiseAdd", "FLOAT32", "FLOAT32", [4, 8, 32], [4, 1, 32], 2),
+    "mul_if_const_pe4": ("ElementwiseMul", "INT12", "FLOAT32", [32, 256], [256], 4),
+    "add_if_pe2": ("ElementwiseAdd", "UINT5", "FLOAT32", [8, 32], [8, 32], 2),
+    "sub_ff_const_pe16": ("ElementwiseSub", "FLOAT32", "FLOAT32", [32, 512], [512], 16),
+    "mul_ff_replay_pe8": ("ElementwiseMul", "FLOAT32", "FLOAT32", [4, 16, 64], [4, 1, 64], 8),
+    "add_if_pe1": ("ElementwiseAdd", "INT8", "FLOAT32", [16, 32], [16, 32], 1),
+}
+
+
+@pytest.mark.parametrize("name", ELEMENTWISE_RTL_RES_CASES)
+@pytest.mark.fpgadataflow
+@pytest.mark.vivado
+@pytest.mark.slow
+def test_elementwise_rtl_res_estimate_against_synthesis(name):
+    """The estimates against out-of-context place and route of the layer alone:
+    DSPs exact, BRAM within one block or 10 %, URAM exact, LUTs within 30 %, the
+    tolerances test_dotprod_res_estimate applies to DotProd."""
+    model = make_elementwise_rtl_modelwrapper(*ELEMENTWISE_RTL_RES_CASES[name])
+    inst = getCustomOp(model.graph.node[0])
+    est = {
+        "DSP": inst.dsp_estimation(VERSAL_PART),
+        "BRAM_18K": inst.bram_estimation(VERSAL_PART),
+        "URAM": inst.uram_estimation(VERSAL_PART),
+        "LUT": inst.lut_estimation(VERSAL_PART),
+    }
+    model = model.transform(PrepareIP(VERSAL_PART, 5))
+    model = model.transform(CreateStitchedIP(VERSAL_PART, 5, run_pnr=True))
+    ret = parse_ooc_synth_results(model.get_metadata_prop("vivado_stitch_proj"))
+    syn = {
+        "DSP": ret.get("DSP", 0),
+        "BRAM_18K": ret.get("BRAM_18K", 0) + 2 * ret.get("BRAM_36K", 0),
+        "URAM": ret.get("URAM", 0),
+        "LUT": ret["LUT"],
+    }
+    assert est["DSP"] == syn["DSP"], (est, syn)
+    assert abs(est["BRAM_18K"] - syn["BRAM_18K"]) <= max(1, 0.1 * syn["BRAM_18K"]), (est, syn)
+    assert est["URAM"] == syn["URAM"], (est, syn)
+    assert abs(est["LUT"] - syn["LUT"]) <= 0.3 * syn["LUT"], (est, syn)
