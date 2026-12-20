@@ -32,3 +32,19 @@ def test_utilization_report_dsp_total(family, dsp, tmp_path):
     report = tmp_path / "ooc_utilization.rpt"
     report.write_text(DSP_SECTIONS[family])
     assert _parse_vivado_utilization_report(str(report))["DSP"] == dsp
+
+
+@pytest.mark.util
+def test_utilization_report_versal_ramb18(tmp_path):
+    """Versal marks its RAMB18E5 row with an asterisk (two count as one Block RAM
+    tile); the RAMB18 count reads through it."""
+    report = tmp_path / "ooc_utilization.rpt"
+    report.write_text(
+        """\
+| Block RAM Tile           |    2 |     0 |          0 |       967 |  0.21 |
+|   RAMB36E5               |    0 |     0 |          0 |       967 |  0.00 |
+|   RAMB18E5*              |    4 |     0 |          0 |      1934 |  0.21 |
+"""
+    )
+    res = _parse_vivado_utilization_report(str(report))
+    assert (res["BRAM_18K"], res["BRAM_36K"]) == (4, 0)
