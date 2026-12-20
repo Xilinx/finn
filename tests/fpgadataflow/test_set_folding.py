@@ -174,6 +174,36 @@ def test_set_folding(target_fps, platform):
     ), "Folding target not met"
 
 
+# target cycles per frame, each landing between two foldings of the layers
+@pytest.mark.parametrize("target", [5000, 700, 90])
+@pytest.mark.fpgadataflow
+def test_set_folding_meets_target_exactly(target):
+    """A layer meets the target at exactly the target's cycles: folding again
+    to the cycles a folding reached keeps that folding, rather than taking the
+    next step of parallelism."""
+    model = make_multi_fclayer_model(128, DataType["INT4"], DataType["INT2"], DataType["INT16"], 2)
+    model = model.transform(GiveUniqueNodeNames())
+
+    def fold(cycles):
+        folded = model.transform(SetFolding(cycles, two_pass_relaxation=False))
+        exp = folded.analysis(exp_cycles_per_layer)
+        foldings = {}
+        for n in folded.graph.node:
+            inst = getCustomOp(n)
+            attrs = [a for a in ("PE", "SIMD") if a in inst.get_nodeattr_types()]
+            foldings[n.name] = {a: inst.get_nodeattr(a) for a in attrs}
+        return exp, foldings
+
+    exp, foldings = fold(target)
+    for name, cycles in exp.items():
+        assert cycles <= target, name
+    # every layer's own cycles as the target keep its folding
+    for name, cycles in exp.items():
+        exp_again, foldings_again = fold(cycles)
+        assert foldings_again[name] == foldings[name], (name, cycles)
+        assert exp_again[name] == cycles, name
+
+
 # Versal: RTL Requant/ElementwiseMul/HWSoftmax, Zynq UltraScale+: HLS variants
 @pytest.mark.parametrize("part", ["xcvc1902-vsva2197-2MP-e-S", "xczu7ev-ffvc1156-2-e"])
 @pytest.mark.fpgadataflow
