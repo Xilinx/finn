@@ -31,6 +31,7 @@ import glob
 import numpy as np
 import os
 import re
+import subprocess
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
@@ -366,6 +367,13 @@ class HLSBackend(ABC, BackendHost):
             exp_shape = self.get_normal_output_shape(o)
             context[outp] = output.reshape(exp_shape)
 
+    def cppsim_timeout(self) -> float:
+        """Seconds the cppsim executable may run before it counts as stalled: 10
+        minutes plus a millisecond per expected cycle, orders of magnitude above
+        a C simulation's speed. A kernel that deadlocks inside its layer
+        function never returns to the timeout of the free-running template."""
+        return 600.0 + 1e-3 * max(self.get_exp_cycles(), 0)
+
     def exec_precompiled_singlenode_model(self) -> None:
         """Executes precompiled executable."""
         executable_path = self.get_nodeattr("executable_path")
@@ -376,11 +384,19 @@ Found no executable for this node, did you run the codegen and
 compilation transformations?
             """
             )
-        run_tool(
-            [executable_path],
-            cwd=os.getcwd(),
-            replay=os.path.join(self.get_nodeattr("code_gen_dir_cppsim"), "execute.sh"),
-        )
+        timeout = self.cppsim_timeout()
+        try:
+            run_tool(
+                [executable_path],
+                cwd=os.getcwd(),
+                timeout=timeout,
+                replay=os.path.join(self.get_nodeattr("code_gen_dir_cppsim"), "execute.sh"),
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(
+                f"{self.onnx_node.name}: cppsim did not finish within {timeout:.0f} s "
+                "(deadlock?), killed"
+            ) from exc
 
     def fold_input_for_npy(self, inp_val: np.ndarray, ind: int) -> np.ndarray:
         """Lay an input tensor out into the folded shape written to the npy that
