@@ -152,7 +152,11 @@ def test_brevitas_float_avg_pool_to_hw(out_bit_width):
     for step in [step_qonnx_to_finn, step_tidy_up, step_streamline, step_convert_to_hw]:
         model = step(model, cfg)
     op_types = [n.op_type for n in model.graph.node]
-    assert "Pool" in op_types and "AveragePool" not in op_types and "Mul" not in op_types
+    assert "Pool" in op_types and "AveragePool" not in op_types
+    # the divisor leaves no Mul: one may only be the float output dequantization,
+    # which step_convert_to_hw keeps off-chip
+    outputs = {o.name for o in model.graph.output}
+    assert all(n.output[0] in outputs for n in model.graph.node if n.op_type == "Mul")
     for _ in range(5):
         x = gen_finn_dt_tensor(DataType["FLOAT32"], (1, 8, 7, 3))
         y_ref = oxe.execute_onnx(ref, {ref.get_first_global_in(): x})[ref.get_first_global_out()]
