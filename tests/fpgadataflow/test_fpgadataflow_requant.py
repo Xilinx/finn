@@ -67,6 +67,7 @@ from finn.transformation.streamline.absorb import AbsorbScalarBiasIntoMultiThres
 from finn.util import finnlib, memstream
 from finn.util.basic import get_dsp_block, make_build_dir, pynq_part_map
 from finn.util.rtl_wrapper import file_names
+from finn.util.vivado import parse_ooc_synth_results
 from finn_test_helpers import assert_midstream_reset, tree_model_test
 
 test_pynq_board = "ZCU104"
@@ -1087,3 +1088,80 @@ def test_infer_requant_warns_on_non_uniform_thresholds():
     assert model.graph.node[0].op_type == "MultiThreshold"
     model = make_model().transform(InferRequantLayer(ulp_tol=1 << 20))
     assert model.graph.node[0].op_type == "Requant"
+
+
+@pytest.mark.fpgadataflow
+def test_requant_rtl_dsp_estimate():
+    """Requant_rtl estimates a DSP slice per PE (HWCustomOp's default is 0)."""
+    model = make_requant_modelwrapper(
+        (1, 16, 64), 64, 4, DataType["INT16"], DataType["UINT8"], "rtl"
+    )
+    model = model.transform(SpecializeLayers(test_fpga_part))
+    assert model.graph.node[0].op_type == "Requant_rtl"
+    assert getCustomOp(model.graph.node[0]).dsp_estimation(test_fpga_part) == 4
+
+
+#: channels, PE, input and output type, per-channel parameters, part, mem_mode;
+#: the estimate is structural, not fitted: the first four were measured while
+#: writing it, the last three are unseen
+REQUANT_RES_CASES = {
+    "int16_pe4": (64, 4, "INT16", "UINT8", True, test_fpga_part, "internal_embedded"),
+    "int8_pe16": (64, 16, "INT8", "UINT4", True, test_fpga_part, "internal_embedded"),
+    "int24_pe8": (256, 8, "INT24", "UINT8", True, test_fpga_part, "internal_embedded"),
+    "float_pe4": (
+        64,
+        4,
+        "FLOAT32",
+        "UINT8",
+        True,
+        "xcvc1902-vsva2197-2MP-e-S",
+        "internal_embedded",
+    ),
+    "int12_pe2_signed": (32, 2, "INT12", "INT6", True, test_fpga_part, "internal_embedded"),
+    "int16_pe8_decoupled": (
+        128,
+        8,
+        "INT16",
+        "UINT8",
+        True,
+        test_fpga_part,
+        "internal_decoupled",
+    ),
+    "float_pe2_per_tensor": (
+        32,
+        2,
+        "FLOAT32",
+        "INT4",
+        False,
+        "xcvc1902-vsva2197-2MP-e-S",
+        "internal_embedded",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", REQUANT_RES_CASES)
+@pytest.mark.fpgadataflow
+@pytest.mark.vivado
+@pytest.mark.slow
+def test_requant_rtl_dsp_estimate_against_synthesis(name):
+    """The DSP estimate exact against out-of-context place and route of the
+    layer alone, with scales that are no powers of two."""
+    c, pe, idt, odt, per_channel, part, mem_mode = REQUANT_RES_CASES[name]
+    idt, odt = DataType[idt], DataType[odt]
+    model = make_requant_modelwrapper((1, 16, c), c, pe, idt, odt, "rtl")
+    rng = np.random.default_rng(c + pe)
+    num = c if per_channel else 1
+    k = 8 if idt == DataType["FLOAT32"] else idt.bitwidth()
+    scale = 2.0 ** (odt.bitwidth() - k) * rng.uniform(0.5, 1.5, num)
+    model.set_initializer("scale", scale.astype(np.float32))
+    model.set_initializer("bias", rng.uniform(-4, 4, num).astype(np.float32))
+    model = model.transform(SpecializeLayers(part))
+    model = model.transform(GiveUniqueNodeNames())
+    assert model.graph.node[0].op_type == "Requant_rtl"
+    inst = getCustomOp(model.graph.node[0])
+    inst.set_nodeattr("mem_mode", mem_mode)
+    est = inst.dsp_estimation(part)
+    model = model.transform(PrepareIP(part, target_clk_ns))
+    model = model.transform(CreateStitchedIP(part, target_clk_ns, run_pnr=True))
+    syn = parse_ooc_synth_results(model.get_metadata_prop("vivado_stitch_proj"))
+    assert est == syn["DSP"], (est, syn["DSP"])
