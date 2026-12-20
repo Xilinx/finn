@@ -1269,8 +1269,10 @@ def _thresholding_model(op_type, c, pe, steps, idt, tdt, odt, **attrs):
             10,
             8,
         ),
-        # 256 sets: 8 bits of set index, but the loop's index stream is 16 bits wide
-        (dict(c=4, pe=2, steps=3, idt="INT8", tdt="INT8", odt="UINT2", mlo_max_iter=256), 14, 16),
+        # 256 sets: 8 bits of set index (0 to 255), as the loop's index stream
+        (dict(c=4, pe=2, steps=3, idt="INT8", tdt="INT8", odt="UINT2", mlo_max_iter=256), 14, 8),
+        # 257 sets: 9 bits of set index, a byte-padded stream of 16
+        (dict(c=4, pe=2, steps=3, idt="INT8", tdt="INT8", odt="UINT2", mlo_max_iter=257), 15, 16),
     ],
 )
 def test_thresholding_rtl_wrapper(cfg, addr, set_pin):

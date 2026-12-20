@@ -24,9 +24,10 @@ N_OUTSTANDING_DMAS = 128
 def mlo_set_select_bits(n_iterations: int) -> int:
     """Byte-padded width of the MLO set-select (iteration index) stream.
 
-    The FINNLoop stream taps emit the index of the current iteration, and every
-    consumer of a per-iteration parameter set (its ``in1_V`` pin) and the
-    parallel MLO simulation must agree on this width.
+    The FINNLoop stream taps emit the index of the current iteration, 0 to
+    n_iterations - 1, and every consumer of a per-iteration parameter set (its
+    ``in1_V`` pin, the set-select pin of a memstream of n_iterations sets) and
+    the parallel MLO simulation must agree on this width.
     """
-    bits = DataType.get_smallest_possible(n_iterations).bitwidth()
+    bits = DataType.get_smallest_possible(max(n_iterations - 1, 1)).bitwidth()
     return roundup_to_integer_multiple(bits, 8)
