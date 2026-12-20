@@ -111,3 +111,18 @@ def test_cnpy_object_per_fingerprint(monkeypatch, tmp_path):
     assert _get_cnpy_object(hls) == first
     assert os.stat(first).st_mtime_ns == stamp
     assert not [f for f in os.listdir(os.path.dirname(first)) if f.endswith(".tmp")]
+
+
+@pytest.mark.fpgadataflow
+def test_cppsim_watchdog(tmp_path, monkeypatch):
+    """A cppsim executable that does not finish, as a kernel deadlocked inside
+    its layer function, is killed after cppsim_timeout() and named."""
+    stall = tmp_path / "stall.sh"
+    stall.write_text("#!/bin/sh\nexec sleep 600\n")
+    stall.chmod(0o755)
+    inst = getCustomOp(_make_model().graph.node[0])
+    inst.set_nodeattr("executable_path", str(stall))
+    inst.set_nodeattr("code_gen_dir_cppsim", str(tmp_path))
+    monkeypatch.setattr(type(inst), "cppsim_timeout", lambda self: 1.0)
+    with pytest.raises(RuntimeError, match=r"DuplicateStreams_hls_0: cppsim did not finish"):
+        inst.exec_precompiled_singlenode_model()
