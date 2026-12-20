@@ -44,7 +44,7 @@ from __future__ import annotations
 
 import numpy as np
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from finn.transformation.fpgadataflow.fifo_sizing.tav import (
     CharacteristicNode,
@@ -54,7 +54,7 @@ from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import (
     TreeModel,
     register,
 )
-from finn.util import compressor_dotp
+from finn.util import finnlib
 from finn.util.dotp_lowering import Border, FcLowering, Nest
 from finn.util.input_gen import input_gen_buffer_depth
 from finn.util.taps import Spec, generics, r_flags
@@ -63,6 +63,12 @@ from finn.util.window import Window
 #: Inferences simulated; the steady state is taken between the second and
 #: the third (the stored window of an rtlsim characterization of five starts
 #: at two fifths of its cycles).
+
+if TYPE_CHECKING:
+    from finn.util import compressor_dotp
+else:
+    compressor_dotp = finnlib.lazy_module("arith/compressor_dotp.py")
+
 INFERENCES = 5
 
 

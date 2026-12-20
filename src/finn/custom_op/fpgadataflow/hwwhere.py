@@ -220,7 +220,7 @@ class HWWhere(HWCustomOp):
         """Return the (width, depth) of each RTL input_gen buffer.
 
         The depth here must match the buffer size that
-        ``finn-rtllib/input_gen/hdl/input_gen.sv`` derives
+        the kernel library's ``input_gen.sv`` derives
         at elaboration from its FM_SIZE/DIMS/COEFS parameters (see where.sv's
         INIT_FM_SIZE/INIT_COEFS, which feed those parameters). Resource
         estimation has no access to the elaborated RTL, so this recomputes the

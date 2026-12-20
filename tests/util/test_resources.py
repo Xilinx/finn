@@ -125,19 +125,19 @@ def boards(tmp_path, project):
     return repo
 
 
-def test_finn_declares_its_trees_hlslib_the_kernel_library_and_board_files(project):
+def test_finn_declares_its_trees_the_kernel_library_and_board_files(project):
     declared = resources.declarations()
     own = {r.name for r in declared.values() if r.package}
-    assert own == {"rtllib", "finn-xsi", "qnn-data", "custom-hls"}
-    assert declared["hlslib"].kind == ("hls-include",) and declared["hlslib"].redistributable
-    # FINN's own HLS headers come after finn-hlslib's on the include path.
-    hls = [r.name for r in declared.values() if "hls-include" in r.kind]
-    assert hls == ["hlslib", "custom-hls"]
-    # The kernel library serves RTL from its rtl directory, and is kept whole: the
-    # licence at its root comes with every copy.
+    assert own == {"finn-xsi", "qnn-data"}
+    # The kernel library serves HLS headers from its hls directory and RTL from its
+    # rtl directory, and is kept whole: the licence at its root comes with every copy.
     library = declared["finnlib"]
     assert library.git and library.redistributable and library.subdir is None
-    assert (library.kind, library.root("rtl")) == (("rtl",), "rtl")
+    assert library.kind == ("hls-include", "rtl")
+    assert (library.root("hls-include"), library.root("rtl")) == ("hls", "rtl")
+    # The only HLS include root: no other copy of the library's headers, which share
+    # their include guards, can come first.
+    assert [r.name for r in declared.values() if "hls-include" in r.kind] == ["finnlib"]
     assert [r.name for r in declared.values() if "rtl" in r.kind] == ["finnlib"]
     boards = [r for r in declared.values() if "vivado-boards" in r.kind]
     assert len(boards) == 5
@@ -416,7 +416,7 @@ def test_resources_import_only_the_standard_library(tmp_path):
         before = set(sys.modules)
         from finn import resources
         resources.declarations()
-        resources.status("hlslib")
+        resources.status("finnlib")
         loaded = {name.partition(".")[0] for name in set(sys.modules) - before}
         foreign = sorted(loaded - set(sys.stdlib_module_names) - {"finn"})
         assert not foreign, foreign
@@ -519,7 +519,7 @@ def test_cli_runs_as_a_module(project):
         text=True,
         check=True,
     )
-    assert any(line.startswith("hlslib ") for line in result.stdout.splitlines())
+    assert any(line.startswith("finnlib ") for line in result.stdout.splitlines())
 
 
 def test_a_resource_fault_names_its_reason_by_a_code_and_keeps_its_message():
@@ -560,11 +560,7 @@ def test_package_sources_are_used_in_place(project, tmp_path, monkeypatch):
 
 def test_finn_trees_are_package_data_in_a_checkout_too():
     """src/finn/_sources links to the checkout's trees, which a wheel carries as files."""
-    for name, tree in (
-        ("rtllib", "finn-rtllib"),
-        ("finn-xsi", "finn_xsi"),
-        ("custom-hls", "custom_hls"),
-    ):
+    for name, tree in (("finn-xsi", "finn_xsi"),):
         status = resources.status(name)
         assert status.state == "package"
         # From this checkout (not a wheel installed beside it): the links' targets.

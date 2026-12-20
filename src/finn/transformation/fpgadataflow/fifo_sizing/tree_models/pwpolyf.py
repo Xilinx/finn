@@ -1,7 +1,8 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Tree model of the piecewise polynomial activation (``finn-rtllib/pwpolyf``)."""
+"""Tree model of the piecewise polynomial activation (``nonlin/pwpolyf``
+of the kernel library)."""
 
 from __future__ import annotations
 

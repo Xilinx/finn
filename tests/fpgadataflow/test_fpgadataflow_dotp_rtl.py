@@ -1,6 +1,7 @@
 # Copyright (C) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Run the self-checking testbenches of finn-rtllib/dotp in xsim.
+"""Run the self-checking testbenches of the kernel library's dot products
+(rtl/linalg) in xsim.
 
 The regression net of the dot-product library underneath the DotProd layer:
 
@@ -9,11 +10,11 @@ The regression net of the dot-product library underneath the DotProd layer:
 - ``dotp_8sx9_dsp58_tb``: the DSP58 INT8 core,
 - ``dotp_axi_tb``: the AXI-Stream wrapper, dense, per-channel, pixel lanes,
   tiled and pumped, on DSP48E1, DSP48E2 and DSP58,
-- ``colbuf_window_tb`` (finn-rtllib/window): the column buffers serving the
+- ``colbuf_window_tb`` (rtl/shape): the column buffers serving the
   dense windows of DotProd, against im2col under random gaps and
-  backpressure, and their cycles at full rate against
-  ``finn.util.window.Window.colbuf_run``,
-- ``pad_tb`` (finn-rtllib/pad): the padding stage in front of DotProd, 2D and
+  backpressure, and their cycles at full rate, with their depth and the
+  split of their consumer, against ``finn.util.window.Window.colbuf_run``,
+- ``pad_tb`` (rtl/shape): the padding stage in front of DotProd, 2D and
   1D, eager and lazy, pads beyond the image, under random gaps and
   backpressure.
 """
@@ -23,50 +24,35 @@ import pytest
 import os
 import re
 
-from finn import resources
+from finn.util import finnlib
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.launcher import run_tool
 from finn.util.window import Window
 from finn_test_helpers import prj_word
 
-RTLLIB = resources.path("rtllib")
-
-
-def _hdl(lib: str, *names: str) -> list:
-    return [os.path.join(RTLLIB, lib, "hdl", name) for name in names]
-
-
-DOTP_CORE = _hdl("dotp", "dotp_pkg.sv", "dotp_add_multi.sv", "dotp.sv")
-DOTP_AXI = (
-    DOTP_CORE
-    + _hdl("dotp", "dotp_8sx9_dsp58.sv")
-    + [os.path.join(RTLLIB, "skid", "skid.sv")]
-    + _hdl("dotp", "dotp_weights_tile.sv", "dotp_axi.sv")
-)
-# testbench -> design sources
+# testbench -> the library kernel it tests, beside whose configuration it is
 TESTBENCHES = {
-    "dotp_add_multi_tb": _hdl("dotp", "dotp_pkg.sv", "dotp_add_multi.sv"),
-    "dotp_tb": DOTP_CORE,
-    "dotp_8sx9_dsp58_tb": _hdl("dotp", "dotp_8sx9_dsp58.sv"),
-    "dotp_axi_tb": DOTP_AXI,
-    "colbuf_window_tb": _hdl("delay", "delay_line.sv") + _hdl("window", "colbuf_window.sv"),
-    "pad_tb": _hdl("pad", "pad.sv"),
+    "dotp_add_multi_tb": "linalg/dotp_add_multi",
+    "dotp_tb": "linalg/dotp",
+    "dotp_8sx9_dsp58_tb": "linalg/dotp_8sx9_dsp58",
+    "dotp_axi_tb": "linalg/dotp_axi",
+    "colbuf_window_tb": "shape/colbuf_window",
+    "pad_tb": "shape/pad",
 }
-# library of a testbench outside dotp
-TB_LIB = {"colbuf_window_tb": "window", "pad_tb": "pad"}
 
 
 @pytest.mark.parametrize("tb", list(TESTBENCHES))
 @pytest.mark.fpgadataflow
 @pytest.mark.vivado
 def test_fpgadataflow_dotp_rtl(tb: str):
-    sources = TESTBENCHES[tb] + [os.path.join(RTLLIB, TB_LIB.get(tb, "dotp"), "tb", tb + ".sv")]
+    kernel = TESTBENCHES[tb]
+    sources = finnlib.rtl_files(kernel) + [os.path.join(finnlib.kernel_dir(kernel), tb + ".sv")]
     glbl = os.path.join(os.environ["XILINX_VIVADO"], "data/verilog/src/glbl.v")
 
     sim_dir = make_build_dir(tb + "_")
     with open(os.path.join(sim_dir, "tb.prj"), "w") as f:
         for src in sources:
-            f.write("sv work %s\n" % prj_word(src))
+            f.write("%s work %s\n" % ("vhdl2019" if src.endswith(".vhdl") else "sv", prj_word(src)))
         f.write("verilog work %s\n" % prj_word(glbl))
     # The transcript goes outside sim_dir: a tool dispatcher may run xelab in a
     # copy of its working directory and copy that back afterwards, which would
@@ -94,14 +80,14 @@ def test_fpgadataflow_dotp_rtl(tb: str):
         # every configuration's full-rate cycles per frame as the model's
         cycles = re.findall(
             r"^CYCLES H=(\d+) W=(\d+) KH=(\d+) KW=(\d+) SH=(\d+) SW=(\d+) G=(\d+) NF=(\d+) "
-            r"per_frame=(\d+) beats=\d+$",
+            r"D=(\d+) R=(\d+) per_frame=(\d+) beats=\d+$",
             log,
             re.MULTILINE,
         )
-        assert len(cycles) == 12, log[-3000:]
+        assert len(cycles) == 23, log[-3000:]
         for *geo, per_frame in cycles:
-            h, w, kh, kw, sh, sw, g, nf = map(int, geo)
-            win = Window(h, w, 1, kh, kw, sh, sw, 1, 1, 1, g, nf, colbuf=True)
+            h, w, kh, kw, sh, sw, g, nf, d, r = map(int, geo)
+            win = Window(h, w, 1, kh, kw, sh, sw, 1, 1, 1, g, nf, split=r, colbuf=True, depth=d)
             assert win.cycles() == int(per_frame), (geo, win.cycles(), per_frame)
     robust_rmtree(sim_dir)
     robust_rmtree(log_dir)

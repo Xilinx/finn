@@ -17,6 +17,8 @@ import pytest
 import numpy as np
 import onnx.parser as oprs
 import os
+import shutil
+import subprocess
 import torch
 from brevitas.core.scaling import ScalingImplType
 from brevitas.export import export_qonnx
@@ -62,7 +64,9 @@ from finn.transformation.qonnx.quant_act_to_multithreshold import (
     default_filter_function_generator,
 )
 from finn.transformation.streamline.absorb import AbsorbScalarBiasIntoMultiThreshold
+from finn.util import finnlib, memstream
 from finn.util.basic import get_dsp_block, make_build_dir, pynq_part_map
+from finn.util.rtl_wrapper import file_names
 from finn_test_helpers import assert_midstream_reset, tree_model_test
 
 test_pynq_board = "ZCU104"
@@ -957,6 +961,64 @@ def test_requant_rtl_dsp_block_must_match_the_part():
         inst._dsp_version("xcvc1902-vsva2197-2MP-e-S")
 
 
+# Vivado reads each file argument of add_files as a Tcl list of files.
+VIVADO_ADD_FILES = """proc add_files {args} {
+    foreach arg $args {
+        if {[string match -* $arg]} continue
+        foreach file $arg {puts $file}
+    }
+}
+"""
+
+
+# the integer core on a DSP48E2 part, the float core on Versal
+@pytest.mark.skipif(not shutil.which("tclsh"), reason="tclsh is not installed")
+@pytest.mark.parametrize(
+    "idt,part",
+    [("INT8", "xczu7ev-ffvc1156-2-e"), ("FLOAT32", "xcvc1902-vsva2197-2MP-e-S")],
+    ids=["integer", "float"],
+)
+@pytest.mark.fpgadataflow
+def test_requant_decoupled_ipi_reads_its_sources_from_the_library(idt, part, tmp_path, monkeypatch):
+    """The block design of a decoupled Requant reads its core's sources and its
+    parameter memory streamer's, each the kernel library's reader list followed by
+    the wrapper the node generates for it, in that order and nothing else."""
+    monkeypatch.setenv("FINN_BUILD_DIR", str(tmp_path / "build"))
+    model = make_requant_modelwrapper((1, 4, 8), 8, 2, DataType[idt], DataType["INT8"], "rtl")
+    model = model.transform(SpecializeLayers(part))
+    model = model.transform(GiveUniqueNodeNames())
+    getCustomOp(model.graph.node[0]).set_nodeattr("mem_mode", "internal_decoupled")
+    model = model.transform(PrepareIP(part, 5))
+    inst = getCustomOp(model.graph.node[0])
+    commands = [c for c in inst.code_generation_ipi() if c.startswith("add_files")]
+    (tmp_path / "ipi.tcl").write_text(VIVADO_ADD_FILES + "\n".join(commands) + "\n")
+    result = subprocess.run(["tclsh", str(tmp_path / "ipi.tcl")], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    files = result.stdout.splitlines()
+    assert len(files) == len(commands) == len(set(files))
+    assert all(os.path.isfile(f) for f in files)
+
+    generated = inst.get_nodeattr("code_gen_dir_ipgen")
+    core = finnlib.rtl_files(inst.get_nodeattr("gen_kernel"))
+    streamer = finnlib.rtl_files(memstream.KERNEL)
+    top = inst.get_nodeattr("gen_top_module")
+    streamer_top = inst.onnx_node.name + "_params" + memstream.SUFFIX
+    # the library's files: the core's reader list, then the streamer's, nothing else
+    assert [f for f in files if os.path.dirname(f) != generated] == core + streamer
+    # the generated files: the core's wrapper and top, then the streamer's, nothing else
+    names = [os.path.basename(f) for f in files if os.path.dirname(f) == generated]
+    assert names == file_names(top) + file_names(streamer_top)
+    # in the order Vivado reads them: each kernel's sources before its wrapper
+    assert files == (
+        core
+        + [os.path.join(generated, f) for f in file_names(top)]
+        + streamer
+        + [os.path.join(generated, f) for f in file_names(streamer_top)]
+    )
+    root = os.path.realpath(finnlib.rtl_root())
+    assert all(os.path.realpath(f).startswith(root + os.sep) for f in core + streamer)
+
+
 @pytest.mark.fpgadataflow
 def test_check_uniform_thresholds():
     """Uniform thresholds are recognised through their float32 noise, others are not.
@@ -994,3 +1056,34 @@ def test_check_uniform_thresholds():
         dead[ch] = first32[ch]
         assert not to_hw._check_uniform_thresholds(dead)[0]
         assert not to_hw._check_uniform_thresholds(dead[ch : ch + 1])[0]
+
+
+@pytest.mark.fpgadataflow
+def test_infer_requant_warns_on_non_uniform_thresholds():
+    """Non-uniform thresholds warn and stay, a larger ulp_tol converts them."""
+    ishape = [1, 4]
+    inp = helper.make_tensor_value_info("inp", TensorProto.FLOAT, ishape)
+    outp = helper.make_tensor_value_info("outp", TensorProto.FLOAT, ishape)
+    node = helper.make_node(
+        "MultiThreshold",
+        ["inp", "thresh"],
+        ["outp"],
+        domain="qonnx.custom_op.general",
+        out_dtype="UINT2",
+    )
+    graph = helper.make_graph([node], "mt", [inp], [outp])
+
+    def make_model():
+        model = ModelWrapper(qonnx_make_model(graph))
+        model.set_tensor_datatype("inp", DataType["INT8"])
+        model.set_tensor_datatype("outp", DataType["UINT2"])
+        # steps of 4 and 5
+        thresholds = np.tile(np.array([0.0, 4.0, 9.0], dtype=np.float32), (4, 1))
+        model.set_initializer("thresh", thresholds)
+        return model
+
+    with pytest.warns(UserWarning, match="not uniform"):
+        model = make_model().transform(InferRequantLayer())
+    assert model.graph.node[0].op_type == "MultiThreshold"
+    model = make_model().transform(InferRequantLayer(ulp_tol=1 << 20))
+    assert model.graph.node[0].op_type == "Requant"

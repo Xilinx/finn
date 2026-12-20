@@ -16,7 +16,7 @@ def is_pkg_src(path: str) -> bool:
 
     ``compile_sim_obj`` uses this to move packages ahead of the modules that
     import them, which xelab requires. Matching the ``_pkg`` basename suffix is
-    just a useful heuristic that may catch new finn-rtllib packages without
+    just a useful heuristic that may catch new kernel library packages without
     manually editing a whitelist.
     """
     base = os.path.basename(path)
@@ -69,7 +69,7 @@ def prj_text(source_list: Collection[str], glbl: str | None = None) -> str:
             # note that Verilog header incls are not added for VHDL
             lines.append(f"vhdl2008 work {src}")
         elif src_line.endswith(".vhdl"):
-            # finn-rtllib's VHDL sources are VHDL-2019
+            # kernel library's VHDL sources are VHDL-2019
             lines.append(f"vhdl2019 work {src}")
         elif src_line.endswith(".sv"):
             lines.append(f"sv work {verilog_header_incl_str} {src}")

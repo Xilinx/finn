@@ -96,7 +96,7 @@ class Lookup_hls(Lookup, HLSBackend):
     def global_includes(self) -> None:
         mem_mode = self.get_nodeattr("mem_mode")
         global_incls = []
-        global_incls.append('#include "lookup.hpp"')
+        global_incls.append('#include "shape/lookup.hpp"')
         if mem_mode == "internal_embedded":
             global_incls.append('#include "embeddings.hpp"')
         self.code_gen_dict["$GLOBALS$"] = global_incls

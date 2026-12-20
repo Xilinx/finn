@@ -113,7 +113,7 @@ class InnerShuffle(HWCustomOp):
         )
 
     def get_input_gen_generics(self) -> dict[str, Any]:
-        """Generics of the finn-rtllib input_gen implementing the transpose:
+        """Generics of the kernel library's input_gen implementing the transpose:
         its nest and taps, and for SIMD > 1 the bank mapping, phase and
         capacity of finn.util.taps (SIMD = 1 uses a single, self-sized memory)."""
         spec = self.get_input_gen_spec()

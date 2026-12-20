@@ -125,7 +125,8 @@ RES_CASES: dict[str, tuple[Any, str, str, tuple[int, int, int, int], str]] = {
     "conv-rtl": (_conv16, "rtl", E2, (4, 4, 1, 1), DEC),
     "conv_window-rtl": (_conv16, "rtl", E2, (48, 4, 1, 1), DEC),
     "conv_window-hls": (_conv16, "hls", E2, (48, 4, 1, 1), DEC),
-    # the window beat of 48 (G = 1) or 144 (G = 3) split in 2 or 8
+    # SIMD 48, 24, 18: columns of 16, 8 or 2 channels (G = 1, 1, 3), column buffers
+    # 21 or 32 entries deep
     "conv_split-rtl": (_conv16, "rtl", E2, (24, 4, 1, 1), DEC),
     "conv_split-hls": (_conv16, "hls", E2, (24, 4, 1, 1), DEC),
     "conv_split8-rtl": (_conv16, "rtl", E2, (18, 4, 1, 1), DEC),
@@ -159,8 +160,12 @@ RES_CASES: dict[str, tuple[Any, str, str, tuple[int, int, int, int], str]] = {
 
 #: Known outliers of the LUT estimate (measured over estimate): Vitis HLS
 #: takes six DSPs for the 4 x 4 bit products of embedded weights (268 / 408);
-#: FINN-R's model underestimates the 2 x 2 bit LUT products (1150 / 802).
-LUT_TOLERANCE = {"fc_embedded-hls": 0.6, "fc_narrow-hls": 0.35}
+#: FINN-R's model underestimates the 2 x 2 bit LUT products (1150 / 802);
+#: Vivado 2024.2 maps the weight memstream of conv_window-rtl to twice the
+#: LUTRAMs of 2026.1 (1540 / 772, the layer 3603 / 2450 LUTs; the kernel
+#: itself the same), at the edge of the 30 % already before the deeper column
+#: buffers (3559).
+LUT_TOLERANCE = {"fc_embedded-hls": 0.6, "fc_narrow-hls": 0.35, "conv_window-rtl": 0.35}
 
 
 @pytest.mark.fpgadataflow

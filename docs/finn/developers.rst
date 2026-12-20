@@ -89,7 +89,7 @@ and ``ci/README.md`` for the full variable list, migration and validation contra
 
 You can relaunch the generated scripts and projects for FINN's HLS IP and stitched-IP folders yourself,
 for instance to inspect the designs in the Vivado GUI.
-Generated scripts name FINN's sources (finn-rtllib, finn-hlslib and the other resources) by absolute path.
+Generated scripts name FINN's sources (the kernel library ``finnlib`` and the other resources) by absolute path.
 Without Docker they run as they are, in a shell that sourced the same release; and since
 ``docker/run`` mounts the checkout, ``FINN_HOME`` and the build directory at their host paths, the .tcl scripts and
 .xpr project files of a container build can be launched on the host as they are too.
@@ -117,13 +117,14 @@ Coding Standards
 ================
 
 FINN follows specific coding conventions for Python, HLS/C++, and SystemVerilog code.
-Please refer to the coding rules in the `rules/ <https://github.com/Xilinx/finn/blob/dev/rules>`_ directory of the repository:
+Please refer to the coding rules in the `rules/ <https://github.com/Xilinx/finn/blob/dev/rules>`_ directory of the repository
+and, for the HLS and RTL kernels, in ``rules/`` of the kernel library (``finnlib``):
 
 * `style_common.md <https://github.com/Xilinx/finn/blob/dev/rules/style_common.md>`_: file headers and licenses, comments, domain abbreviations
 * `style_python.md <https://github.com/Xilinx/finn/blob/dev/rules/style_python.md>`_: Python formatting, naming, docstrings, type hints, and errors
 * `patterns_finn.md <https://github.com/Xilinx/finn/blob/dev/rules/patterns_finn.md>`_: FINN-specific patterns: custom ops, transformations, node attributes, testing
-* `style_cpp.md <https://github.com/Xilinx/finn/blob/dev/rules/style_cpp.md>`_ and `style_hls.md <https://github.com/Xilinx/finn/blob/dev/rules/style_hls.md>`_: C++/HLS naming, documentation, formatting, and kernel architecture
-* `style_sv.md <https://github.com/Xilinx/finn/blob/dev/rules/style_sv.md>`_: SystemVerilog module structure, signal naming, and design patterns
+* `style_cpp.md <https://github.com/Xilinx/finn-hlslib/blob/finnlib/rules/style_cpp.md>`_ and `style_hls.md <https://github.com/Xilinx/finn-hlslib/blob/finnlib/rules/style_hls.md>`_: C++/HLS naming, documentation, formatting, and kernel architecture
+* `style_sv.md <https://github.com/Xilinx/finn-hlslib/blob/finnlib/rules/style_sv.md>`_: SystemVerilog module structure, signal naming, and design patterns
 
 Following these standards ensures consistency across the codebase and makes code
 easier to read, review, and maintain.
@@ -140,7 +141,7 @@ These tests can be roughly grouped into three categories:
 
  * End-to-end tests: testing a typical 'end-to-end' compilation flow in FINN, where one end is a trained QNN and the other end is a hardware implementation. These tests can be quite large and are typically broken into several steps that depend on prior ones. Examples: https://github.com/Xilinx/finn/tree/main/tests/end2end
 
-Additionally, qonnx, brevitas and finn-hlslib also include their own test suites.
+Additionally, qonnx, brevitas and the kernel library (``finnlib``) include their own test suites.
 The full FINN compiler test suite
 (which will take several hours to run) can be executed
 in the activated locked environment, with the AMD tools sourced, by:

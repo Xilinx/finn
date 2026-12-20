@@ -50,9 +50,9 @@ else:
 
 
 class RTLBackend(ABC, BackendHost):
-    """RTLBackend class all custom ops that correspond to a module in finn-rtllib
-    are using functionality of. Contains different functions every RTL
-    custom node should have.
+    """RTLBackend class all custom ops that correspond to a module of the kernel
+    library (finnlib) or HDL of their own are using functionality of. Contains
+    different functions every RTL custom node should have.
 
     A node that instantiates a canonical top of the kernel library states its
     kernel, generics and port map as data in get_wrapper_spec; generate_hdl,

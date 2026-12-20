@@ -2,24 +2,18 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import numpy as np
-import os
 from onnx import GraphProto, NodeProto
 from qonnx.core.datatype import BaseDataType
 from qonnx.core.modelwrapper import ModelWrapper
 from typing import Any, cast
 
-from finn import resources
 from finn.custom_op.fpgadataflow.hwcustomop import HWCustomOp
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
-from finn.util.basic import tcl_list
-
-
-def _rtlsrc_dir() -> str:
-    return resources.join("rtllib", "lastmarker", "hdl")
+from finn.util.rtl_wrapper import Stream, WrapperSpec
 
 
 class TLastMarker_rtl(HWCustomOp, RTLBackend):
-    """RTL implementation of TLastMarker using a finn-rtllib counter core.
+    """RTL implementation of TLastMarker using the kernel library's counter core.
 
     Direction="out" inserts TLAST every NumIters beats.
     Direction="in" strips incoming TLAST (pure wire-through).
@@ -50,50 +44,23 @@ class TLastMarker_rtl(HWCustomOp, RTLBackend):
         o_name = self.onnx_node.output[0]
         context[o_name] = context[i_name]
 
-    def generate_hdl(self, model: ModelWrapper, fpgapart: str, clk: float) -> None:
-        rtlsrc = _rtlsrc_dir()
-        with open(os.path.join(rtlsrc, "lastmarker_template.v"), "r") as f:
-            template = f.read()
-
-        topname = self.get_verilog_top_module_name()
-        self.set_nodeattr("gen_top_module", topname)
-
-        direction = self.get_nodeattr("Direction")
-        params = {
-            "TOP_MODULE_NAME": topname,
-            "DATA_WIDTH": str(self.get_nodeattr("StreamWidth")),
-            "DIRECTION_OUT": "1" if direction == "out" else "0",
-            "NUM_ITERS": str(self.get_nodeattr("NumIters")),
-        }
-        for key, value in params.items():
-            template = template.replace("$%s$" % key, value)
-
-        code_gen_dir = self.get_nodeattr("code_gen_dir_ipgen")
-        with open(os.path.join(code_gen_dir, topname + ".v"), "w") as f:
-            f.write(template)
-        self.set_nodeattr("ipgen_path", code_gen_dir)
-        self.set_nodeattr("ip_path", code_gen_dir)
-
-    def get_rtl_file_list(self, abspath: bool = False) -> list[str]:
-        if abspath:
-            return [
-                os.path.join(_rtlsrc_dir(), "lastmarker_axi.sv"),
-                os.path.join(
-                    self.get_nodeattr("code_gen_dir_ipgen"),
-                    self.get_nodeattr("gen_top_module") + ".v",
-                ),
-            ]
-        return ["lastmarker_axi.sv", self.get_nodeattr("gen_top_module") + ".v"]
-
-    def code_generation_ipi(self) -> list[str]:
-        cmd = []
-        for f in self.get_rtl_file_list(abspath=True):
-            cmd.append("add_files -norecurse %s" % tcl_list(f))
-        cmd.append(
-            "create_bd_cell -type module -reference %s %s"
-            % (self.get_nodeattr("gen_top_module"), self.onnx_node.name)
+    def get_wrapper_spec(
+        self, model: ModelWrapper, fpgapart: str, clk: float | None = None
+    ) -> WrapperSpec:
+        width = self.get_instream_width()
+        padded_width = self.get_instream_width_padded()
+        return WrapperSpec(
+            "infra/lastmarker_axi",
+            {
+                "DATA_WIDTH": width,
+                "DIRECTION_OUT": self.get_nodeattr("Direction") == "out",
+                "NUM_ITERS": int(self.get_nodeattr("NumIters")),
+            },
+            [
+                Stream("in0_V", "s_axis", width, top_width=padded_width, last=True),
+                Stream("out0_V", "m_axis", width, top_width=padded_width, last=True),
+            ],
         )
-        return cmd
 
     def make_shape_compatible_op(self, model: ModelWrapper) -> NodeProto:
         pass
@@ -131,10 +98,3 @@ class TLastMarker_rtl(HWCustomOp, RTLBackend):
 
     def get_outstream_width(self, ind: int = 0) -> int:
         return cast(int, self.get_nodeattr("StreamWidth"))
-
-    def get_verilog_top_module_intf_names(self) -> dict[str, list[Any]]:
-        intf_names = super().get_verilog_top_module_intf_names()
-        stream_width = self.get_nodeattr("StreamWidth")
-        intf_names["s_axis"] = [("in0_V", stream_width)]
-        intf_names["m_axis"] = [("out0_V", stream_width)]
-        return intf_names
