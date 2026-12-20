@@ -60,7 +60,7 @@ HLS vs RTL Selection
 
 The backend selection follows this logic:
 
-1. **Check user preference**: If the ``preferred_impl_style`` node attribute is set to ``"hls"`` or ``"rtl"``, use that backend if available and constraints are satisfied
+1. **Check user preference**: If the ``preferred_impl_style`` node attribute is set to ``"hls"`` or ``"rtl"`` (for DotProd also ``"rtl_dsp"`` or ``"rtl_fabric"``), use that backend if available and constraints are satisfied
 2. **Apply constraints**: Some RTL implementations have restrictions (e.g., Versal-only, specific datatypes)
 3. **Use default**: If no preference is set and RTL is available and constraints are met, RTL is preferred; otherwise HLS is used
 
@@ -68,7 +68,7 @@ The backend selection follows this logic:
 
 - **LayerNorm**: Versal only, FLOAT32 only
 - **ElementwiseBinary**: Versal only, FLOAT32 only
-- **DotProd**: signed integer weights and integer activations that fit the DSP datapath of the part, weights streamed (not ``internal_embedded``); automatically on the fabric (``dotpImpl = "fabric"``) for operands of w * a <= 16 bits, on the DSP slices for wider operands of at least 4 bits, from 2 bits with ``preferred_impl_style = "rtl"``; see :ref:`specialization_rules`
+- **DotProd**: signed integer weights and integer activations that fit the DSP datapath of the part, weights streamed (not ``internal_embedded``); automatically and with ``preferred_impl_style = "rtl"`` on the fabric (``dotpImpl = "fabric"``) for operands of w * a <= 16 bits, on the DSP slices for wider operands (automatically of at least 4 bits, with ``"rtl"`` from 2 bits); ``"rtl_dsp"`` and ``"rtl_fabric"`` choose the DSP slices or the fabric whatever the widths; see :ref:`specialization_rules`
 
 Setting Backend Preference
 ---------------------------

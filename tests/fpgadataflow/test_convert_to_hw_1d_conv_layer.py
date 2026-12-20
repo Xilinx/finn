@@ -146,7 +146,7 @@ def test_convert_to_hw_1d_conv_layer(conv_config, depthwise, impl, exec_mode):
 
     new_model = model.transform(to_hw.InferDotProd())
     getCustomOp(new_model.get_nodes_by_op_type("DotProd")[0]).set_nodeattr(
-        "preferred_impl_style", impl
+        "preferred_impl_style", "rtl_dsp" if impl == "rtl" else impl
     )
     new_model = new_model.transform(SpecializeLayers("xc7z020clg400-1"))
     dp_inst = getCustomOp(new_model.get_nodes_by_op_type("DotProd_" + impl)[0])

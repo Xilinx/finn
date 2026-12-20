@@ -285,11 +285,12 @@ class DataflowBuildConfig(DataClassJsonMixin):
 
     #: Widest operand product (weight bits x activation bits) of DotProd layers
     #: that SpecializeLayers puts on fabric dot products (DotProd_rtl with
-    #: dotpImpl fabric, compressor trees, no DSPs) when choosing automatically;
-    #: wider layers take the DSP slices. XNOR popcounts count as 1 x 1 bits; 0
-    #: disables the fabric choice. The default of 16 trades up to about 1.5 x
-    #: the LUTs for all DSPs of a layer; raise it where DSPs are scarce, lower it
-    #: where LUTs are. A layer's preferred_impl_style (specialize_layers_config_file)
+    #: dotpImpl fabric, compressor trees, no DSPs), chosen automatically or by
+    #: preferred_impl_style "rtl"; wider layers take the DSP slices. XNOR
+    #: popcounts count as 1 x 1 bits; 0 disables the fabric choice. The default
+    #: of 16 trades up to about 1.5 x the LUTs for all DSPs of a layer; raise it
+    #: where DSPs are scarce, lower it where LUTs are. A layer's
+    #: preferred_impl_style "rtl_dsp" or "rtl_fabric" (specialize_layers_config_file)
     #: and its dotpImpl (folding config) take precedence.
     fabric_dotp_max_bits: Optional[int] = 16
 

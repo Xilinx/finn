@@ -94,7 +94,7 @@ def test_fpgadataflow_dotprod_compressor(case: tuple[str, str, bool]) -> None:
     inst = getCustomOp(model.get_nodes_by_op_type("DotProd")[0])
     for k, v in dict(SIMD=simd, PE=pe, mem_mode="internal_decoupled").items():
         inst.set_nodeattr(k, v)
-    inst.set_nodeattr("preferred_impl_style", "rtl")
+    inst.set_nodeattr("preferred_impl_style", "rtl_dsp")
     model = model.transform(SpecializeLayers(part))
     inst = getCustomOp(model.get_nodes_by_op_type("DotProd_rtl")[0])
     inst.set_nodeattr("TH", th)
@@ -302,7 +302,7 @@ def test_fpgadataflow_dotprod_compressor_behavioral() -> None:
     inst = getCustomOp(model.get_nodes_by_op_type("DotProd")[0])
     for k, v in dict(SIMD=simd, PE=pe, mem_mode="internal_decoupled").items():
         inst.set_nodeattr(k, v)
-    inst.set_nodeattr("preferred_impl_style", "rtl")
+    inst.set_nodeattr("preferred_impl_style", "rtl_dsp")
     model = model.transform(SpecializeLayers(part))
     inst, _ = _use_compressor(model, part)
     assert inst.get_nodeattr("compressorSim") == "behavioral", "rtlsim default"

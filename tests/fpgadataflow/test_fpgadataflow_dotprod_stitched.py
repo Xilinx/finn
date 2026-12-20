@@ -88,7 +88,9 @@ def fold(model: ModelWrapper, name: str, impl: str, mem_mode: str, part: str) ->
     inst.set_nodeattr("SIMD", simd)
     inst.set_nodeattr("PE", pe)
     inst.set_nodeattr("mem_mode", mem_mode)
-    inst.set_nodeattr("preferred_impl_style", "rtl" if impl == "fabric" else impl)
+    inst.set_nodeattr(
+        "preferred_impl_style", {"rtl": "rtl_dsp", "fabric": "rtl_fabric"}.get(impl, impl)
+    )
     model = model.transform(SpecializeLayers(part))
     if impl in ("rtl", "fabric"):
         inst = getCustomOp(model.get_nodes_by_op_type("DotProd_rtl")[0])
@@ -215,7 +217,7 @@ def test_fpgadataflow_dotprod_stitched_dynamic(case: tuple[str, str, int]) -> No
     inst = getCustomOp(model.graph.node[0])
     inst.set_nodeattr("SIMD", 4)
     inst.set_nodeattr("PE", pe)
-    inst.set_nodeattr("preferred_impl_style", impl)
+    inst.set_nodeattr("preferred_impl_style", "rtl_dsp" if impl == "rtl" else impl)
     model = model.transform(SpecializeLayers(part))
     model = stitch(model, part)
     assert np.array_equal(run(model, inp), y), "stitched IP differs from the Python execution"
@@ -270,7 +272,8 @@ def test_fpgadataflow_dotprod_stitched_chain(chain: list[tuple[str, int, int, st
     attrs: dict[str, Any]
     for node, (impl, simd, pe, mem_mode) in zip(model.graph.node, chain):
         inst = getCustomOp(node)
-        attrs = {"SIMD": simd, "PE": pe, "mem_mode": mem_mode, "preferred_impl_style": impl}
+        style = "rtl_dsp" if impl == "rtl" else impl
+        attrs = {"SIMD": simd, "PE": pe, "mem_mode": mem_mode, "preferred_impl_style": style}
         for k, v in attrs.items():
             inst.set_nodeattr(k, v)
     assert np.array_equal(run(model, inp), y)

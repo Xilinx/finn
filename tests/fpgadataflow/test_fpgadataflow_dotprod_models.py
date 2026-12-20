@@ -181,7 +181,7 @@ def test_dotprod_res_estimate(name: str) -> None:
     model = isolate(layer().transform(InferDotProd()))
     inst = getCustomOp(model.graph.node[0])
     attrs: dict[str, Any] = {"SIMD": simd, "PE": pe, "mem_mode": mem_mode}
-    attrs["preferred_impl_style"] = "rtl" if impl == "fabric" else impl
+    attrs["preferred_impl_style"] = {"rtl": "rtl_dsp", "fabric": "rtl_fabric"}.get(impl, impl)
     for k, v in attrs.items():
         inst.set_nodeattr(k, v)
     model = model.transform(SpecializeLayers(part))
@@ -306,7 +306,7 @@ def test_dotprod_dsp58_segment_within_chain(simd: int, pumped: int) -> None:
     inst = getCustomOp(model.get_nodes_by_op_type("DotProd")[0])
     inst.set_nodeattr("SIMD", simd)
     inst.set_nodeattr("PE", 4)
-    inst.set_nodeattr("preferred_impl_style", "rtl")
+    inst.set_nodeattr("preferred_impl_style", "rtl_dsp")
     model = model.transform(SpecializeLayers(PART_DSP58))
     inst = getCustomOp(model.get_nodes_by_op_type("DotProd_rtl")[0])
     inst.set_nodeattr("pumpedCompute", pumped)
@@ -328,7 +328,8 @@ def test_dotprod_chain_critical_path_covers_latency(chain: list) -> None:
     model = _fc_chain().transform(InferDotProd())
     for node, (impl, simd, pe, mem_mode) in zip(model.graph.node, chain):
         inst = getCustomOp(node)
-        attrs = {"SIMD": simd, "PE": pe, "mem_mode": mem_mode, "preferred_impl_style": impl}
+        style = "rtl_dsp" if impl == "rtl" else impl
+        attrs = {"SIMD": simd, "PE": pe, "mem_mode": mem_mode, "preferred_impl_style": style}
         for k, v in attrs.items():
             inst.set_nodeattr(k, v)
     model = stitch(model.transform(SpecializeLayers(PART)), PART)

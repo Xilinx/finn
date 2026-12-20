@@ -395,7 +395,7 @@ def test_rtl_file_lists_have_unique_modules(case, tmp_path):
         inst = getCustomOp(model.graph.node[0])
         inst.set_nodeattr("SIMD", 4)
         inst.set_nodeattr("PE", pe)
-        inst.set_nodeattr("preferred_impl_style", impl)
+        inst.set_nodeattr("preferred_impl_style", "rtl_dsp" if impl == "rtl" else impl)
     else:
         if isinstance(case[-1], dict):
             name, impl, part, attrs = case
