@@ -301,7 +301,8 @@ def test_set_folding_crop_and_selecttoken(op):
     assert model.graph.node[0].op_type == expected[op]
 
     inst = getCustomOp(model.graph.node[0])
-    target_cycles = inst.get_exp_cycles() // 4
+    # between the cycles of SIMD 4 and SIMD 2, so neither lands on the target
+    target_cycles = inst.get_exp_cycles() // 4 + 1
     model = model.transform(SetFolding(target_cycles_per_frame=target_cycles))
     inst = getCustomOp(model.graph.node[0])
     simd = inst.get_nodeattr("SIMD")
@@ -310,4 +311,4 @@ def test_set_folding_crop_and_selecttoken(op):
     # the next smaller divisor misses the target
     smaller = [d for d in range(1, simd) if channels % d == 0]
     inst.set_nodeattr("SIMD", smaller[-1])
-    assert inst.get_exp_cycles() >= target_cycles
+    assert inst.get_exp_cycles() > target_cycles
