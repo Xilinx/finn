@@ -20,13 +20,17 @@ from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.general import GiveUniqueNodeNames
+from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
 from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
 
 import finn.core.onnx_exec as oxe
 from finn.analysis.fpgadataflow.exp_cycles_per_layer import exp_cycles_per_layer
 from finn.transformation.fpgadataflow.compile_cppsim import CompileCppSim
-from finn.transformation.fpgadataflow.convert_to_hw_layers import InferCrop
+from finn.transformation.fpgadataflow.convert_to_hw_layers import (
+    InferCrop,
+    MergeConsecutiveCrops,
+)
 from finn.transformation.fpgadataflow.create_stitched_ip import CreateStitchedIP
 from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import get_tree_model
 from finn.transformation.fpgadataflow.hlssynth_ip import HLSSynthIP
@@ -62,6 +66,78 @@ def make_crop_modelwrapper(ishape, axis, indices, idt):
     model.set_tensor_datatype("inp", idt)
     model.set_tensor_datatype("outp", idt)
     return model
+
+
+def make_gathers_modelwrapper(ishape, gathers, idt=DataType["INT8"]):
+    """Gathers in a chain, one (axis, indices) each, as an export writes a crop."""
+    inp = helper.make_tensor_value_info("inp", TensorProto.FLOAT, ishape)
+    outp = helper.make_tensor_value_info("outp", TensorProto.FLOAT, None)
+    nodes, inits, src = [], [], "inp"
+    for i, (axis, indices) in enumerate(gathers):
+        dst = "outp" if i == len(gathers) - 1 else f"g{i}"
+        nodes.append(helper.make_node("Gather", [src, f"idx{i}"], [dst], axis=axis))
+        inits.append(numpy_helper.from_array(np.asarray(indices, dtype=np.int64), f"idx{i}"))
+        src = dst
+    graph = helper.make_graph(nodes, "gathers", [inp], [outp], inits)
+    model = ModelWrapper(qonnx_make_model(graph), fix_missing_initializer_valueinfo=True)
+    model = model.transform(InferShapes())
+    model.set_tensor_datatype("inp", idt)
+    return model.transform(InferDataTypes())
+
+
+# Gathers InferCrop leaves: the channel axis, the batch axis, gaps, a scalar index
+@pytest.mark.parametrize(
+    "ishape,axis,indices",
+    [
+        pytest.param([1, 6, 7, 3], 3, [0, 1], id="channels"),
+        pytest.param([2, 6, 7, 3], 0, [1], id="batch"),
+        pytest.param([1, 6, 7, 3], 1, [1, 3], id="gap"),
+        pytest.param([1, 6, 7, 3], 2, 4, id="scalar"),
+    ],
+)
+@pytest.mark.fpgadataflow
+def test_infer_crop_leaves_other_gathers(ishape, axis, indices):
+    model = make_gathers_modelwrapper(ishape, [(axis, indices)])
+    model = model.transform(InferCrop())
+    assert [n.op_type for n in model.graph.node] == ["Gather"]
+
+
+# Input shape and the (axis, indices) of the two Gathers: height then width,
+# width twice, the width of a WC tensor twice
+@pytest.mark.parametrize(
+    "ishape,gathers,box",
+    [
+        pytest.param([1, 6, 7, 3], [(1, [1, 2, 3, 4]), (2, [2, 3, 4, 5])], [1, 1, 2, 1], id="hw"),
+        pytest.param([6, 7, 3], [(1, [1, 2, 3, 4, 5]), (-2, [1, 2])], [0, 0, 2, 3], id="ww"),
+        pytest.param([7, 3], [(0, [0, 1, 2, 3, 4, 5]), (0, [3, 4])], [0, 0, 3, 2], id="2d"),
+    ],
+)
+@pytest.mark.fpgadataflow
+def test_merge_consecutive_crops(ishape, gathers, box):
+    x = gen_finn_dt_tensor(DataType["INT8"], ishape)
+    y = x
+    for axis, indices in gathers:
+        y = np.take(y, indices, axis=axis)
+    model = make_gathers_modelwrapper(ishape, gathers)
+    model = model.transform(InferCrop())
+    assert [n.op_type for n in model.graph.node] == ["Crop", "Crop"]
+    model = model.transform(MergeConsecutiveCrops())
+    assert [n.op_type for n in model.graph.node] == ["Crop"]
+    crop = getCustomOp(model.graph.node[0])
+    sides = ["CropNorth", "CropSouth", "CropWest", "CropEast"]
+    assert [crop.get_nodeattr(side) for side in sides] == box
+    assert np.array_equal(oxe.execute_onnx(model, {"inp": x})["outp"], y)
+
+
+@pytest.mark.fpgadataflow
+def test_merge_consecutive_crops_skips_fork():
+    model = make_gathers_modelwrapper([1, 6, 7, 3], [(1, [1, 2, 3, 4]), (2, [2, 3])])
+    model = model.transform(InferCrop())
+    fork = helper.make_tensor_value_info("fork", TensorProto.FLOAT, None)
+    model.graph.node.append(helper.make_node("Identity", [model.graph.node[0].output[0]], ["fork"]))
+    model.graph.output.append(fork)
+    model = model.transform(MergeConsecutiveCrops())
+    assert [n.op_type for n in model.graph.node] == ["Crop", "Crop", "Identity"]
 
 
 def prepare_crop_stitched_ip_model(model):

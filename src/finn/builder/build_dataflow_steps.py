@@ -688,6 +688,7 @@ def step_convert_to_hw(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWr
         model, ["Gather"], to_hw.InferSelectTokenLayer(), "token selection layers"
     )
     model = apply_if_relevant(model, ["Gather"], to_hw.InferCrop(), "crop layers")
+    model = apply_if_relevant(model, ["Crop"], to_hw.MergeConsecutiveCrops(), "consecutive crops")
     model = apply_if_relevant(model, ["Gather"], to_hw.InferLookupLayer(), "lookup layers")
 
     # Activation functions

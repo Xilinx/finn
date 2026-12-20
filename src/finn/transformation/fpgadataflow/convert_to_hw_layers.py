@@ -48,7 +48,7 @@ from qonnx.core.datatype import BaseDataType, DataType
 from qonnx.core.modelwrapper import ModelWrapper
 from qonnx.custom_op.registry import getCustomOp
 from qonnx.transformation.base import Transformation
-from qonnx.transformation.general import SortGraph
+from qonnx.transformation.general import RemoveUnusedTensors, SortGraph
 from qonnx.transformation.infer_datatypes import InferDataTypes
 from qonnx.transformation.infer_shapes import InferShapes
 from qonnx.util.basic import get_by_name
@@ -2473,121 +2473,109 @@ class InferSelectTokenLayer(Transformation):
 
 
 class InferCrop(Transformation):
-    """
-    Find gather layers that can be converted into a Crop layer
-    and replace them with a Crop layer
-    """
+    """Convert Gathers that crop the height or width of an NHWC tensor (or the width
+    of a WC tensor) with constant consecutive int64 indices into Crop layers. Other
+    Gathers stay, e.g. for InferLookupLayer or the host."""
+
+    @staticmethod
+    def _crop_box(input_shape: list[int], axis: int, indices: np.ndarray) -> list[int] | None:
+        """[north, south, west, east] of the Gather as a crop, or None if it is not one."""
+        rank = len(input_shape)
+        # a scalar index drops the axis, which a Crop keeps
+        if rank < 2 or indices.dtype != np.int64 or indices.ndim != 1:
+            return None
+        axis %= rank
+        # the height and width of (N)HWC, or the width of WC
+        if axis not in ([rank - 3, rank - 2] if rank >= 3 else [rank - 2]):
+            return None
+        indices = indices % input_shape[axis]
+        if not elements_are_consecutive(indices):
+            return None
+        first, last = int(np.min(indices)), input_shape[axis] - int(np.max(indices)) - 1
+        return [first, last, 0, 0] if axis == rank - 3 else [0, 0, first, last]
 
     def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
         graph = model.graph
-        node_ind = 0
         graph_modified = False
-        for n in graph.node:
-            node_ind += 1
-            if n.op_type == "Gather":
-                # ensure that the indices input is an initializer
-                if model.get_initializer(n.input[1]) is None:
-                    continue
-
-                # ensure that the axis is among the two innermost dimensions
-                input_shape = model.get_tensor_shape(n.input[0])
-                assert (
-                    len(input_shape) > 1
-                ), "Input shape needs to be at least 2D to be converted to Crop."
-
-                max_index = len(input_shape) - 1
-                axis = get_by_name(n.attribute, "axis").i
-                if len(input_shape) >= 3:
-                    assert axis in [
-                        max_index - 1,
-                        max_index - 2,
-                    ], "Crop Operates on height and width of the input, assuming (N)HWC layout."
-                else:
-                    assert (
-                        axis == max_index - 1
-                    ), "Crop Operates on width of the input, for 2D input assuming WC layout."
-                is_vertical = axis == max_index  # otherwise horizontal
-                assert is_vertical is False, "This operator does not current support vertical crops"
-
-                # assume that the indices input is an int64 scalar or array
-                indices = model.get_initializer(n.input[1])
-                assert indices.dtype == np.int64, "Indices must be int64"
-                # Handle both scalar (0-d) and array cases
-                if indices.ndim == 0:
-                    # Single scalar index - always consecutive
-                    indices_to_check = np.array([indices.item()])
-                else:
-                    indices_to_check = indices
-                assert elements_are_consecutive(indices_to_check), "Indices must be consecutive"
-
-                idt0 = model.get_tensor_datatype(n.input[0])
-
-                crop_north = 0
-                crop_east = 0
-                crop_west = 0
-                crop_south = 0
-                num_inp_vec = [0]
-
-                if len(input_shape) >= 3:
-                    height_ind = len(input_shape) - 3
-                    width_ind = len(input_shape) - 2
-                    channels_ind = len(input_shape) - 1
-
-                    height = input_shape[height_ind]
-                    width = input_shape[width_ind]
-                    channels = input_shape[channels_ind]
-                    # save other dimensions in numInpVectors
-                    if len(input_shape) > 3:
-                        num_inp_vec = list(input_shape[:height_ind])
-
-                    crop_min = int(np.min(indices_to_check))
-                    crop_max = input_shape[axis] - int(np.max(indices_to_check)) - 1
-
-                    if axis == height_ind:
-                        crop_north = crop_min
-                        crop_south = crop_max
-                    elif axis == width_ind:
-                        crop_west = crop_min
-                        crop_east = crop_max
-
-                elif len(input_shape) == 2:
-                    # if there are only two dimensions, assume
-                    height = 0
-                    width_ind = len(input_shape) - 2
-                    channels_ind = len(input_shape) - 1
-                    width = input_shape[width_ind]
-                    channels = input_shape[channels_ind]
-
-                    # axis is on width dimension
-                    crop_west = int(np.min(indices_to_check))
-                    crop_east = input_shape[axis] - int(np.max(indices_to_check)) - 1
-
-                # create and insert new node
-                new_node = helper.make_node(
-                    "Crop",
-                    [n.input[0]],  # input tensor(s)
-                    [n.output[0]],  # output tensor(s)
-                    domain="finn.custom_op.fpgadataflow",
-                    backend="fpgadataflow",
-                    DataType=idt0.name,
-                    name="Crop" + n.name,
-                    SIMD=1,
-                    ImgDim=[height, width],
-                    NumChannels=channels,
-                    CropNorth=crop_north,
-                    CropEast=crop_east,
-                    CropWest=crop_west,
-                    CropSouth=crop_south,
-                    numInputVectors=num_inp_vec,
-                )
-                graph.node.insert(node_ind, new_node)
-                graph.node.remove(n)
-                graph_modified = True
+        for n in list(graph.node):
+            if n.op_type != "Gather":
+                continue
+            indices = model.get_initializer(n.input[1])
+            if indices is None:
+                continue
+            input_shape = list(model.get_tensor_shape(n.input[0]))
+            axis_attr = get_by_name(n.attribute, "axis")
+            axis = axis_attr.i if axis_attr is not None else 0
+            box = self._crop_box(input_shape, axis, np.asarray(indices))
+            if box is None:
+                continue
+            crop_north, crop_south, crop_west, crop_east = box
+            rank = len(input_shape)
+            if rank >= 3:
+                height, width, channels = input_shape[-3:]
+                num_inp_vec = input_shape[:-3] if rank > 3 else [0]
+            else:
+                height, (width, channels), num_inp_vec = 0, input_shape, [0]
+            new_node = helper.make_node(
+                "Crop",
+                [n.input[0]],
+                [n.output[0]],
+                domain="finn.custom_op.fpgadataflow",
+                backend="fpgadataflow",
+                DataType=model.get_tensor_datatype(n.input[0]).name,
+                name="Crop" + n.name,
+                SIMD=1,
+                ImgDim=[height, width],
+                NumChannels=channels,
+                CropNorth=crop_north,
+                CropEast=crop_east,
+                CropWest=crop_west,
+                CropSouth=crop_south,
+                numInputVectors=num_inp_vec,
+            )
+            graph.node.insert(list(graph.node).index(n), new_node)
+            graph.node.remove(n)
+            graph_modified = True
 
         if graph_modified:
             model = model.transform(InferShapes())
             model = model.transform(InferDataTypes())
         return (model, graph_modified)
+
+
+class MergeConsecutiveCrops(Transformation):
+    """Merge a Crop that feeds only another Crop into that one: the crops of each
+    side add up. A crop over height and width, exported as one Gather per axis,
+    thus becomes one layer."""
+
+    SIDES = ("CropNorth", "CropSouth", "CropWest", "CropEast")
+
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
+        graph = model.graph
+        graph_outputs = {o.name for o in graph.output}
+        for first in graph.node:
+            if first.op_type != "Crop" or first.output[0] in graph_outputs:
+                continue
+            consumers = model.find_consumers(first.output[0])
+            if consumers is None or len(consumers) != 1 or consumers[0].op_type != "Crop":
+                continue
+            second = consumers[0]
+            a, b = getCustomOp(first), getCustomOp(second)
+            same = ("DataType", "NumChannels", "numInputVectors")
+            if any(a.get_nodeattr(k) != b.get_nodeattr(k) for k in same):
+                continue
+            height, width = a.get_nodeattr("ImgDim")
+            n, s, w, e = (a.get_nodeattr(side) for side in self.SIDES)
+            if list(b.get_nodeattr("ImgDim")) != [height - n - s, width - w - e]:
+                continue
+            for side in self.SIDES:
+                b.set_nodeattr(side, a.get_nodeattr(side) + b.get_nodeattr(side))
+            b.set_nodeattr("ImgDim", a.get_nodeattr("ImgDim"))
+            second.input[0] = first.input[0]
+            graph.node.remove(first)
+            model = model.transform(RemoveUnusedTensors())
+            return (model, True)
+        return (model, False)
 
 
 class InferStreamingReshape(Transformation):
