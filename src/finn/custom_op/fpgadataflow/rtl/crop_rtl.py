@@ -39,7 +39,9 @@ class Crop_rtl(Crop, RTLBackend):
         }
 
     def lut_estimation(self, fpgapart: str = "") -> int:
-        """Output register select (two bits per LUT), one LUT per counter bit, handshake."""
+        """LUTs of the crop core: the output register's select between its skid
+        buffer and its input (two data bits per LUT), one per bit of the channel
+        fold, column and row counters, and the handshake."""
         params = self._get_template_param_dict()
         width = int(params["FOLD_WIDTH"])
         counters = sum((int(params[d]) - 1).bit_length() for d in ("H", "W", "CF"))

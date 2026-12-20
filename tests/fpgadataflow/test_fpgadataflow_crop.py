@@ -14,9 +14,7 @@
 
 import pytest
 
-import json
 import numpy as np
-import os
 from onnx import TensorProto, helper, numpy_helper
 from qonnx.core.datatype import DataType
 from qonnx.core.modelwrapper import ModelWrapper
@@ -28,7 +26,10 @@ from qonnx.util.basic import gen_finn_dt_tensor, qonnx_make_model
 import finn.core.onnx_exec as oxe
 from finn.analysis.fpgadataflow.exp_cycles_per_layer import exp_cycles_per_layer
 from finn.transformation.fpgadataflow.compile_cppsim import CompileCppSim
-from finn.transformation.fpgadataflow.convert_to_hw_layers import InferCrop
+from finn.transformation.fpgadataflow.convert_to_hw_layers import (
+    InferCrop,
+    InferSelectTokenLayer,
+)
 from finn.transformation.fpgadataflow.create_stitched_ip import CreateStitchedIP
 from finn.transformation.fpgadataflow.fifo_sizing.tree_models.base import get_tree_model
 from finn.transformation.fpgadataflow.hlssynth_ip import HLSSynthIP
@@ -323,6 +324,7 @@ def test_crop_rtl_tree_model_token_counts():
 
 @pytest.mark.fpgadataflow
 def test_crop_rtl_lut_estimate():
+    """Crop_rtl estimates LUTs, more for a wider fold (HWCustomOp's default is 0)."""
     model = make_crop_modelwrapper([1, 8, 8, 16], 1, list(range(1, 7)), DataType["INT8"])
     model = model.transform(InferCrop())
     model = model.transform(SpecializeLayers(FPGA_PART))
@@ -334,12 +336,16 @@ def test_crop_rtl_lut_estimate():
     assert inst.lut_estimation(FPGA_PART) > luts
 
 
-#: ishape, axis, indices, idt, SIMD
+#: ishape, axis, indices, idt, SIMD, west and east crop added to a row crop; the
+#: estimate's constants were fitted on the first four, the last two are unseen:
+#: a crop of rows and columns in one layer, and a SelectToken (scalar index)
 CROP_RES_CASES = {
-    "rows_simd1": ([1, 8, 8, 16], 1, list(range(1, 7)), "INT8", 1),
-    "rows_simd16": ([1, 8, 8, 16], 1, list(range(1, 7)), "INT8", 16),
-    "cols_simd8": ([1, 32, 32, 64], 2, list(range(4, 28)), "INT4", 8),
-    "cols_simd32": ([1, 16, 16, 32], 2, list(range(2, 14)), "INT8", 32),
+    "rows_simd1": ([1, 8, 8, 16], 1, list(range(1, 7)), "INT8", 1, (0, 0)),
+    "rows_simd16": ([1, 8, 8, 16], 1, list(range(1, 7)), "INT8", 16, (0, 0)),
+    "cols_simd8": ([1, 32, 32, 64], 2, list(range(4, 28)), "INT4", 8, (0, 0)),
+    "cols_simd32": ([1, 16, 16, 32], 2, list(range(2, 14)), "INT8", 32, (0, 0)),
+    "rows_cols_simd4": ([1, 16, 16, 32], 1, list(range(2, 14)), "INT8", 4, (3, 1)),
+    "selecttoken_simd8": ([1, 16, 32], 1, 5, "INT8", 8, (0, 0)),
 }
 
 
@@ -348,19 +354,28 @@ CROP_RES_CASES = {
 @pytest.mark.vivado
 @pytest.mark.slow
 def test_crop_rtl_lut_estimate_against_synthesis(name):
-    """The estimate within 30 % of out-of-context place and route of the layer."""
-    ishape, axis, indices, idt, simd = CROP_RES_CASES[name]
+    """The LUT estimate of Crop_rtl (and SelectToken_rtl, which shares its core)
+    within 30 % of out-of-context place and route of the layer alone, the
+    tolerance test_dotprod_res_estimate applies to DotProd."""
+    ishape, axis, indices, idt, simd, (west, east) = CROP_RES_CASES[name]
     model = make_crop_modelwrapper(ishape, axis, indices, DataType[idt])
-    model = model.transform(InferCrop())
+    if np.ndim(indices) == 0:
+        model = model.transform(InferSelectTokenLayer())
+    else:
+        model = model.transform(InferCrop())
     model = model.transform(SpecializeLayers(FPGA_PART))
     model = model.transform(GiveUniqueNodeNames())
-    assert model.graph.node[0].op_type == "Crop_rtl"
+    assert model.graph.node[0].op_type in ("Crop_rtl", "SelectToken_rtl")
     inst = getCustomOp(model.graph.node[0])
     inst.set_nodeattr("SIMD", simd)
+    if west or east:
+        inst.set_nodeattr("CropWest", west)
+        inst.set_nodeattr("CropEast", east)
+        oshape = list(model.get_tensor_shape(model.graph.output[0].name))
+        oshape[2] -= west + east
+        model.set_tensor_shape(model.graph.output[0].name, oshape)
     est = inst.lut_estimation(FPGA_PART)
     model = model.transform(PrepareIP(FPGA_PART, CLK_NS))
     model = model.transform(CreateStitchedIP(FPGA_PART, CLK_NS, run_pnr=True))
     syn = parse_ooc_synth_results(model.get_metadata_prop("vivado_stitch_proj"))["LUT"]
-    with open(os.path.join(os.environ["FINN_BUILD_DIR"], "crop_lut_estimate.jsonl"), "a") as f:
-        f.write(json.dumps({"case": name, "est": est, "syn": syn}) + "\n")
     assert abs(est - syn) <= 0.3 * syn, (est, syn)
