@@ -160,12 +160,8 @@ RES_CASES: dict[str, tuple[Any, str, str, tuple[int, int, int, int], str]] = {
 
 #: Known outliers of the LUT estimate (measured over estimate): Vitis HLS
 #: takes six DSPs for the 4 x 4 bit products of embedded weights (268 / 408);
-#: FINN-R's model underestimates the 2 x 2 bit LUT products (1150 / 802);
-#: Vivado 2024.2 maps the weight memstream of conv_window-rtl to twice the
-#: LUTRAMs of 2026.1 (1540 / 772, the layer 3603 / 2450 LUTs; the kernel
-#: itself the same), at the edge of the 30 % already before the deeper column
-#: buffers (3559).
-LUT_TOLERANCE = {"fc_embedded-hls": 0.6, "fc_narrow-hls": 0.35, "conv_window-rtl": 0.35}
+#: FINN-R's model underestimates the 2 x 2 bit LUT products (1150 / 802).
+LUT_TOLERANCE = {"fc_embedded-hls": 0.6, "fc_narrow-hls": 0.35}
 
 
 @pytest.mark.fpgadataflow
