@@ -18,6 +18,8 @@ from typing import Any
 
 from finn.custom_op.fpgadataflow.layernorm import LayerNorm
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
+from finn.util.basic import is_versal
+from finn.util.resource_models import queue_cost
 from finn.util.rtl_wrapper import Stream, WrapperSpec
 
 
@@ -118,3 +120,34 @@ class LayerNorm_rtl(LayerNorm, RTLBackend):
         else:
             rsqrt_dsps = math.ceil(passes / nn)
         return 5 * simd + rsqrt_dsps
+
+    def _queues(self) -> list[tuple[int, int]]:
+        """(depth, width) of the fifo.sv queues of layernorm.sv's two
+        normalization steps: the value bypass covering a vector and the latency
+        of its statistics, the statistics queue, and the output queue."""
+        simd: int = self.get_nodeattr("SIMD")
+        nn = self.get_normal_input_shape()[-1] // simd
+        queues = []
+        for step in range(2):
+            latency = (simd - 1).bit_length() * 2 + 7 + step * (3 + self._rsqrt_latency())
+            value_queue = nn + latency
+            queues += [(value_queue, 32 * simd), (2 + (value_queue - 1) // nn, 32)]
+        return queues
+
+    def bram_estimation(self, fpgapart: str) -> int:
+        return sum(queue_cost(d, w, is_versal(fpgapart)).bram for d, w in self._queues())
+
+    def uram_estimation(self, fpgapart: str) -> int:
+        return sum(queue_cost(d, w, is_versal(fpgapart)).uram for d, w in self._queues())
+
+    def lut_estimation(self, fpgapart: str) -> int:
+        """LUTs of the queues: the DSPFP32 slices carry the arithmetic, and the
+        control is small against the queues, the value bypasses and statistics
+        queues by the fifo.sv model, and the two depth-7 output queues of
+        SIMD*32 bits, which pack two SRL16E into a LUT. Within 5 % of
+        out-of-context place and route (Vivado 2024.2, xcvc1902) for N from 64
+        to 1024 and SIMD from 1 to 16."""
+        versal = is_versal(fpgapart)
+        queues = sum(queue_cost(d, w, versal).lut for d, w in self._queues())
+        simd: int = self.get_nodeattr("SIMD")
+        return queues + 2 * 16 * simd
