@@ -14,6 +14,8 @@ from typing import Any, cast
 
 from finn.custom_op.fpgadataflow.hwsoftmax import HWSoftmax
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
+from finn.util.basic import is_versal
+from finn.util.resource_models import queue_cost
 from finn.util.rtl_wrapper import Stream, WrapperSpec
 
 
@@ -72,6 +74,52 @@ class HWSoftmax_rtl(HWSoftmax, RTLBackend):
         beats_per_vec = max(1, n // simd)
         # Pipeline fill: ~50 cycles (tree + poly + recip + div latencies)
         return cast(int, n_beats + beats_per_vec + 50)
+
+    def _queues(self) -> list[tuple[int, int]]:
+        """(depth, width) of the fifo.sv queues of softmaxf (two Newton-Raphson
+        iterations, a degree-2 exponential): the input replay over a vector,
+        the maximum, the exponentials (24-bit fixed point) over a vector and
+        the round trip through the reciprocal, the sum, the reciprocal and the
+        output."""
+        simd: int = self.get_nodeattr("SIMD")
+        n = self.get_normal_input_shape()[-1]
+        beats = n // simd
+        tree = (simd - 1).bit_length()
+        sum_latency = 10 + tree
+        return [
+            (beats + tree + 4, 32 * simd),
+            (4, 33),
+            (beats + sum_latency + 19 + 3, 24 * simd),
+            (sum_latency + 3, n.bit_length() + 23),
+            (20, 32),
+            (7, 32 * simd),
+        ]
+
+    def bram_estimation(self, fpgapart: str) -> int:
+        return sum(queue_cost(d, w, is_versal(fpgapart)).bram for d, w in self._queues())
+
+    def uram_estimation(self, fpgapart: str) -> int:
+        return sum(queue_cost(d, w, is_versal(fpgapart)).uram for d, w in self._queues())
+
+    def dsp_estimation(self, fpgapart: str) -> int:
+        """DSPFP32 slices of softmaxf: per SIMD lane the subtraction of the
+        maximum, the two Horner steps of the exponential and the final
+        product, and the three of each of the two Newton-Raphson iterations of
+        the reciprocal."""
+        simd: int = self.get_nodeattr("SIMD")
+        return 4 * simd + 6
+
+    def lut_estimation(self, fpgapart: str) -> int:
+        """LUTs of the queues by the fifo.sv model and about 330 per SIMD lane
+        for the comparisons of the maximum tree, the exponential's segment
+        selection and fixed-point conversion, the sum tree and the conversions
+        to FP32 (int_to_fp32 of integer inputs included), plus 100 for the
+        control. Fitted to out-of-context place and route (Vivado 2024.2,
+        xcvc1902) for N from 64 to 1024 and SIMD from 1 to 16, within 15 %."""
+        versal = is_versal(fpgapart)
+        simd: int = self.get_nodeattr("SIMD")
+        queues = sum(queue_cost(d, w, versal).lut for d, w in self._queues())
+        return queues + 100 + 330 * simd
 
     def execute_node(self, context: dict[str, np.ndarray], graph: GraphProto) -> None:
         mode = self.get_nodeattr("exec_mode")
