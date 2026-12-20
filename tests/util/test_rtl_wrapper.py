@@ -1356,3 +1356,21 @@ def test_memstream_wrapper(tmp_path, sets, depth, width, addr, set_pin):
         str(tmp_path / "m0_memstream_wrapper.v")
     ]
     assert finnlib.rtl_files(memstream.KERNEL) == files[:-2]
+
+
+# sets, depth, the ram_style asked for and passed: an "auto" memory of up to 32
+# words is passed as "distributed" (declared at a power of two by the kernel)
+@pytest.mark.parametrize(
+    "sets, depth, asked, passed",
+    [
+        (1, 24, "auto", "distributed"),
+        (3, 8, "auto", "distributed"),
+        (1, 32, "auto", "distributed"),
+        (1, 33, "auto", "auto"),
+        (1, 24, "block", "block"),
+        (1, 512, "ultra", "ultra"),
+    ],
+)
+def test_memstream_wrapper_ram_style(sets, depth, asked, passed):
+    w = memstream_wrapper("m0" + memstream.SUFFIX, sets, depth, 768, "", ram_style=asked)
+    assert w.generics["RAM_STYLE"] == '"%s"' % passed
