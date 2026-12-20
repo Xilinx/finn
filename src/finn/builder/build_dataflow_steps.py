@@ -181,6 +181,7 @@ from finn.transformation.streamline.reorder import (
     MakeMaxPoolNHWC,
     MoveTransposePastEltwise,
     MoveTransposePastFork,
+    MoveTransposePastGather,
     MoveTransposePastJoinAdd,
 )
 from finn.transformation.streamline.round_thresholds import RoundAndClipThresholds
@@ -519,11 +520,13 @@ def step_streamline(model: ModelWrapper, cfg: DataflowBuildConfig) -> ModelWrapp
     # MatMuls as XNOR popcounts, their corrections streamlined into the
     # thresholds, then every recognized layer as a DotProd between Transposes,
     # which the passes below cancel. Convolutions are not lowered to MatMul.
+    # A Transpose moves past a crop Gather, which then crops in NHWC.
     model = model.transform(ConvertBipolarToXnorPopcount())
     model = model.transform(Streamline())
     model = model.transform(InferDotProd())
     model = model.transform(MakeMaxPoolNHWC())
     model = model.transform(absorb.AbsorbTransposeIntoMultiThreshold())
+    model = model.transform(MoveTransposePastGather())
     model = model.transform(MakeMaxPoolNHWC())
     model = model.transform(absorb.AbsorbConsecutiveTransposes())
     model = model.transform(ConvertBipolarMatMulToXnorPopcount())
