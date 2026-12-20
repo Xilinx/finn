@@ -732,14 +732,20 @@ def test_convert_to_hw_avgpool(config, idt, consumer):
     assert (y_produced == y_expected).all()
 
 
+# the layer after the pool and its padding: no layer to take the 1 / (kh kw),
+# or padding, which the window sum cannot average
+@pytest.mark.parametrize(
+    "consumer, pads",
+    [(None, [0, 0, 0, 0]), ("MultiThreshold", [1, 0, 1, 0])],
+    ids=["no-taker", "padded"],
+)
 @pytest.mark.fpgadataflow
-def test_convert_to_hw_avgpool_needs_a_taker():
+def test_convert_to_hw_avgpool_needs_a_taker(consumer, pads):
     """An AveragePool without a layer after it to take the 1 / (kh kw), or with
     padding, stays."""
-    for consumer, pads in [(None, [0, 0, 0, 0]), ("MultiThreshold", [1, 0, 1, 0])]:
-        model = make_avgpool_modelwrapper(8, 9, 2, 3, 2, 3, DataType["UINT4"], consumer, pads)
-        model = model.transform(to_hw.InferPool())
-        assert len(model.get_nodes_by_op_type("AveragePool")) == 1
+    model = make_avgpool_modelwrapper(8, 9, 2, 3, 2, 3, DataType["UINT4"], consumer, pads)
+    model = model.transform(to_hw.InferPool())
+    assert len(model.get_nodes_by_op_type("AveragePool")) == 1
 
 
 @pytest.mark.parametrize("config", avgpool_configs)

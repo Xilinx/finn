@@ -60,7 +60,7 @@ from typing import TYPE_CHECKING, cast
 import finn.custom_op.fpgadataflow.elementwise_binary as elementwise_binary
 from finn.transformation.fpgadataflow.infer_dotprod import InferDotProd  # noqa: F401
 from finn.util.basic import resolve_resize_param_input
-from finn.util.fpgadataflow import is_fpgadataflow_node
+from finn.util.fpgadataflow import get_hw_custom_op, is_fpgadataflow_node
 
 if TYPE_CHECKING:
     from qonnx.custom_op.general.quantavgpool2d import QuantAvgPool2d
@@ -1284,7 +1284,7 @@ def _absorb_avg_pool_divisor(model: ModelWrapper, node: NodeProto, k: int) -> No
         pdt = DataType.get_smallest_possible(min(lo, -hi - 1) if lo < 0 else hi)
         model.set_tensor_datatype(node.input[1], pdt)
         if node.op_type == "Thresholding":
-            getCustomOp(node).set_nodeattr("weightDataType", pdt.name)
+            get_hw_custom_op(node).set_nodeattr("weightDataType", pdt.name)
 
 
 class InferPool(Transformation):
