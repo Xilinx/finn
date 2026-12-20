@@ -244,3 +244,69 @@ def test_loop_streams_are_declared_at_their_pins(iteration):
         tap_modules += [t[: -len(".v")] for t in taps]
     # each loop is an IP of its own: its taps are modules of their own
     assert len(set(tap_modules)) == len(tap_modules) == 2
+
+
+# loop iterations around the byte boundaries of the index stream: the index
+# runs from 0 to iterations - 1
+SET_SELECT_ITERATIONS = [2, 255, 256, 257, 65536]
+
+
+def _set_select_case(kind, iterations):
+    if kind == "Elementwise":
+        return (
+            "ElementwiseAdd_rtl",
+            dict(
+                lhs_dtype="INT4",
+                rhs_dtype="INT4",
+                out_dtype="INT5",
+                lhs_shape=[1, 4],
+                rhs_shape=[4],
+                out_shape=[1, 4],
+                PE=1,
+                rhs_style="input",
+                mem_mode="internal_decoupled",
+                mlo_max_iter=iterations,
+            ),
+        )
+    if kind == "Requant":
+        return (
+            "Requant_rtl",
+            dict(
+                NumChannels=4,
+                PE=1,
+                inputDataType="INT8",
+                outputDataType="UINT8",
+                numInputVectors=[1],
+                mem_mode="internal_decoupled",
+                mlo_max_iter=iterations,
+            ),
+        )
+    return (
+        "Thresholding_rtl",
+        dict(
+            NumChannels=4,
+            PE=1,
+            numSteps=3,
+            inputDataType="INT8",
+            weightDataType="INT8",
+            outputDataType="UINT2",
+            numInputVectors=[1],
+            mlo_max_iter=iterations,
+        ),
+    )
+
+
+@pytest.mark.fpgadataflow
+@pytest.mark.parametrize("kind", ["Elementwise", "Requant", "Thresholding"])
+@pytest.mark.parametrize("iterations", SET_SELECT_ITERATIONS)
+def test_set_select_is_the_loop_index_stream(kind, iterations):
+    """The set selection in1_V of a layer in a FINNLoop body is as wide as the
+    loop's index stream, and as the set-select pin it reaches: the byte-padded
+    width of the largest index, iterations - 1."""
+    model = helper_model(_set_select_case(kind, iterations))
+    model = model.transform(PrepareIP(PART, CLK_NS))
+    inst = getCustomOp(model.graph.node[0])
+    _check_node(inst)
+    width = dict(inst.get_verilog_top_module_intf_names()["s_axis"])["in1_V"]
+    assert width == mlo_set_select_bits(iterations)
+    assert width == -(-max((iterations - 1).bit_length(), 1) // 8) * 8
