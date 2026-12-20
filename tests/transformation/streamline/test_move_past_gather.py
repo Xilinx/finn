@@ -101,7 +101,7 @@ class CroppedPoolNet(torch.nn.Module):
 @pytest.mark.streamline
 def test_streamline_crop_gather_to_hw(tmp_path):
     """A crop exported as Gathers between NCHW layers streamlines to NHWC and
-    becomes Crop layers in the one dataflow partition."""
+    becomes one Crop layer in the one dataflow partition."""
     torch.manual_seed(0)
     x = torch.rand(1, 3, 8, 8)
     onnx_path = str(tmp_path / "cropped_pool.onnx")
@@ -122,5 +122,5 @@ def test_streamline_crop_gather_to_hw(tmp_path):
     assert np.allclose(oxe.execute_onnx(model, {iname: x.numpy()})[oname], ref, atol=1e-5)
     model = step_create_dataflow_partition(step_convert_to_hw(model, cfg), cfg)
     op_types = [n.op_type for n in model.graph.node]
-    assert op_types.count("Crop") == 2, op_types
+    assert op_types.count("Crop") == 1, op_types
     assert "Transpose" not in op_types and "Gather" not in op_types, op_types
