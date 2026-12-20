@@ -546,7 +546,7 @@ class MoveScalarLinearPastInvariants(Transformation):
     f(x+C) -> f(x) + C
     where x is a dynamic input, C is a constant tensor.
     Known f which obey this property are: Reshape, Flatten, Transpose,
-    GlobalAveragePool
+    GlobalAveragePool, and selections such as Slice and Gather (on their data input)
     """
 
     # Op-types of currently supported invariants
