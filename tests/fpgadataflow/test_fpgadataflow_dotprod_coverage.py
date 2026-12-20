@@ -83,7 +83,8 @@ def _specialize(
     """Fold (SIMD, PE[, TH, Lanes]) and specialize the DotProd of model."""
     simd, pe, th, lanes = tuple(fold) + (1, 1)[len(fold) - 2 :]
     inst = getCustomOp(model.get_nodes_by_op_type("DotProd")[0])
-    attrs = {"SIMD": simd, "PE": pe, "preferred_impl_style": impl, **attrs}
+    style = "rtl_dsp" if impl == "rtl" else impl
+    attrs = {"SIMD": simd, "PE": pe, "preferred_impl_style": style, **attrs}
     for k, v in attrs.items():
         inst.set_nodeattr(k, v)
     model = model.transform(SpecializeLayers(part))

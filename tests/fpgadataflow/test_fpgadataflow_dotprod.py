@@ -277,7 +277,7 @@ def _build(
     inst.set_nodeattr("SIMD", simd)
     inst.set_nodeattr("PE", pe)
     inst.set_nodeattr("mem_mode", mem_mode)
-    inst.set_nodeattr("preferred_impl_style", impl)
+    inst.set_nodeattr("preferred_impl_style", "rtl_dsp" if impl == "rtl" else impl)
     model = model.transform(SpecializeLayers(part))
     node = model.get_nodes_by_op_type("DotProd_" + impl)[0]
     inst = getCustomOp(node)
@@ -591,7 +591,10 @@ def _cnv_layer(name: str, impl: str) -> ModelWrapper:
     """The CNV W2A2 convolution as DotProd_<impl>, not folded."""
     c, ifm, mh, _, _ = CNV_W2A2[name]
     model = conv([1, c, ifm, ifm], mh, 3, "UINT2", "INT2").transform(InferDotProd())
-    getCustomOp(model.get_nodes_by_op_type("DotProd")[0]).set_nodeattr("preferred_impl_style", impl)
+    style = "rtl_dsp" if impl == "rtl" else impl
+    getCustomOp(model.get_nodes_by_op_type("DotProd")[0]).set_nodeattr(
+        "preferred_impl_style", style
+    )
     return model.transform(SpecializeLayers(PART)).transform(GiveUniqueNodeNames())
 
 

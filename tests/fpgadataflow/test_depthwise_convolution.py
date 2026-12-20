@@ -171,7 +171,7 @@ def to_hw(model, act, pe, impl):
             inst = getCustomOp(n)
             inst.set_nodeattr("PE", pe)
             if n.op_type == "DotProd":
-                inst.set_nodeattr("preferred_impl_style", impl)
+                inst.set_nodeattr("preferred_impl_style", "rtl_dsp" if impl == "rtl" else impl)
     model = model.transform(SpecializeLayers(PART))
     assert len(model.get_nodes_by_op_type("DotProd_" + impl)) == 1
     return model

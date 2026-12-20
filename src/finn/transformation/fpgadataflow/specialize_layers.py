@@ -60,6 +60,17 @@ def _determine_impl_style(
     node_inst = get_hw_custom_op(node)
     impl_style = node_inst.get_nodeattr("preferred_impl_style")
 
+    # DotProd_rtl on the DSP slices or on fabric dot products, as asked
+    if optype == "DotProd" and impl_style in ("rtl_dsp", "rtl_fabric"):
+        fabric = impl_style == "rtl_fabric"
+        if _dotprod_rtl_possible(node, fpgapart, fabric=fabric):
+            return "rtl"
+        warnings.warn(
+            "%s: DotProd_rtl cannot implement this layer %s, falling back to DotProd_hls"
+            % (node.name, "on the fabric" if fabric else "on the DSP slices")
+        )
+        return "hls"
+
     # MLO threshold set selection (in1_V) is implemented in RTL only
     if optype == "Thresholding" and node_inst.get_nodeattr("mlo_max_iter"):
         if impl_style == "hls":
@@ -363,8 +374,9 @@ class SpecializeLayers(Transformation):
 
     def __init__(self, fpgapart: str, fabric_max_bits: int = FABRIC_MAX_BITS) -> None:
         """fabric_max_bits: the widest operand product w * a of DotProd layers
-        that the automatic choice puts on fabric dot products (0: none);
-        a layer's preferred_impl_style takes precedence."""
+        that DotProd_rtl puts on fabric dot products, chosen automatically or by
+        preferred_impl_style "rtl" (0: none); "rtl_dsp" and "rtl_fabric" take
+        precedence."""
         super().__init__()
         self.fpgapart = fpgapart
         self.fabric_max_bits = fabric_max_bits
@@ -384,14 +396,19 @@ class SpecializeLayers(Transformation):
                 continue
             node_ind += 1
             impl_style = _determine_impl_style(node, self.fpgapart, model, self.fabric_max_bits)
-            # the automatic choice also picks the fabric dot products, an
-            # explicit RTL choice where only the fabric can compute the layer
+            # DotProd_rtl: fabric dot products or the DSP slices as "rtl_fabric" or
+            # "rtl_dsp" ask, else ("rtl" or automatic) by the standard rule:
+            # operands of w * a <= fabric_max_bits on the fabric, and where the DSP
+            # slices cannot compute the layer
             fabric = False
             if node.op_type == "DotProd" and impl_style == "rtl":
-                if get_hw_custom_op(node).get_nodeattr("preferred_impl_style") == "":
-                    fabric = _dotprod_fabric(node, self.fpgapart, self.fabric_max_bits)
+                style = get_hw_custom_op(node).get_nodeattr("preferred_impl_style")
+                if style in ("rtl_dsp", "rtl_fabric"):
+                    fabric = style == "rtl_fabric"
                 else:
-                    fabric = not _dotprod_rtl_possible(node, self.fpgapart)
+                    fabric = _dotprod_fabric(
+                        node, self.fpgapart, self.fabric_max_bits
+                    ) or not _dotprod_rtl_possible(node, self.fpgapart)
             optype = node.op_type + "_" + impl_style
 
             new_node = helper.make_node(

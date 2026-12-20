@@ -301,15 +301,23 @@ def test_specialize_dotprod_xnor() -> None:
         (dict(op="Conv", wdt="INT4", idt="INT4"), 8, "", "dsp"),
         (dict(op="Conv", wdt="INT2", idt="UINT2"), 0, "", "hls"),
         (dict(op="Conv", wdt="INT8", idt="INT8"), 64, "", "fabric"),
-        # an explicit preferred_impl_style takes precedence over it
+        # "rtl" follows it too, from 2 bits on the DSP slices beyond it
+        (dict(op="Conv", wdt="INT4", idt="INT4"), 16, "rtl", "fabric"),
+        (dict(op="Conv", wdt="INT4", idt="INT4"), 8, "rtl", "dsp"),
+        (dict(op="Conv", wdt="INT8", idt="UINT2"), 8, "rtl", "dsp"),
+        # "hls", "rtl_dsp" and "rtl_fabric" take precedence over it
         (dict(op="Conv", wdt="INT4", idt="INT4"), 16, "hls", "hls"),
-        (dict(op="Conv", wdt="INT4", idt="INT4"), 16, "rtl", "dsp"),
+        (dict(op="Conv", wdt="INT4", idt="INT4"), 16, "rtl_dsp", "dsp"),
+        (dict(op="Conv", wdt="INT8", idt="INT8"), 0, "rtl_fabric", "fabric"),
+        # where the asked core cannot compute the layer: HLS, with a warning
+        (dict(op="Conv", wdt="UINT4", idt="UINT4"), 16, "rtl_dsp", "hls"),
     ],
 )
 def test_specialize_dotprod_fabric_lever(layer: dict, max_bits: int, style: str, exp: str) -> None:
     """SpecializeLayers' fabric_max_bits (DataflowBuildConfig
-    fabric_dotp_max_bits) bounds the automatic fabric dot products; a
-    layer's preferred_impl_style overrides the automatic choice."""
+    fabric_dotp_max_bits) bounds the fabric dot products that DotProd_rtl takes
+    automatically or with preferred_impl_style "rtl"; "hls", "rtl_dsp" and
+    "rtl_fabric" override it."""
     model = _layer(**layer).transform(InferDotProd())
     getCustomOp(_dotprods(model)[0]).set_nodeattr("preferred_impl_style", style)
     model = model.transform(SpecializeLayers(PART, fabric_max_bits=max_bits))
@@ -331,8 +339,8 @@ def test_set_folding_dotprod(group: int) -> None:
     that the target needs (as the legacy layers did), the channel folds as
     window columns."""
     model = _layer("Conv", group=group).transform(InferDotProd())
-    # the RTL backend, for its pixel lanes
-    getCustomOp(_dotprods(model)[0]).set_nodeattr("preferred_impl_style", "rtl")
+    # the RTL backend on the DSP slices, for its pixel lanes
+    getCustomOp(_dotprods(model)[0]).set_nodeattr("preferred_impl_style", "rtl_dsp")
     model = model.transform(SpecializeLayers(PART))
     for target in (10000, 1000, 300, 50):
         model = model.transform(

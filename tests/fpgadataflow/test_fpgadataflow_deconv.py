@@ -157,7 +157,9 @@ def test_fpgadataflow_deconv(idim, stride, ifm_ch, ofm_ch, simd, pe, k, padding,
     model = ref_model.transform(InferDotProd())
     dp_nodes = model.get_nodes_by_op_type("DotProd")
     assert len(dp_nodes) == 1 and getCustomOp(dp_nodes[0]).get_nodeattr("Kind") == "deconv"
-    getCustomOp(dp_nodes[0]).set_nodeattr("preferred_impl_style", impl)
+    getCustomOp(dp_nodes[0]).set_nodeattr(
+        "preferred_impl_style", "rtl_dsp" if impl == "rtl" else impl
+    )
     model = model.transform(InferShapes())
     model = model.transform(GiveUniqueNodeNames())
 
