@@ -40,6 +40,12 @@ def _clog2(x: int) -> int:
     return math.ceil(math.log2(x)) if x > 1 else 0
 
 
+#: The deepest "auto" memstream memory passed as "distributed": Vivado infers
+#: LUTRAM for it at any width, and its declaration at the next power of two
+#: stays at this depth.
+AUTO_DISTRIBUTED_MAX = 32
+
+
 def memstream_wrapper(
     top: str,
     sets: int,
@@ -53,7 +59,14 @@ def memstream_wrapper(
     """The wrapper ``top`` of a memory streamer of ``sets`` sets of ``depth``
     lines of ``width`` bits each, initialized from ``init_file`` (none if empty),
     in memories of ``ram_style``; ``pumped`` with the memory on ap_clk2x,
-    ``high_performance`` for the credit-buffered output. Writes nothing."""
+    ``high_performance`` for the credit-buffered output. Writes nothing.
+
+    An "auto" memory of at most AUTO_DISTRIBUTED_MAX words is passed as
+    "distributed": Vivado takes LUTRAM for it anyway, and the kernel declares a
+    distributed memory at a power of two, which Vivado 2024.2 otherwise builds
+    from two LUTRAMs per bit (24 words: two RAM16X1S where one RAM32X1S fits)."""
+    if ram_style == "auto" and sets * depth <= AUTO_DISTRIBUTED_MAX:
+        ram_style = "distributed"
     # as memstream_axi_ap computes them
     addr_width = _clog2(sets * depth * 2 ** _clog2((width + 31) // 32)) + 2
     set_bits = _clog2(sets) if sets > 2 else 1

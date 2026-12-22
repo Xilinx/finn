@@ -80,7 +80,7 @@ def _parse_vivado_utilization_report(report_path: str) -> dict[str, int]:
         # RAMB36/FIFO* is the 36K count
         # RAMB18 is the 18K count
         "BRAM_36K": [r"^\|\s*RAMB36/FIFO\*\s*\|", r"^\|\s*RAMB36E\d*\s*\|"],
-        "BRAM_18K": [r"^\|\s*RAMB18\s*\|", r"^\|\s*RAMB18E\d*\s*\|"],
+        "BRAM_18K": [r"^\|\s*RAMB18\s*\|", r"^\|\s*RAMB18E\d*\*?\s*\|"],
         # URAM patterns
         "URAM": [r"^\|\s*URAM\s*\|", r"^\|\s*URAM288\s*\|"],
         # SRL patterns

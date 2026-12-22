@@ -95,7 +95,9 @@ class SetFolding(Transformation):
     by SetFolding is very simple and it is often possible to hand-tune the returned
     parallelism configuration for better results.
 
-    In the returned model, each node's
+    A node meets the target with at most target_cycles_per_frame cycles (the
+    cycles of target_fps at the clock period meet target_fps), as a dense window
+    plan meets its cycle budget. In the returned model, each node's
     cycles_estimate attribute will be set to its estimated number of cycles.
 
     If two_pass_relaxation is enabled,
@@ -141,7 +143,7 @@ class SetFolding(Transformation):
         for val in divisors(max_val):
             node_inst.set_nodeattr(attr_name, val)
             cyc = node_inst.get_exp_cycles()
-            if cyc < self.target_cycles_per_frame:
+            if cyc <= self.target_cycles_per_frame:
                 # finish if target met
                 break
 
@@ -167,7 +169,7 @@ class SetFolding(Transformation):
         wbits = node_inst.get_input_datatype(1).bitwidth()
 
         def done() -> bool:
-            return node_inst.get_exp_cycles() < self.target_cycles_per_frame
+            return node_inst.get_exp_cycles() <= self.target_cycles_per_frame
 
         def raise_simd(candidates: Iterable[int]) -> None:
             # the last legal SIMD within the weight width that is not too fast
@@ -216,6 +218,9 @@ class SetFolding(Transformation):
         ]
         # these ops use SIMD parallelism, up to a max value of NumChannels
         simd_ops = [
+            "Crop_hls",
+            "Crop_rtl",
+            "SelectToken_rtl",
             "StreamingSplit_hls",
             "StreamingConcat_hls",
             "LayerNorm_rtl",
@@ -269,7 +274,7 @@ class SetFolding(Transformation):
                     for simd_val in common_divisors(channels_per_stream):
                         node_inst.set_nodeattr("SIMD", simd_val)
                         cyc = node_inst.get_exp_cycles()
-                        if cyc < self.target_cycles_per_frame:
+                        if cyc <= self.target_cycles_per_frame:
                             break
                 elif op_type == "Shuffle":
                     # SIMD must divide the innermost dimension of the input and of the
@@ -284,7 +289,7 @@ class SetFolding(Transformation):
                         if cyc == 0 and simd_val > 1:
                             node_inst.set_nodeattr("SIMD", prev_simd)
                             continue
-                        if cyc < self.target_cycles_per_frame:
+                        if cyc <= self.target_cycles_per_frame:
                             break
                 elif op_type == "LayerNorm_rtl":
                     node_inst.set_nodeattr("SIMD", 1)
@@ -293,7 +298,7 @@ class SetFolding(Transformation):
                         if dim // simd_val > 12:
                             node_inst.set_nodeattr("SIMD", simd_val)
                             cyc = node_inst.get_exp_cycles()
-                            if cyc < self.target_cycles_per_frame:
+                            if cyc <= self.target_cycles_per_frame:
                                 break
                         else:
                             break

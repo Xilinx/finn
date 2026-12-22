@@ -539,6 +539,13 @@ class MoveMulPastMaxPool(Transformation):
         return (model, graph_modified)
 
 
+def _has_padding(node: NodeProto) -> bool:
+    pads = get_by_name(node.attribute, "pads")
+    auto_pad = get_by_name(node.attribute, "auto_pad")
+    padded = pads is not None and any(p != 0 for p in pads.ints)
+    return padded or (auto_pad is not None and auto_pad.s not in [b"NOTSET", b"VALID"])
+
+
 class MoveScalarLinearPastInvariants(Transformation):
     """Move scalar linear operations (mul, add) past functions which are invariant
     to them. Specifically, matches and transforms the following patterns:
@@ -546,18 +553,21 @@ class MoveScalarLinearPastInvariants(Transformation):
     f(x+C) -> f(x) + C
     where x is a dynamic input, C is a constant tensor.
     Known f which obey this property are: Reshape, Flatten, Transpose,
-    GlobalAveragePool
+    GlobalAveragePool, AveragePool without padding, and selections such as Slice
+    and Gather (on their data input)
     """
 
     # Op-types of currently supported invariants
     SUPPORTED_INVARIANTS = {
         "GlobalAveragePool",
+        "AveragePool",
         "Reshape",
         "Transpose",
         "Flatten",
         "Slice",
         "Squeeze",
         "Unsqueeze",
+        "Gather",
     }
 
     def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
@@ -573,6 +583,9 @@ class MoveScalarLinearPastInvariants(Transformation):
                 mode = get_by_name(n.attribute, "mode").s.decode("ascii")
                 is_nearest_neighbor_resample = mode == "nearest"
             if n.op_type in self.SUPPORTED_INVARIANTS or is_nearest_neighbor_resample:
+                # padding averaged in does not commute with an Add
+                if n.op_type == "AveragePool" and _has_padding(n):
+                    continue
                 in0 = n.input[0]
                 if in0 is None:
                     continue
@@ -1066,6 +1079,43 @@ class MoveTransposePastSplit(Transformation):
             model = model.transform(SortGraph(), make_deepcopy=False, cleanup=False)
 
         return (model, graph_modified)
+
+
+class MoveTransposePastGather(Transformation):
+    """Move a Transpose past the Gather with constant 1-D indices that it feeds
+    alone, gathering on the matching axis of the Transpose's input."""
+
+    def apply(self, model: ModelWrapper) -> tuple[ModelWrapper, bool]:
+        graph = model.graph
+        graph_outputs = [o.name for o in graph.output]
+        for n in graph.node:
+            perm_attr = get_by_name(n.attribute, "perm")
+            if n.op_type != "Transpose" or perm_attr is None or n.output[0] in graph_outputs:
+                continue
+            consumers = model.find_consumers(n.output[0])
+            if consumers is None or len(consumers) != 1 or consumers[0].op_type != "Gather":
+                continue
+            gather = consumers[0]
+            indices = model.get_initializer(gather.input[1])
+            if gather.input[0] != n.output[0] or indices is None or indices.ndim != 1:
+                continue
+            perm = list(perm_attr.ints)
+            axis_attr = get_by_name(gather.attribute, "axis")
+            axis = (axis_attr.i if axis_attr is not None else 0) % len(perm)
+            x, mid, y = n.input[0], n.output[0], gather.output[0]
+            gather.input[0], gather.output[0] = x, mid
+            n.input[0], n.output[0] = mid, y
+            if axis_attr is not None:
+                gather.attribute.remove(axis_attr)
+            gather.attribute.append(oh.make_attribute("axis", perm[axis]))
+            shape = list(model.get_tensor_shape(x))
+            shape[perm[axis]] = int(indices.size)
+            model.set_tensor_shape(mid, shape)
+            model.set_tensor_datatype(mid, model.get_tensor_datatype(x))
+            graph.node.remove(gather)
+            graph.node.insert(list(graph.node).index(n), gather)
+            return (model, True)
+        return (model, False)
 
 
 class MoveMaxPoolPastMultiThreshold(Transformation):

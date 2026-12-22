@@ -669,6 +669,9 @@ class BackendHost(Protocol):
     def get_input_datatype(self, ind: int = 0) -> BaseDataType:
         ...
 
+    def get_exp_cycles(self) -> int:
+        ...
+
     def get_output_datatype(self, ind: int = 0) -> BaseDataType:
         ...
 

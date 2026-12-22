@@ -17,7 +17,7 @@ from typing import Any
 from finn.custom_op.fpgadataflow import elementwise_binary
 from finn.custom_op.fpgadataflow.elementwise_binary import ElementwiseBinaryOperation
 from finn.custom_op.fpgadataflow.rtlbackend import RTLBackend
-from finn.util.basic import tcl_list
+from finn.util.basic import is_versal, tcl_list
 from finn.util.data_packing import (
     npy_to_rtlsim_input,
     pack_innermost_dim_as_hex_string,
@@ -25,7 +25,9 @@ from finn.util.data_packing import (
 )
 from finn.util.memstream import memstream_files
 from finn.util.mlo import mlo_set_select_bits
+from finn.util.resource_models import FifoCost, memory_cost, resolve_memory_style
 from finn.util.rtl_wrapper import Stream, WrapperSpec
+from finn.util.taps import Spec, input_gen_memories
 
 
 class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
@@ -530,6 +532,83 @@ class ElementwiseBinary_rtl(ElementwiseBinaryOperation, RTLBackend):
         if len(folded_lhs) >= 2:
             return list(folded_lhs[:-1])
         return [1]
+
+    def _memories(self) -> list[tuple[int, int, str]]:
+        """(depth, width, style) of the memories: the memstream of the const as
+        ram_style elaborates (Vivado's choice for "auto"), and the buffer of
+        the input_gen replaying its words where it broadcasts along an inner
+        axis."""
+        ram_style = self.get_nodeattr("ram_style")
+        mems = [
+            (depth, width, resolve_memory_style(depth, width, ram_style))
+            for width, depth in self._parameter_memory_specs()
+        ]
+        dims, coefs, _ = self._const_stream_nest()
+        if dims:
+            spec = Spec(dims[0] * coefs[0], 1, tuple(zip(dims, coefs)))
+            mems += input_gen_memories(spec, self.get_instream_width(1))
+        return mems
+
+    def _memory_costs(self, fpgapart: str) -> list[FifoCost]:
+        versal = is_versal(fpgapart)
+        return [memory_cost(d, w, st, versal) for d, w, st in self._memories()]
+
+    def bram_estimation(self, fpgapart: str) -> int:
+        return sum(c.bram for c in self._memory_costs(fpgapart))
+
+    def uram_estimation(self, fpgapart: str) -> int:
+        return sum(c.uram for c in self._memory_costs(fpgapart))
+
+    def bram_efficiency_estimation(self, fpgapart: str) -> float:
+        """Bits of the BRAM-backed memories over the capacity of their BRAMs."""
+        bram = self.bram_estimation(fpgapart)
+        bits = sum(d * w for d, w, st in self._memories() if st == "block")
+        return 1.0 if bram == 0 else bits / (bram * 18 * 1024)
+
+    def uram_efficiency_estimation(self, fpgapart: str) -> float:
+        """Bits of the URAM-backed memories over the capacity of their URAMs."""
+        uram = self.uram_estimation(fpgapart)
+        bits = sum(d * w for d, w, st in self._memories() if st == "ultra")
+        return 1.0 if uram == 0 else bits / (uram * 72 * 4096)
+
+    def dsp_estimation(self, fpgapart: str) -> int:
+        """A DSP slice per PE lane: the DSPFP32 of binopf for a float operand,
+        the DSP58 of binopi's integer product; integer sums are fabric adders."""
+        pe: int = self.get_nodeattr("PE")
+        both_int = DataType["FLOAT32"] not in (
+            self.get_input_datatype(0),
+            self.get_input_datatype(1),
+        )
+        return 0 if both_int and self._get_rtl_op_name() != "MUL" else pe
+
+    def lut_estimation(self, fpgapart: str) -> int:
+        """LUTs of eltwise and its parameter path. Per PE lane: the sidestep
+        selects of both operands and the output queue of fewer than 16 entries,
+        each two bits per LUT (two SRL16E per LUT for the queue); int_to_fp32
+        of an integer operand beside a float one, a LUT6 table per result bit
+        for up to 6 bits (about 8 LUTs), a leading-zero count and normalizing
+        shift beyond (about 68 LUTs for 8 to 16 bits); the adder of an integer
+        sum. Once: the memories where they are LUTRAM, 40 for the control of
+        the memstream of a constant, 64 for that of the input_gen replaying it
+        and 14 for the credit and handshake. Fitted to out-of-context place and
+        route (Vivado 2024.2, xcvc1902) of float and int-to-float sums and
+        products with PE 1 to 32, within 15 %."""
+        pe: int = self.get_nodeattr("PE")
+        a, b = self.get_input_datatype(0), self.get_input_datatype(1)
+        fp32 = DataType["FLOAT32"]
+        a_bits = 32 if a == fp32 else a.bitwidth()
+        b_bits = 32 if b == fp32 else b.bitwidth()
+        o_bits = self.get_output_datatype().bitwidth()
+        lane = (a_bits + b_bits + o_bits) // 2
+        if (a == fp32) != (b == fp32):
+            lane += 8 if min(a_bits, b_bits) <= 6 else 68
+        if a != fp32 and b != fp32 and self._get_rtl_op_name() != "MUL":
+            lane += o_bits
+        luts = 14 + pe * lane + sum(c.lut for c in self._memory_costs(fpgapart))
+        luts += 40 * len(self._parameter_memory_specs())
+        if self._const_stream_nest()[0]:
+            luts += 64
+        return int(luts)
 
     def _get_rtl_op_name(self) -> str:
         """Override in subclasses to return the correct RTL operation name."""

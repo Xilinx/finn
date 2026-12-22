@@ -46,6 +46,7 @@ from finn.transformation.fpgadataflow.set_fifo_depths import InsertAndSetFIFODep
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
 from finn.transformation.streamline.extract_norm_scale_bias import ExtractNormScaleBias
 from finn.util.basic import make_build_dir
+from finn.util.vivado import parse_ooc_synth_results
 from finn_test_helpers import assert_midstream_reset, tree_model_test
 
 test_fpga_part = "xcvc1902-vsva2197-2MP-e-S"
@@ -930,3 +931,69 @@ def test_fpgadataflow_rtl_layernorm_dsp_estimation(nn, simd, rsqrt_refinements, 
     )
     model = model.transform(SpecializeLayers(test_fpga_part))
     assert getCustomOp(model.graph.node[0]).dsp_estimation(test_fpga_part) == dsps
+
+
+@pytest.mark.fpgadataflow
+def test_fpgadataflow_rtl_layernorm_lut_estimate():
+    """LayerNorm_rtl estimates the LUTs of its queues, more for a higher SIMD,
+    and BRAM once its value bypasses are deep (HWCustomOp's defaults are 0)."""
+    est = []
+    for n, simd in [(64, 1), (64, 4), (1024, 1)]:
+        model = make_layernorm_modelwrapper([1, 4, n], simd, DataType["FLOAT32"], "rtl")
+        inst = getCustomOp(model.transform(SpecializeLayers(test_fpga_part)).graph.node[0])
+        est.append((inst.lut_estimation(test_fpga_part), inst.bram_estimation(test_fpga_part)))
+    assert 0 < est[0][0] < est[1][0]
+    assert est[0][1] == 0 < est[2][1]
+
+
+#: N, SIMD, rsqrt refinements; the estimate was checked on the first six (it
+#: has no fitted constant beyond the output queues' SRL packing), the last four
+#: are unseen
+LAYERNORM_RES_CASES = {
+    "64_1_1": (64, 1, 1),
+    "64_4_1": (64, 4, 1),
+    "384_8_1": (384, 8, 1),
+    "128_2_2": (128, 2, 2),
+    "768_16_2": (768, 16, 2),
+    "1024_1_1": (1024, 1, 1),
+    "256_4_1": (256, 4, 1),
+    "512_8_2": (512, 8, 2),
+    "96_3_1": (96, 3, 1),
+    "2048_2_1": (2048, 2, 1),
+}
+
+
+@pytest.mark.parametrize("name", LAYERNORM_RES_CASES)
+@pytest.mark.fpgadataflow
+@pytest.mark.vivado
+@pytest.mark.slow
+def test_fpgadataflow_rtl_layernorm_res_estimate_against_synthesis(name):
+    """The estimates against out-of-context place and route of the layer alone:
+    DSPs exact, BRAM within one block or 10 %, URAM exact, LUTs within 30 %, the
+    tolerances test_dotprod_res_estimate applies to DotProd."""
+    n, simd, refinements = LAYERNORM_RES_CASES[name]
+    model = make_layernorm_modelwrapper(
+        [1, 4, n], simd, DataType["FLOAT32"], "rtl", rsqrt_refinements=refinements
+    )
+    model = model.transform(SpecializeLayers(test_fpga_part))
+    model = model.transform(GiveUniqueNodeNames())
+    inst = getCustomOp(model.graph.node[0])
+    est = {
+        "DSP": inst.dsp_estimation(test_fpga_part),
+        "BRAM_18K": inst.bram_estimation(test_fpga_part),
+        "URAM": inst.uram_estimation(test_fpga_part),
+        "LUT": inst.lut_estimation(test_fpga_part),
+    }
+    model = model.transform(PrepareIP(test_fpga_part, target_clk_ns))
+    model = model.transform(CreateStitchedIP(test_fpga_part, target_clk_ns, run_pnr=True))
+    ret = parse_ooc_synth_results(model.get_metadata_prop("vivado_stitch_proj"))
+    syn = {
+        "DSP": ret.get("DSP", 0),
+        "BRAM_18K": ret.get("BRAM_18K", 0) + 2 * ret.get("BRAM_36K", 0),
+        "URAM": ret.get("URAM", 0),
+        "LUT": ret["LUT"],
+    }
+    assert est["DSP"] == syn["DSP"], (est, syn)
+    assert abs(est["BRAM_18K"] - syn["BRAM_18K"]) <= max(1, 0.1 * syn["BRAM_18K"]), (est, syn)
+    assert est["URAM"] == syn["URAM"], (est, syn)
+    assert abs(est["LUT"] - syn["LUT"]) <= 0.3 * syn["LUT"], (est, syn)

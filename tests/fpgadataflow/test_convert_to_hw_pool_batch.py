@@ -51,6 +51,7 @@ from finn.transformation.fpgadataflow.prepare_ip import PrepareIP
 from finn.transformation.fpgadataflow.prepare_rtlsim import PrepareRTLSim
 from finn.transformation.fpgadataflow.set_exec_mode import SetExecMode
 from finn.transformation.fpgadataflow.specialize_layers import SpecializeLayers
+from finn.transformation.streamline.round_thresholds import RoundAndClipThresholds
 from finn_test_helpers import assert_hls_ii, assert_midstream_reset, tree_model_test
 
 
@@ -652,6 +653,128 @@ def test_analytical_characterization_pool_fused(config, eager):
         volume_const=3,
         length_const=8,
     ), "characterized TAV does not match RTLsim'd one!"
+
+
+def make_avgpool_modelwrapper(ifm_h, ifm_w, kh, kw, sh, sw, idt, consumer, pads=None):
+    """AveragePool on an integer input, followed by a MultiThreshold or a
+    Requant (or nothing) that can take its 1 / (kh kw)."""
+    ch, ofm_h, ofm_w = 4, (ifm_h - kh) // sh + 1, (ifm_w - kw) // sw + 1
+    inp = helper.make_tensor_value_info("inp", TensorProto.FLOAT, [1, ch, ifm_h, ifm_w])
+    outp = helper.make_tensor_value_info("outp", TensorProto.FLOAT, None)
+    attrs = dict(kernel_shape=[kh, kw], strides=[sh, sw], pads=pads or [0, 0, 0, 0])
+    nodes = [helper.make_node("AveragePool", ["inp"], ["avg" if consumer else "outp"], **attrs)]
+    rng = np.random.default_rng(kh * 10 + kw)
+    if consumer == "MultiThreshold":
+        nodes.append(
+            helper.make_node(
+                "MultiThreshold",
+                ["avg", "thresh"],
+                ["outp"],
+                domain="qonnx.custom_op.general",
+                out_dtype="UINT4",
+                data_layout="NCHW",
+            )
+        )
+        thresh = np.sort(rng.uniform(idt.min(), idt.max(), (ch, 15)), axis=-1)
+    elif consumer == "Requant":
+        # the Requant works on the channels-last average
+        nodes.append(helper.make_node("Transpose", ["avg"], ["avg_nhwc"], perm=[0, 2, 3, 1]))
+        nodes.append(
+            helper.make_node(
+                "Requant",
+                ["avg_nhwc", "scale", "bias"],
+                ["outp"],
+                domain="finn.custom_op.fpgadataflow",
+                backend="fpgadataflow",
+                NumChannels=ch,
+                inputDataType="FLOAT32",
+                outputDataType="INT4",
+                numInputVectors=[1, ofm_h, ofm_w],
+            )
+        )
+    graph = helper.make_graph(nodes, "avgpool", [inp], [outp])
+    model = ModelWrapper(qonnx_make_model(graph), fix_missing_initializer_valueinfo=True)
+    if consumer == "MultiThreshold":
+        model.set_initializer("thresh", thresh.astype(np.float32))
+    elif consumer == "Requant":
+        model.set_initializer("scale", rng.uniform(0.3, 1.0, ch).astype(np.float32))
+        model.set_initializer("bias", rng.uniform(-2, 2, ch).astype(np.float32))
+    model.set_tensor_datatype("inp", idt)
+    return model.transform(InferShapes())
+
+
+#   (ifm_h, ifm_w, kh, kw, sh, sw)
+avgpool_configs = [
+    (7, 3, 6, 3, 6, 3),  # one window, last row unused
+    (8, 9, 2, 3, 2, 3),  # rectangular, no overlap
+    (7, 5, 3, 2, 2, 1),  # overlapping windows
+]
+
+
+@pytest.mark.parametrize("config", avgpool_configs)
+@pytest.mark.parametrize("idt", [DataType["UINT4"], DataType["INT4"]])
+@pytest.mark.parametrize("consumer", ["MultiThreshold", "Requant"])
+@pytest.mark.fpgadataflow
+def test_convert_to_hw_avgpool(config, idt, consumer):
+    """A float AveragePool on an integer input becomes a Pool summing the
+    window, the following layer takes the 1 / (kh kw)."""
+    model = make_avgpool_modelwrapper(*config, idt, consumer)
+    x = gen_finn_dt_tensor(idt, model.get_tensor_shape("inp"))
+    y_expected = oxe.execute_onnx(model, prepare_inputs(x))["outp"]
+    model = model.transform(to_hw.InferPool())
+    assert [n.op_type for n in model.graph.node if n.op_type != "Transpose"] == [
+        "Pool",
+        consumer,
+    ]
+    inst = getCustomOp(model.get_nodes_by_op_type("Pool")[0])
+    assert inst.get_nodeattr("KernelSize") == list(config[2:4])
+    y_produced = oxe.execute_onnx(model, prepare_inputs(x))["outp"]
+    assert (y_produced == y_expected).all()
+
+
+# the layer after the pool and its padding: no layer to take the 1 / (kh kw),
+# or padding, which the window sum cannot average
+@pytest.mark.parametrize(
+    "consumer, pads",
+    [(None, [0, 0, 0, 0]), ("MultiThreshold", [1, 0, 1, 0])],
+    ids=["no-taker", "padded"],
+)
+@pytest.mark.fpgadataflow
+def test_convert_to_hw_avgpool_needs_a_taker(consumer, pads):
+    """An AveragePool without a layer after it to take the 1 / (kh kw), or with
+    padding, stays."""
+    model = make_avgpool_modelwrapper(8, 9, 2, 3, 2, 3, DataType["UINT4"], consumer, pads)
+    model = model.transform(to_hw.InferPool())
+    assert len(model.get_nodes_by_op_type("AveragePool")) == 1
+
+
+@pytest.mark.parametrize("config", avgpool_configs)
+@pytest.mark.parametrize("exec_mode", ["cppsim", "rtlsim"])
+@pytest.mark.fpgadataflow
+@pytest.mark.slow
+@pytest.mark.vivado
+def test_convert_to_hw_avgpool_sim(config, exec_mode):
+    """The summing Pool and the Thresholding after it, against the AveragePool
+    and MultiThreshold."""
+    idt = DataType["INT4"]
+    model = make_avgpool_modelwrapper(*config, idt, "MultiThreshold")
+    x = gen_finn_dt_tensor(idt, model.get_tensor_shape("inp"))
+    y_expected = oxe.execute_onnx(model, prepare_inputs(x))["outp"]
+    model = model.transform(to_hw.InferPool())
+    model = model.transform(to_hw.InferThresholdingLayer())
+    model = model.transform(RoundAndClipThresholds())
+    model = model.transform(SpecializeLayers("xc7z020clg400-1"))
+    model = model.transform(GiveUniqueNodeNames())
+    model = model.transform(SetExecMode(exec_mode))
+    if exec_mode == "cppsim":
+        model = model.transform(PrepareCppSim())
+        model = model.transform(CompileCppSim())
+    else:
+        model = model.transform(PrepareIP("xc7z020clg400-1", 5))
+        model = model.transform(HLSSynthIP())
+        model = model.transform(PrepareRTLSim())
+    y_produced = oxe.execute_onnx(model, prepare_inputs(x))["outp"]
+    assert (y_produced == y_expected).all(), exec_mode + " mismatch"
 
 
 @pytest.mark.fpgadataflow

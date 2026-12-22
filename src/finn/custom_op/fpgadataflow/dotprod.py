@@ -162,6 +162,14 @@ class DotProd(HWCustomOp):
             "cycleBudget": ("i", False, 0),
         }
         my_attrs.update(super().get_nodeattr_types())
+        # "rtl" takes the DSP slices or fabric dot products by the standard rule
+        # (fabric_dotp_max_bits); "rtl_dsp" and "rtl_fabric" ask for one of them
+        my_attrs["preferred_impl_style"] = (
+            "s",
+            False,
+            "",
+            {"", "hls", "rtl", "rtl_dsp", "rtl_fabric"},
+        )
         # the weights are the second stream input, outside or dynamic
         my_attrs["inFIFODepths"] = ("ints", False, [2, 2])
         return my_attrs

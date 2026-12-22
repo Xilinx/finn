@@ -324,3 +324,9 @@ def memory_cost(depth: int, W: int, style: str, versal: bool = False) -> FifoCos
     if style == "srl":
         return FifoCost(0, 0, math.ceil(depth / 32) * W)
     return FifoCost(0, 0, _lutram_luts(depth, W))
+
+
+def queue_cost(depth: int, W: int, versal: bool = False) -> FifoCost:
+    """The FifoCost of a depth x W fifo.sv instance inside an operator (its
+    value and output queues), at the RAM_STYLE "auto" these leave to fifo.sv."""
+    return _fifo_cost(depth, W, _resolve(depth, W, "auto"), versal)

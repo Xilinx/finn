@@ -175,7 +175,7 @@ def test_runtime_weights_depthwise(impl_style, part):
         outputDataType=odt.name,
         mem_mode="internal_decoupled",
         runtime_writeable_weights=1,
-        preferred_impl_style=impl_style,
+        preferred_impl_style="rtl_dsp" if impl_style == "rtl" else impl_style,
     )
     graph = helper.make_graph(
         nodes=[dw_node],

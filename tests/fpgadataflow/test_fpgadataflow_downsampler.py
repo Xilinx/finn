@@ -131,7 +131,9 @@ def test_fpgadataflow_downsampler(is_1d, flip_1d, impl, exec_mode):
     model = model.transform(to_hw.InferDotProd())
     dp_nodes = model.get_nodes_by_op_type("DotProd")
     assert len(dp_nodes) == 1
-    getCustomOp(dp_nodes[0]).set_nodeattr("preferred_impl_style", impl)
+    getCustomOp(dp_nodes[0]).set_nodeattr(
+        "preferred_impl_style", "rtl_dsp" if impl == "rtl" else impl
+    )
     y_produced = execute_onnx(model, idict)["out0"]
     assert (y_produced == y_expected).all()
     model = model.transform(SpecializeLayers("xc7z020clg400-1"))
@@ -181,7 +183,7 @@ def test_fpgadataflow_analytical_characterization_downsampler(is_1d, flip_1d, im
     # the DotProd layer alone (without the layout Transposes), with its weights
     n = model.get_nodes_by_op_type("DotProd")[0]
     inst = getCustomOp(n)
-    inst.set_nodeattr("preferred_impl_style", impl)
+    inst.set_nodeattr("preferred_impl_style", "rtl_dsp" if impl == "rtl" else impl)
     weights = model.get_initializer(n.input[1])
     ishape = inst.get_normal_input_shape()
     oshape = inst.get_normal_output_shape()

@@ -83,8 +83,9 @@ def _fabric_layer(name: str, part: str, impl: str = "rtl"):
         x = (x + 1) / 2  # the graph input switched to BINARY
     model = model.transform(InferDotProd())
     inst = getCustomOp(model.get_nodes_by_op_type("DotProd")[0])
+    style = "rtl_fabric" if impl == "rtl" else impl
     for k, v in dict(
-        SIMD=simd, PE=pe, mem_mode="internal_decoupled", preferred_impl_style=impl
+        SIMD=simd, PE=pe, mem_mode="internal_decoupled", preferred_impl_style=style
     ).items():
         inst.set_nodeattr(k, v)
     model = model.transform(SpecializeLayers(part))

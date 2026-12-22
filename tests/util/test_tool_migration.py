@@ -86,7 +86,7 @@ def test_cppsim_rejects_a_failure_before_reading_stale_outputs(tmp_path, tool_di
     monkeypatch.setenv("FAKE_FAIL", "node_model")
     (tmp_path / "output_0.npy").write_bytes(b"stale")
     attrs = {"executable_path": str(executable), "code_gen_dir_cppsim": str(tmp_path)}
-    node = types.SimpleNamespace(get_nodeattr=attrs.__getitem__)
+    node = types.SimpleNamespace(get_nodeattr=attrs.__getitem__, cppsim_timeout=lambda: 60.0)
     with pytest.raises(ToolFailed):
         HLSBackend.exec_precompiled_singlenode_model(node)
     assert printed_call(tmp_path / "execute.stdout.log")["cwd"] == os.getcwd()

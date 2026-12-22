@@ -98,3 +98,12 @@ class TLastMarker_rtl(HWCustomOp, RTLBackend):
 
     def get_outstream_width(self, ind: int = 0) -> int:
         return cast(int, self.get_nodeattr("StreamWidth"))
+
+    def lut_estimation(self, fpgapart: str) -> int:
+        """LUTs of lastmarker_axi: its data path is a wire, and inserting TLAST
+        every NumIters > 1 beats takes a down counter of clog2(NumIters-1)+1
+        bits, about a LUT per bit (its carry chain with the reload select)."""
+        num_iters: int = self.get_nodeattr("NumIters")
+        if self.get_nodeattr("Direction") != "out" or num_iters <= 1:
+            return 0
+        return (num_iters - 2).bit_length() + 1

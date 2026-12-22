@@ -160,12 +160,8 @@ RES_CASES: dict[str, tuple[Any, str, str, tuple[int, int, int, int], str]] = {
 
 #: Known outliers of the LUT estimate (measured over estimate): Vitis HLS
 #: takes six DSPs for the 4 x 4 bit products of embedded weights (268 / 408);
-#: FINN-R's model underestimates the 2 x 2 bit LUT products (1150 / 802);
-#: Vivado 2024.2 maps the weight memstream of conv_window-rtl to twice the
-#: LUTRAMs of 2026.1 (1540 / 772, the layer 3603 / 2450 LUTs; the kernel
-#: itself the same), at the edge of the 30 % already before the deeper column
-#: buffers (3559).
-LUT_TOLERANCE = {"fc_embedded-hls": 0.6, "fc_narrow-hls": 0.35, "conv_window-rtl": 0.35}
+#: FINN-R's model underestimates the 2 x 2 bit LUT products (1150 / 802).
+LUT_TOLERANCE = {"fc_embedded-hls": 0.6, "fc_narrow-hls": 0.35}
 
 
 @pytest.mark.fpgadataflow
@@ -181,7 +177,7 @@ def test_dotprod_res_estimate(name: str) -> None:
     model = isolate(layer().transform(InferDotProd()))
     inst = getCustomOp(model.graph.node[0])
     attrs: dict[str, Any] = {"SIMD": simd, "PE": pe, "mem_mode": mem_mode}
-    attrs["preferred_impl_style"] = "rtl" if impl == "fabric" else impl
+    attrs["preferred_impl_style"] = {"rtl": "rtl_dsp", "fabric": "rtl_fabric"}.get(impl, impl)
     for k, v in attrs.items():
         inst.set_nodeattr(k, v)
     model = model.transform(SpecializeLayers(part))
@@ -306,7 +302,7 @@ def test_dotprod_dsp58_segment_within_chain(simd: int, pumped: int) -> None:
     inst = getCustomOp(model.get_nodes_by_op_type("DotProd")[0])
     inst.set_nodeattr("SIMD", simd)
     inst.set_nodeattr("PE", 4)
-    inst.set_nodeattr("preferred_impl_style", "rtl")
+    inst.set_nodeattr("preferred_impl_style", "rtl_dsp")
     model = model.transform(SpecializeLayers(PART_DSP58))
     inst = getCustomOp(model.get_nodes_by_op_type("DotProd_rtl")[0])
     inst.set_nodeattr("pumpedCompute", pumped)
@@ -328,7 +324,8 @@ def test_dotprod_chain_critical_path_covers_latency(chain: list) -> None:
     model = _fc_chain().transform(InferDotProd())
     for node, (impl, simd, pe, mem_mode) in zip(model.graph.node, chain):
         inst = getCustomOp(node)
-        attrs = {"SIMD": simd, "PE": pe, "mem_mode": mem_mode, "preferred_impl_style": impl}
+        style = "rtl_dsp" if impl == "rtl" else impl
+        attrs = {"SIMD": simd, "PE": pe, "mem_mode": mem_mode, "preferred_impl_style": style}
         for k, v in attrs.items():
             inst.set_nodeattr(k, v)
     model = stitch(model.transform(SpecializeLayers(PART)), PART)

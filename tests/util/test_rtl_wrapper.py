@@ -1269,8 +1269,10 @@ def _thresholding_model(op_type, c, pe, steps, idt, tdt, odt, **attrs):
             10,
             8,
         ),
-        # 256 sets: 8 bits of set index, but the loop's index stream is 16 bits wide
-        (dict(c=4, pe=2, steps=3, idt="INT8", tdt="INT8", odt="UINT2", mlo_max_iter=256), 14, 16),
+        # 256 sets: 8 bits of set index (0 to 255), as the loop's index stream
+        (dict(c=4, pe=2, steps=3, idt="INT8", tdt="INT8", odt="UINT2", mlo_max_iter=256), 14, 8),
+        # 257 sets: 9 bits of set index, a byte-padded stream of 16
+        (dict(c=4, pe=2, steps=3, idt="INT8", tdt="INT8", odt="UINT2", mlo_max_iter=257), 15, 16),
     ],
 )
 def test_thresholding_rtl_wrapper(cfg, addr, set_pin):
@@ -1356,3 +1358,21 @@ def test_memstream_wrapper(tmp_path, sets, depth, width, addr, set_pin):
         str(tmp_path / "m0_memstream_wrapper.v")
     ]
     assert finnlib.rtl_files(memstream.KERNEL) == files[:-2]
+
+
+# sets, depth, the ram_style asked for and passed: an "auto" memory of up to 32
+# words is passed as "distributed" (declared at a power of two by the kernel)
+@pytest.mark.parametrize(
+    "sets, depth, asked, passed",
+    [
+        (1, 24, "auto", "distributed"),
+        (3, 8, "auto", "distributed"),
+        (1, 32, "auto", "distributed"),
+        (1, 33, "auto", "auto"),
+        (1, 24, "block", "block"),
+        (1, 512, "ultra", "ultra"),
+    ],
+)
+def test_memstream_wrapper_ram_style(sets, depth, asked, passed):
+    w = memstream_wrapper("m0" + memstream.SUFFIX, sets, depth, 768, "", ram_style=asked)
+    assert w.generics["RAM_STYLE"] == '"%s"' % passed
