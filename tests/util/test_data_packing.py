@@ -32,17 +32,21 @@ import numpy as np
 import os
 import subprocess
 from qonnx.core.datatype import DataType
-from qonnx.util.basic import gen_finn_dt_tensor
+from qonnx.util.basic import gen_finn_dt_tensor, roundup_to_integer_multiple
 
 from finn import resources
 from finn.util import finnlib
 from finn.util.basic import make_build_dir, robust_rmtree
 from finn.util.data_packing import (
+    _pack_innermost_dim_as_hex_string_vectorized,
+    array2hexstring,
     finnpy_to_packed_bytearray,
     hls_datatype_str,
     npy_to_rtlsim_input,
     numpy_to_hls_code,
+    pack_innermost_dim_as_hex_string,
     packed_bytearray_to_finnpy,
+    to_external_tensor,
     weight_stream_to_memory_image,
 )
 from finn.util.launcher import hls_root, run_tool
@@ -227,3 +231,116 @@ def test_weight_stream_to_memory_image(dtype, beats, image):
     packed = weight_stream_to_memory_image(np.asarray(beats, dtype=np.float32), dtype)
     assert packed.dtype == np.uint8 and packed.ndim == 1
     assert packed.tobytes() == bytes.fromhex(image)
+
+
+def hex_lines_per_row(ndarray, dtype, pad_to_nbits, reverse_inner, prefix):
+    """One array2hexstring call per innermost row: the reference packer."""
+    rows = ndarray.reshape(-1, ndarray.shape[-1])
+    lines = [array2hexstring(r, dtype, pad_to_nbits, prefix, reverse_inner) for r in rows]
+    return np.array(lines).reshape(ndarray.shape[:-1])
+
+
+@pytest.mark.util
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        DataType["BIPOLAR"],
+        DataType["BINARY"],
+        DataType["TERNARY"],
+        DataType["INT2"],
+        DataType["UINT3"],
+        DataType["INT8"],
+        DataType["UINT8"],
+        DataType["INT13"],
+        DataType["UINT32"],
+        DataType["INT48"],
+        DataType["UINT63"],
+        DataType["FIXED<9,6>"],
+        DataType["FIXED<16,4>"],
+        DataType["FIXED<54,20>"],
+        DataType["FLOAT32"],
+    ],
+)
+@pytest.mark.parametrize("shape", [(5,), (1,), (3, 7), (2, 3, 4)])
+@pytest.mark.parametrize("extra_bits", [0, 1, 4, 13])
+@pytest.mark.parametrize("reverse_inner", [False, True])
+def test_pack_innermost_dim_as_hex_string(dtype, shape, extra_bits, reverse_inner):
+    """Packing whole arrays gives the strings of packing row by row, for every
+    padding (including odd hex digit counts) and both value orders."""
+    vals = gen_finn_dt_tensor(dtype, shape)
+    if dtype != DataType["FLOAT32"]:
+        # extremes of the range that the float32 container holds exactly
+        vals.flat[0] = dtype.min()
+        top = np.float32(dtype.max())
+        vals.flat[-1] = top if float(top) <= dtype.max() else np.nextafter(top, np.float32(0))
+    pad_to_nbits = roundup_to_integer_multiple(shape[-1] * dtype.bitwidth() + extra_bits, 4)
+    for prefix in ["0x", ""]:
+        packed = pack_innermost_dim_as_hex_string(vals, dtype, pad_to_nbits, reverse_inner, prefix)
+        expected = hex_lines_per_row(vals, dtype, pad_to_nbits, reverse_inner, prefix)
+        assert packed.shape == expected.shape == shape[:-1]
+        assert packed.dtype == expected.dtype
+        assert (packed == expected).all()
+    if dtype != DataType["FLOAT32"]:
+        # the strings above came from the whole-array packer, not the fallback
+        assert (
+            _pack_innermost_dim_as_hex_string_vectorized(
+                vals, dtype, pad_to_nbits, reverse_inner, "0x"
+            )
+            is not None
+        )
+    # a transposed (non-contiguous) array packs like its contiguous copy
+    if len(shape) == 2:
+        vals_t = np.ascontiguousarray(vals.T).T
+        packed = pack_innermost_dim_as_hex_string(vals_t, dtype, pad_to_nbits, reverse_inner)
+        assert (packed == hex_lines_per_row(vals, dtype, pad_to_nbits, reverse_inner, "0x")).all()
+
+
+@pytest.mark.util
+def test_pack_innermost_dim_as_hex_string_examples_and_errors():
+    assert pack_innermost_dim_as_hex_string(
+        [[1, 1, 1, 0], [0, 1, 1, 0]], DataType["BINARY"], 8
+    ).tolist() == ["0x0e", "0x06"]
+    b = [[[3, 3], [3, 3]], [[1, 3], [3, 1]]]
+    assert pack_innermost_dim_as_hex_string(b, DataType["UINT2"], 8, prefix="").tolist() == [
+        ["0f", "0f"],
+        ["07", "0d"],
+    ]
+    # widths below one hex digit pad to one digit; the threshold files pack single values
+    assert pack_innermost_dim_as_hex_string([1], DataType["BINARY"], 1).item() == "0x1"
+    assert (
+        pack_innermost_dim_as_hex_string([-3], DataType["INT16"], 32, prefix="").item()
+        == "0000fffd"
+    )
+    with pytest.raises(Exception, match="greater than pad_to_nbits"):
+        pack_innermost_dim_as_hex_string([[1, 2, 3]], DataType["UINT4"], 8)
+    with pytest.raises(AssertionError):
+        pack_innermost_dim_as_hex_string([[1, 16]], DataType["UINT4"], 8)
+    # a numpy unsigned width must not wrap in the digit arithmetic
+    assert pack_innermost_dim_as_hex_string(
+        [[5], [0]], DataType["UINT4"], np.uint8(12)
+    ).tolist() == ["0x005", "0x000"]
+    # BIPOLAR maps to BINARY in float32 as array2hexstring does: 1 - 2**-24 packs as +1
+    assert pack_innermost_dim_as_hex_string(
+        [[np.float32(1 - 2**-24), -1]], DataType["BIPOLAR"], 4
+    ).tolist() == ["0x2"]
+    # the float64 bound of FIXED<55,10> rounds up to 512, which does not fit
+    with pytest.raises(ValueError):
+        pack_innermost_dim_as_hex_string([[512]], DataType["FIXED<55,10>"], 56)
+    # a 0-bit dtype has no digits to cut and keeps the per-element error
+    with pytest.raises(ValueError) as per_row:
+        array2hexstring(np.zeros(1, dtype=np.float32), DataType["UINT0"], 0)
+    with pytest.raises(ValueError) as packed:
+        pack_innermost_dim_as_hex_string([0], DataType["UINT0"], 0)
+    assert str(packed.value) == str(per_row.value)
+    # float32 rounds 2**32 - 1 to 2**32, which does not fit: an error, not a wrapped 0
+    with pytest.raises(ValueError):
+        pack_innermost_dim_as_hex_string([[1, 2**32 - 1]], DataType["UINT32"], 64)
+
+
+@pytest.mark.util
+def test_to_external_tensor():
+    """Each row packed to hex, then stored least significant byte first."""
+    init = np.asarray([[1, -2], [3, 4], [-128, 127]], dtype=np.float32)
+    packed = to_external_tensor(init, DataType["INT8"])
+    assert packed.dtype == np.uint8 and packed.ndim == 1
+    assert packed.tobytes() == bytes.fromhex("fe01 0403 7f80")

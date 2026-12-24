@@ -155,7 +155,9 @@ def pack_innermost_dim_as_hex_string(
     prefix: str = "0x",
 ) -> np.ndarray:
     """Pack the innermost dimension of the given numpy ndarray into hex
-    strings using array2hexstring.
+    strings, as array2hexstring does for one row. Integer dtypes narrower than
+    64 bits and fixed point dtypes up to 54 bits are packed for the whole array
+    at once; other dtypes go through array2hexstring row by row.
 
     Examples:
 
@@ -176,10 +178,71 @@ def pack_innermost_dim_as_hex_string(
         # try to convert to a float numpy array (container dtype is float)
         ndarray = np.asarray(ndarray, dtype=np.float32)
 
+    packed = _pack_innermost_dim_as_hex_string_vectorized(
+        ndarray, dtype, pad_to_nbits, reverse_inner, prefix
+    )
+    if packed is not None:
+        return packed
+
     def fun(x: np.ndarray) -> str:
         return array2hexstring(x, dtype, pad_to_nbits, reverse=reverse_inner, prefix=prefix)
 
     return np.apply_along_axis(fun, ndarray.ndim - 1, ndarray)
+
+
+def _pack_innermost_dim_as_hex_string_vectorized(
+    ndarray: NDArray[Any],
+    dtype: BaseDataType,
+    pad_to_nbits: int,
+    reverse_inner: bool,
+    prefix: str,
+) -> NDArray[Any] | None:
+    """Fast path of pack_innermost_dim_as_hex_string for integer dtypes narrower
+    than 64 bits and fixed point dtypes up to 54 bits: packs the whole array at
+    once with _pack_general instead of one BitArray per element, then cuts the
+    hex digits of every line from a single hex string. Returns the same strings
+    as array2hexstring. Returns None (use the per-element path) for float
+    dtypes, 0-bit integer dtypes (nothing to pack), 64-bit integer dtypes
+    (finnpy_to_int_array converts through int64, which cannot hold UINT64
+    values from 2**63 up), fixed point dtypes wider
+    than 54 bits (qonnx computes their bounds as (2**(w-1) - 1) * scale in
+    float64, which rounds up to the first value that does not fit), empty
+    arrays, a pad_to_nbits that is not an integer, values outside the dtype
+    range (a float32 container rounds e.g. 2**32 - 1 up to 2**32, which
+    array2hexstring rejects but masking would wrap to 0) and widths
+    array2hexstring rejects (pad_to_nbits not a multiple of 4 or smaller than
+    the packed bits), so these keep their errors."""
+    if dtype.is_fixed_point():
+        if dtype.bitwidth() > 54:
+            return None
+    elif not dtype.is_integer() or not 0 < dtype.bitwidth() < 64:
+        return None
+    if ndarray.ndim == 0 or ndarray.size == 0 or not isinstance(pad_to_nbits, (int, np.integer)):
+        return None
+    # a Python int, so the digit arithmetic below cannot wrap like a numpy unsigned
+    pad_to_nbits = max(int(pad_to_nbits), 4)
+    if pad_to_nbits % 4 != 0 or ndarray.shape[-1] * dtype.bitwidth() > pad_to_nbits:
+        return None
+    # the byte views in _pack_general need the innermost axis contiguous
+    ndarray = np.ascontiguousarray(ndarray, dtype=np.float32)
+    if dtype == DataType["BIPOLAR"]:
+        # as array2hexstring does, in float32: values that round to +-1 pack as +-1
+        ndarray = (ndarray + 1) / 2
+        dtype = DataType["BINARY"]
+    # a Python float compares exactly with the integer bounds; NaN fails
+    if not (float(ndarray.min()) >= dtype.min() and float(ndarray.max()) <= dtype.max()):
+        return None
+    # one row of bytes per line, value 0 in the most significant bits
+    packed = _pack_general(ndarray, dtype, reverse_inner, False)
+    line_bytes = packed.shape[-1]
+    hex_digits = packed.tobytes().hex()
+    # the packed bits fit in pad_to_nbits, so a digit cut here is a leading 0
+    n_digits = pad_to_nbits // 4
+    width = 2 * line_bytes
+    cut = max(width - n_digits, 0)
+    lead = prefix + "0" * max(n_digits - width, 0)
+    lines = [lead + hex_digits[i + cut : i + width] for i in range(0, len(hex_digits), width)]
+    return np.array(lines).reshape(ndarray.shape[:-1])
 
 
 def unpack_innermost_dim_from_hex_string(
@@ -795,9 +858,6 @@ def to_external_tensor(init: np.ndarray, w_dtype: BaseDataType) -> np.ndarray:
     weight_width = init.shape[1] * w_dtype.bitwidth()
     weight_width_padded = roundup_to_integer_multiple(weight_width, 4)
     hex_init = pack_innermost_dim_as_hex_string(init, w_dtype, weight_width_padded, prefix="0x")
-    ext_weight = np.array([], dtype=np.uint8)
-    for line in hex_init:
-        array_line = [x for x in reversed(hexstring2npbytearray(line, remove_prefix="0x"))]
-        ext_weight = np.append(ext_weight, array_line)
-
-    return ext_weight
+    # concatenate once: appending line by line copies the whole image per line
+    lines = [hexstring2npbytearray(line, remove_prefix="0x")[::-1] for line in hex_init]
+    return np.concatenate([np.array([], dtype=np.uint8), *lines])
